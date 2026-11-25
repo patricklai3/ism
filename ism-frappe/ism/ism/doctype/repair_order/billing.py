@@ -1120,6 +1120,20 @@ def process_ro_payment_and_release(
 	si.set_missing_values()
 	if tax_template:
 		si.set_taxes()
+		explicit_tax_rate = (
+			flt(ro.tax_rate)
+			if (ro.tax_rate is not None and str(ro.tax_rate).strip() != "")
+			else None
+		)
+		if (
+			explicit_tax_rate is not None
+			and explicit_tax_rate > 0
+			and len(si.taxes or []) == 1
+			and si.taxes[0].charge_type == "On Net Total"
+			and flt(si.taxes[0].rate) != explicit_tax_rate
+		):
+			si.taxes[0].rate = explicit_tax_rate
+			si.taxes[0].description = f"Tax @ {explicit_tax_rate:g}%"
 	elif explicit_zero_tax:
 		si.taxes_and_charges = None
 		si.set("taxes", [])

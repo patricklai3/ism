@@ -49,10 +49,20 @@ def _get_portal_client_ip(ip_override: str | None = None) -> str:
 
 
 def _increment_rate_limit_key(cache_key: str, limit: int, window_sec: int = _PORTAL_RATE_LIMIT_WINDOW_SEC) -> None:
-	"""Increment a Redis-backed rate-limit counter and throw TooManyRequestsError when exceeded."""
+	"""Atomically increment a Redis-backed rate-limit counter and throw TooManyRequestsError when exceeded."""
 	cache = frappe.cache()
-	current = cint(cache.get_value(cache_key) or 0) + 1
-	cache.set_value(cache_key, current, expires_in_sec=window_sec)
+	if hasattr(cache, "incr"):
+		redis_key = cache.make_key(cache_key) if hasattr(cache, "make_key") else cache_key
+		current = cint(cache.incr(redis_key))
+		if current == 1 and hasattr(cache, "expire"):
+			cache.expire(redis_key, window_sec)
+		elif hasattr(cache, "ttl") and hasattr(cache, "expire"):
+			if cint(cache.ttl(redis_key)) == -1:
+				cache.expire(redis_key, window_sec)
+	else:
+		current = cint(cache.get_value(cache_key) or 0) + 1
+		cache.set_value(cache_key, current, expires_in_sec=window_sec)
+
 	if current > limit:
 		frappe.throw(
 			_("Too many requests. Please wait a moment and try again."),

@@ -2131,5 +2131,45 @@ class TestRepairOrder(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			ro.save(ignore_permissions=True)
 
+	def test_explicit_nonzero_tax_rate_overrides_default_template_on_sales_invoice(self):
+		"""Verify explicit non-zero ro.tax_rate aligns single-row Sales Invoice tax rate and totals."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 61000,
+			"tax_rate": 5.0,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [
+				{
+					"service_title": "Out-of-Province Brake Inspection",
+					"status": "Approved",
+					"labor_hours": 1.0,
+					"labor_rate": 100.0,
+				}
+			],
+		}).insert()
+		self.track(ro)
+
+		self.assertEqual(flt(ro.tax_rate), 5.0)
+		self.assertTrue(bool(ro.taxes_and_charges))
+		self.assertEqual(flt(ro.net_total), 100.0)
+		self.assertEqual(flt(ro.total_taxes_and_charges), 5.0)
+		self.assertEqual(flt(ro.grand_total), 105.0)
+
+		res = ro.process_payment_and_release(payment_method="Cash", paid_amount=105.0, odometer_out=61010)
+		self.assertEqual(res.get("status"), "success")
+
+		ro.reload()
+		si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
+		self.assertEqual(flt(si.net_total), 100.0)
+		self.assertEqual(flt(si.total_taxes_and_charges), 5.0)
+		self.assertEqual(flt(si.grand_total), 105.0)
+		self.assertEqual(flt(si.outstanding_amount), 0.0)
+		self.assertEqual(len(si.taxes), 1)
+		self.assertEqual(flt(si.taxes[0].rate), 5.0)
+		self.assertIn("5%", si.taxes[0].description or "")
+
 
 

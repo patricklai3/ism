@@ -412,6 +412,7 @@ def authorize_repair_order_jobs(
 	newly_declined = []
 	newly_authorized_amount = 0.0
 	current_timestamp = now_datetime()
+	had_pending_services = any(s.status not in _VALID_DECISIONS for s in ro.services)
 
 	if not approvals:
 		for s in ro.services:
@@ -443,6 +444,12 @@ def authorize_repair_order_jobs(
 					s.is_completed = 0
 					s.completed_at = None
 					s.completed_by = None
+
+	if not newly_approved and not newly_declined and (is_public_portal or (approvals and had_pending_services)):
+		frappe.throw(
+			_("No pending services matched the submitted approval decisions."),
+			frappe.ValidationError,
+		)
 
 	ro.approval_status = _derive_approval_status(ro.services)
 	ro._update_parts_waiting_status()

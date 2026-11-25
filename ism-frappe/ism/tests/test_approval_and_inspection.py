@@ -882,9 +882,10 @@ class TestApprovalAndInspection(ISMTestCase):
 		orig_get_single = frappe.get_single
 
 		def _fake_get_single(doctype):
+			doc = orig_get_single(doctype)
 			if doctype == "ISM Settings":
-				return SimpleNamespace(enable_ready_for_pickup_sms=1)
-			return orig_get_single(doctype)
+				doc.enable_ready_for_pickup_sms = 1
+			return doc
 
 		with (
 			patch("ism.ism.doctype.repair_order.fulfillment.frappe.get_single", side_effect=_fake_get_single),
@@ -979,3 +980,134 @@ class TestApprovalAndInspection(ISMTestCase):
 		self.assertEqual(v_payload["license_plate"], "APR 505")
 		self.assertEqual(v_payload["display"], expected)
 		self.assertEqual(v_payload["compact_display"], "Pearl White Model Y")
+
+	def test_portal_approval_unmatched_services_throws_without_notifying_shop_floor(self):
+		"""Portal approval matching zero pending services must raise ValidationError and skip shop notifications."""
+		_cust, _veh, ro = self._make_ro_with_services(
+			services=[
+				{
+					"service_title": "Brake Fluid Flush",
+					"status": "Pending Approval",
+					"labor_hours": 1.0,
+					"labor_rate": 120.0,
+					"labor_amount": 120.0,
+					"total_amount": 120.0,
+				},
+				{
+					"service_title": "Cabin Filter Replacement",
+					"status": "Pending Approval",
+					"labor_hours": 0.5,
+					"labor_rate": 100.0,
+					"labor_amount": 50.0,
+					"total_amount": 50.0,
+				},
+			]
+		)
+		token, _url = get_or_create_approval_token(ro.name)
+		ro.reload()
+		row0 = ro.services[0].name
+		row1 = ro.services[1].name
+
+		with patch("frappe.publish_realtime") as mock_realtime:
+			with self.assertRaises(frappe.ValidationError):
+				submit_customer_approval(
+					token=token,
+					approvals={"nonexistent-service-row": "Approved"},
+					signer_name="Alex Driver",
+					signature_data=TINY_PNG_DATA_URI,
+					ip_address="203.0.113.70",
+				)
+			approval_calls = [c for c in mock_realtime.call_args_list if c.args and c.args[0] == "ism_ro_approval_updated"]
+			self.assertEqual(len(approval_calls), 0)
+
+		items = frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro.name, "category": "General"},
+			pluck="name",
+		)
+		self.assertEqual(len(items), 0)
+
+		# Approve row0 legitimately; then targeting already-approved row0 while row1 is pending must also fail
+		ok_res = submit_customer_approval(
+			token=token,
+			approvals={row0: "Approved"},
+			signer_name="Alex Driver",
+			signature_data=TINY_PNG_DATA_URI,
+			ip_address="203.0.113.70",
+		)
+		self.assertTrue(ok_res["success"])
+		for item_name in frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro.name, "category": "General"},
+			pluck="name",
+		):
+			self.track("Shop Action Item", item_name)
+
+		with patch("frappe.publish_realtime") as mock_realtime:
+			with self.assertRaises(frappe.ValidationError):
+				submit_customer_approval(
+					token=token,
+					approvals={row0: "Declined"},
+					signer_name="Alex Driver",
+					signature_data=None,
+					ip_address="203.0.113.70",
+				)
+			approval_calls = [c for c in mock_realtime.call_args_list if c.args and c.args[0] == "ism_ro_approval_updated"]
+			self.assertEqual(len(approval_calls), 0)
+
+		ro.reload()
+		self.assertEqual(ro.services[0].status, "Approved")
+		self.assertEqual(ro.services[1].status, "Pending Approval")
+		self.assertEqual(len(ro.approval_logs), 1)
+		self.assertEqual(row1, ro.services[1].name)
+
+	def test_portal_rate_limiter_uses_atomic_incr_and_fixed_window_ttl(self):
+		"""Rate limiter uses atomic INCR on make_key() and sets EXPIRE only on first hit, with fallback."""
+		from ism.api.approval import _increment_rate_limit_key
+
+		class _FakeAtomicCache:
+			def __init__(self):
+				self.counts = {}
+				self.expire_calls = []
+
+			def make_key(self, key):
+				return f"site|{key}"
+
+			def incr(self, redis_key):
+				self.counts[redis_key] = self.counts.get(redis_key, 0) + 1
+				return self.counts[redis_key]
+
+			def expire(self, redis_key, ttl):
+				self.expire_calls.append((redis_key, ttl))
+
+			def ttl(self, _redis_key):
+				return 45
+
+		fake_atomic = _FakeAtomicCache()
+		with patch("ism.api.approval.frappe.cache", return_value=fake_atomic):
+			_increment_rate_limit_key("ism:portal_rl:read:ip:1.2.3.4", limit=3, window_sec=60)
+			_increment_rate_limit_key("ism:portal_rl:read:ip:1.2.3.4", limit=3, window_sec=60)
+			_increment_rate_limit_key("ism:portal_rl:read:ip:1.2.3.4", limit=3, window_sec=60)
+			with self.assertRaises(frappe.TooManyRequestsError):
+				_increment_rate_limit_key("ism:portal_rl:read:ip:1.2.3.4", limit=3, window_sec=60)
+
+		self.assertEqual(fake_atomic.counts["site|ism:portal_rl:read:ip:1.2.3.4"], 4)
+		self.assertEqual(fake_atomic.expire_calls, [("site|ism:portal_rl:read:ip:1.2.3.4", 60)])
+
+		class _FakeFallbackCache:
+			def __init__(self):
+				self.store = {}
+
+			def get_value(self, key):
+				return self.store.get(key)
+
+			def set_value(self, key, val, expires_in_sec=None):
+				self.store[key] = val
+
+		fake_fallback = _FakeFallbackCache()
+		with patch("ism.api.approval.frappe.cache", return_value=fake_fallback):
+			_increment_rate_limit_key("ism:portal_rl:read:ip:5.6.7.8", limit=2, window_sec=60)
+			_increment_rate_limit_key("ism:portal_rl:read:ip:5.6.7.8", limit=2, window_sec=60)
+			with self.assertRaises(frappe.TooManyRequestsError):
+				_increment_rate_limit_key("ism:portal_rl:read:ip:5.6.7.8", limit=2, window_sec=60)
+		self.assertEqual(fake_fallback.store["ism:portal_rl:read:ip:5.6.7.8"], 3)
