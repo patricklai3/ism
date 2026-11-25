@@ -2761,4 +2761,36 @@ class TestAgentFacade(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=False)
 
+	def test_toggle_service_completion_terminal_lock_docstatus1_and_realtime(self):
+		"""toggle_service_completion enforces terminal-status lock, handles docstatus=1, and emits realtime updates."""
+		from unittest.mock import patch
+
+		q_res = create_quote(
+			customer_name=self.customer, vehicle_identifier=self.vehicle_vin, odometer_in=43100,
+			services=[{"service_title": "Brake Inspection", "labor_hours": 0.5, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+		row_id = q_res["data"]["services"][0]["name"]
+
+		ro_doc = frappe.get_doc("Repair Order", ro_name)
+		ro_doc.approval_status, ro_doc.status, ro_doc.services[0].status = "Approved", "Authorized - In Progress", "Approved"
+		ro_doc.save(ignore_permissions=True)
+		update_job_status(repair_order=ro_name, action="start")
+		try:
+			frappe.db.set_value("Repair Order", ro_name, "docstatus", 1, update_modified=False)
+			with patch("ism.api.agent_quotes._publish_ro_execution_updated") as mock_pub:
+				res = toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+				self.assertTrue(res["success"])
+				self.assertEqual(res["data"]["services"][0]["is_completed"], 1)
+				self.assertEqual(frappe.db.get_value("Repair Order Service", row_id, "is_completed"), 1)
+				self.assertEqual(mock_pub.call_count, 1)
+
+			for terminal_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", terminal_status, update_modified=False)
+				with self.assertRaises(frappe.ValidationError):
+					toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=False)
+		finally:
+			frappe.db.set_value("Repair Order", ro_name, {"docstatus": 0, "status": "Authorized - In Progress"}, update_modified=False)
+
 

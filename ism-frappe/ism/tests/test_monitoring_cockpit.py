@@ -398,3 +398,42 @@ class TestMonitoringCockpit(ISMTestCase):
 		ro2_entry_3 = next(r for r in snap_invoiced_active["data"]["active_repair_orders"] if r["name"] == ro2_name)
 		self.assertFalse(ro2_entry_3["parts_summary"]["has_stock_deficit"])
 		self.assertTrue(ro2_entry_3["parts_summary"]["all_parts_ready"])
+
+	def test_pnl_digest_excludes_period_closing_and_opening_gl_entries(self):
+		"""Verify get_pnl_digest_inputs aggregates GL in SQL and excludes Period Closing Voucher and opening entries."""
+		if not frappe.db.exists("DocType", "GL Entry"):
+			self.skipTest("GL Entry DocType not installed")
+
+		company = frappe.defaults.get_defaults().get("company") or frappe.db.get_value("Company", {}, "name")
+		income_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Income", "is_group": 0}, "name")
+		expense_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Expense", "is_group": 0}, "name")
+		self.assertTrue(income_acc and expense_acc)
+
+		target_day = today()
+		before = get_pnl_digest_inputs(from_date=target_day, to_date=target_day, company=company)["data"]
+		base_income, base_expense = before["gl_income"] or 0.0, before["gl_expense"] or 0.0
+		inserted_names = []
+		try:
+			specs = [
+				(income_acc, 500.0, 0.0, "Sales Invoice", "No"),
+				(income_acc, 0.0, 500.0, "Period Closing Voucher", "No"),
+				(expense_acc, 0.0, 200.0, "Journal Entry", "Yes"),
+				(expense_acc, 0.0, 125.0, "Purchase Invoice", "No"),
+			]
+			for idx, (acc, cr, dr, vtype, is_open) in enumerate(specs):
+				gle = frappe.get_doc({
+					"doctype": "GL Entry", "company": company, "posting_date": target_day, "account": acc,
+					"credit": cr, "debit": dr, "voucher_type": vtype, "voucher_no": f"TEST-PNL-GL-{idx}",
+					"is_opening": is_open, "is_cancelled": 0,
+				})
+				gle.db_insert()
+				inserted_names.append(gle.name)
+
+			after = get_pnl_digest_inputs(from_date=target_day, to_date=target_day, company=company)["data"]
+			self.assertTrue(after["gl_available"])
+			self.assertAlmostEqual(after["gl_income"], round(base_income + 500.0, 2), places=2)
+			self.assertAlmostEqual(after["gl_expense"], round(base_expense + 125.0, 2), places=2)
+			self.assertAlmostEqual(after["gl_net_profit"], round(after["gl_income"] - after["gl_expense"], 2), places=2)
+		finally:
+			if inserted_names:
+				frappe.db.delete("GL Entry", {"name": ["in", inserted_names]})

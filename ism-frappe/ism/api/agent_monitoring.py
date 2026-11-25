@@ -847,33 +847,30 @@ def get_pnl_digest_inputs(
 	gl_expense = 0.0
 	gl_available = False
 	if frappe.db.exists("DocType", "GL Entry") and frappe.has_permission("GL Entry", "read"):
-		gl_rows = frappe.get_all(
-			"GL Entry",
-			filters={
-				"company": resolved_company,
-				"posting_date": ["between", [start_date, end_date]],
-				"is_cancelled": 0,
-			},
-			fields=["account", "debit", "credit"],
+		gl_summary = frappe.db.sql(
+			"""
+			SELECT acc.root_type, SUM(gle.credit - gle.debit) AS net_credit
+			FROM `tabGL Entry` gle
+			INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			WHERE gle.company = %s
+			  AND gle.posting_date BETWEEN %s AND %s
+			  AND gle.is_cancelled = 0
+			  AND IFNULL(gle.is_opening, 'No') = 'No'
+			  AND IFNULL(gle.voucher_type, '') != 'Period Closing Voucher'
+			  AND acc.root_type IN ('Income', 'Expense')
+			GROUP BY acc.root_type
+			""",
+			(resolved_company, start_date, end_date),
+			as_dict=True,
 		)
-		if gl_rows:
-			accounts = list({r["account"] for r in gl_rows if r.get("account")})
-			acct_root = (
-				{
-					a["name"]: a.get("root_type")
-					for a in frappe.get_all("Account", filters={"name": ["in", accounts]}, fields=["name", "root_type"])
-				}
-				if accounts
-				else {}
-			)
-			for gl in gl_rows:
-				rt = acct_root.get(gl.get("account"))
-				if rt == "Income":
-					gl_income += flt(gl.get("credit")) - flt(gl.get("debit"))
-					gl_available = True
-				elif rt == "Expense":
-					gl_expense += flt(gl.get("debit")) - flt(gl.get("credit"))
-					gl_available = True
+		for row in gl_summary:
+			rt = row.get("root_type")
+			if rt == "Income":
+				gl_income = flt(row.get("net_credit"))
+				gl_available = True
+			elif rt == "Expense":
+				gl_expense = -flt(row.get("net_credit"))
+				gl_available = True
 
 	gl_income = round(gl_income, 2)
 	gl_expense = round(gl_expense, 2)

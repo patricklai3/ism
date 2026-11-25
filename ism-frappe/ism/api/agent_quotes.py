@@ -29,7 +29,12 @@ from ism.api.agent_serializers import (
 )
 from ism.api.approval import send_approval_request
 from ism.api.estimation_service import estimate_repair_order
-from ism.ism.doctype.repair_order.fulfillment import assert_ro_in_bay_for_service_completion
+from ism.ism.doctype.repair_order.fulfillment import (
+	_maybe_send_ready_for_pickup_sms,
+	_publish_ro_execution_updated,
+	assert_ro_in_bay_for_service_completion,
+	complete_linked_schedule_entries,
+)
 from ism.ism.doctype.repair_order.repair_order import (
 	_get_default_labor_rate,
 	build_service_package_row_fields,
@@ -1255,28 +1260,32 @@ def _normalize_service_row_targets(
 	frappe.throw(_("service_row_ids must be a list or string."), frappe.ValidationError)
 
 
-@frappe.whitelist()
-def toggle_service_completion(
-	repair_order: str,
-	service_row_id: Optional[Union[str, List[str]]] = None,
-	is_completed: Any = True,
-	service_row_ids: Optional[Union[List[str], str]] = None,
-	include_summary: Any = False,
-) -> Dict[str, Any]:
-	"""Toggle completion status on one or more approved service rows on a Repair Order."""
-	ro = _get_ro_doc(repair_order, ptype="write")
-	targets = _normalize_service_row_targets(service_row_id, service_row_ids)
-	if not targets:
-		frappe.throw(_("At least one service_row_id is required."), frappe.ValidationError)
+def execute_toggle_ro_services_completion(
+	ro: Any,
+	targets: List[str],
+	completed_flag: int,
+) -> List[Any]:
+	"""Shared execution helper for toggling service completion on a Repair Order."""
+	if ro.status in _TERMINAL_RO_STATUSES:
+		frappe.throw(
+			_("Cannot modify service completion on Repair Order {0} because its status is '{1}'.").format(
+				ro.name, ro.status
+			),
+			frappe.ValidationError,
+		)
 
-	completed_flag = 1 if coerce_bool(is_completed) else 0
 	matched_rows: List[Any] = []
 	for row_id in targets:
-		found = None
-		for s in ro.services or []:
-			if str(s.name) == str(row_id) or str(s.idx) == str(row_id) or str(s.service_title) == str(row_id):
-				found = s
-				break
+		found = next(
+			(
+				s
+				for s in (ro.services or [])
+				if str(s.name) == str(row_id)
+				or str(s.idx) == str(row_id)
+				or str(s.service_title) == str(row_id)
+			),
+			None,
+		)
 		if not found:
 			frappe.throw(_("Service {0} not found.").format(row_id), frappe.ValidationError)
 		if completed_flag and found.status != "Approved":
@@ -1292,16 +1301,13 @@ def toggle_service_completion(
 
 	assert_ro_in_bay_for_service_completion(ro)
 
+	prev_status = ro.status
 	now_ts = now_datetime() if completed_flag else None
 	for target_service in matched_rows:
 		target_service.is_completed = completed_flag
 		if completed_flag:
 			target_service.completed_at = now_ts
 			target_service.completed_by = frappe.session.user
-			if ro.picked_up_at:
-				target_service.actual_duration_hours = flt(
-					time_diff_in_hours(target_service.completed_at, ro.picked_up_at), 2
-				)
 		else:
 			target_service.completed_at = None
 			target_service.completed_by = None
@@ -1347,8 +1353,33 @@ def toggle_service_completion(
 			},
 			update_modified=False,
 		)
+	else:
+		ro.save()
 
-	ro.save()
+	if prev_status != "Work Completed" and ro.status == "Work Completed":
+		complete_linked_schedule_entries(ro.name, ignore_permissions=True)
+		_maybe_send_ready_for_pickup_sms(ro)
+	_publish_ro_execution_updated(ro, "toggle_service")
+	return matched_rows
+
+
+@frappe.whitelist()
+def toggle_service_completion(
+	repair_order: str,
+	service_row_id: Optional[Union[str, List[str]]] = None,
+	is_completed: Any = True,
+	service_row_ids: Optional[Union[List[str], str]] = None,
+	include_summary: Any = False,
+) -> Dict[str, Any]:
+	"""Toggle completion status on one or more approved service rows on a Repair Order."""
+	ro = _get_ro_doc(repair_order, ptype="write")
+	targets = _normalize_service_row_targets(service_row_id, service_row_ids)
+	if not targets:
+		frappe.throw(_("At least one service_row_id is required."), frappe.ValidationError)
+
+	completed_flag = 1 if coerce_bool(is_completed) else 0
+	execute_toggle_ro_services_completion(ro, targets, completed_flag)
+
 	data = _serialize_ro_compact(ro)
 	data["updated_rows"] = targets
 

@@ -1000,3 +1000,33 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			tech_api.toggle_service_item(ro.name, svc1_id, is_completed=False)
 
+	def test_list_my_jobs_separates_active_and_completed_queries_and_counts(self):
+		"""Active and completed queues use separate filtered queries and exact counts without cross-starvation."""
+		tech_user, tech_emp = self._create_user_with_roles("queue_split", ["ISM Technician"], link_employee=True)
+		customer = self.create_test_customer()
+		vehicle = self.create_test_vehicle(
+			customer=customer.name, model_year=2024, model="Model 3", manufacturer="Tesla", color="White",
+			license_plate=f"QS{frappe.generate_hash(length=4).upper()}",
+		)
+		active_ro = self.create_test_repair_order(
+			customer.name, vehicle.name, odometer_in=16000, status="Authorized - In Progress", approval_status="Approved",
+			services=[{"service_title": "Active Queue Service", "status": "Approved", "labor_hours": 1.0}],
+		)
+		completed_ro = self.create_test_repair_order(
+			customer.name, vehicle.name, odometer_in=16100, status="Work Completed", approval_status="Approved",
+			services=[{"service_title": "Completed Queue Service", "status": "Approved", "labor_hours": 1.0}],
+		)
+		self.create_test_schedule_entry(repair_order=active_ro.name, assigned_technician=tech_emp, status="Confirmed", entry_type="Repair")
+		self.create_test_schedule_entry(repair_order=completed_ro.name, assigned_technician=tech_emp, status="Completed", entry_type="Repair")
+		active_se = self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Scheduled", entry_type="Diagnostic")
+		completed_se = self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Completed", entry_type="Diagnostic")
+
+		frappe.set_user(tech_user)
+		active_res = tech_api.list_my_jobs(include_completed=False, limit=1)
+		self.assertEqual((active_res["active_count"], active_res["completed_count"], len(active_res["jobs"])), (2, 2, 1))
+		active_all = tech_api.list_my_jobs(include_completed=False)
+		self.assertEqual({j["id"] for j in active_all["jobs"]}, {active_ro.name, active_se.name})
+		completed_all = tech_api.list_my_jobs(include_completed=True)
+		self.assertEqual({j["id"] for j in completed_all["jobs"]}, {completed_ro.name, completed_se.name})
+		self.assertEqual((completed_all["active_count"], completed_all["completed_count"]), (2, 2))
+

@@ -581,93 +581,92 @@ def list_my_jobs(
 
 	with _as_system_user():
 		# 1. Eligible Repair Orders (approved, not waiting on parts, not manual_parts_hold)
-		ro_filters: dict[str, Any] = {
-			"approval_status": ["in", list(TECH_VISIBLE_APPROVAL_STATUSES)],
-			"status": ["in", list(QUEUE_RO_STATUSES)],
-			"manual_parts_hold": ["in", [0, None]],
-		}
+		ro_base_conditions = [
+			"approval_status IN %s",
+			"IFNULL(manual_parts_hold, 0) = 0",
+		]
+		ro_base_values: list[Any] = [tuple(TECH_VISIBLE_APPROVAL_STATUSES)]
+
+		eligible_ro_names: list[str] | None = None
 		if actor_role == "TECH":
 			eligible_ro_names = sorted(get_eligible_ro_names_for_employee(emp))
-			ro_rows = (
-				frappe.get_all(
-					"Repair Order",
-					filters={**ro_filters, "name": ["in", eligible_ro_names]},
-					fields=[
-						"name",
-						"status",
-						"vehicle_location",
-						"vehicle",
-						"customer",
-						"odometer_in",
-						"odometer_out",
-						"progress_percent",
-						"picked_up_at",
-						"parked_at",
-						"pin_to_drive_status",
-						"modified",
-					],
-				)
-				if eligible_ro_names
-				else []
-			)
+		elif clean_tech:
+			eligible_ro_names = sorted(get_eligible_ro_names_for_employee(clean_tech))
+
+		if eligible_ro_names is not None and not eligible_ro_names:
+			active_ro_count = 0
+			completed_ro_count = 0
+			target_ro_rows: list[dict[str, Any]] = []
 		else:
-			if clean_tech:
-				eligible_ro_names = sorted(get_eligible_ro_names_for_employee(clean_tech))
-				ro_rows = (
-					frappe.get_all(
-						"Repair Order",
-						filters={**ro_filters, "name": ["in", eligible_ro_names]},
-						fields=[
-							"name",
-							"status",
-							"vehicle_location",
-							"vehicle",
-							"customer",
-							"odometer_in",
-							"odometer_out",
-							"progress_percent",
-							"picked_up_at",
-							"parked_at",
-							"pin_to_drive_status",
-							"modified",
-						],
-					)
-					if eligible_ro_names
-					else []
-				)
-			else:
-				ro_rows = frappe.get_all(
-					"Repair Order",
-					filters=ro_filters,
-					fields=[
-						"name",
-						"status",
-						"vehicle_location",
-						"vehicle",
-						"customer",
-						"odometer_in",
-						"odometer_out",
-						"progress_percent",
-						"picked_up_at",
-						"parked_at",
-						"pin_to_drive_status",
-						"modified",
-					],
-					limit_page_length=500,
-				)
+			if eligible_ro_names is not None:
+				ro_base_conditions.append("name IN %s")
+				ro_base_values.append(tuple(eligible_ro_names))
+
+			ro_base_where = " AND ".join(ro_base_conditions)
+			active_ro_count = cint(
+				frappe.db.sql(
+					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
+					(*ro_base_values, ACTIVE_RO_STATUSES),
+				)[0][0]
+			)
+			completed_ro_count = cint(
+				frappe.db.sql(
+					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
+					(*ro_base_values, COMPLETED_RO_STATUSES),
+				)[0][0]
+			)
+
+			target_ro_statuses = COMPLETED_RO_STATUSES if show_completed else ACTIVE_RO_STATUSES
+			ro_order_by = (
+				"COALESCE(parked_at, modified) DESC, name DESC"
+				if show_completed
+				else "modified ASC, name ASC"
+			)
+			target_ro_rows = frappe.db.sql(
+				f"""
+				SELECT name, status, vehicle_location, vehicle, customer,
+				       odometer_in, odometer_out, progress_percent,
+				       picked_up_at, parked_at, pin_to_drive_status, modified
+				FROM `tabRepair Order`
+				WHERE {ro_base_where} AND status IN %s
+				ORDER BY {ro_order_by}
+				LIMIT 500
+				""",
+				(*ro_base_values, target_ro_statuses),
+				as_dict=True,
+			)
 
 		# 2. Assigned UNLINKED Schedule Entries (IFNULL(repair_order, '') = '' — superseded SEs never returned!)
-		se_conditions = ["IFNULL(repair_order, '') = ''", "status IN %s"]
-		se_values: list[Any] = [QUEUE_SE_STATUSES]
+		se_base_conditions = ["IFNULL(repair_order, '') = ''"]
+		se_base_values: list[Any] = []
 		if actor_role == "TECH":
-			se_conditions.append("assigned_technician = %s")
-			se_values.append(emp)
+			se_base_conditions.append("assigned_technician = %s")
+			se_base_values.append(emp)
 		elif clean_tech:
-			se_conditions.append("assigned_technician = %s")
-			se_values.append(clean_tech)
+			se_base_conditions.append("assigned_technician = %s")
+			se_base_values.append(clean_tech)
 
-		se_where = " AND ".join(se_conditions)
-		se_rows = frappe.db.sql(
+		se_base_where = " AND ".join(se_base_conditions)
+		active_se_count = cint(
+			frappe.db.sql(
+				f"SELECT COUNT(*) FROM `tabSchedule Entry` WHERE {se_base_where} AND status IN %s",
+				(*se_base_values, ACTIVE_SE_STATUSES),
+			)[0][0]
+		)
+		completed_se_count = cint(
+			frappe.db.sql(
+				f"SELECT COUNT(*) FROM `tabSchedule Entry` WHERE {se_base_where} AND status IN %s",
+				(*se_base_values, COMPLETED_SE_STATUSES),
+			)[0][0]
+		)
+
+		target_se_statuses = COMPLETED_SE_STATUSES if show_completed else ACTIVE_SE_STATUSES
+		se_order_by = (
+			"modified DESC, scheduled_date DESC, scheduled_time DESC"
+			if show_completed
+			else "scheduled_date ASC, scheduled_time ASC"
+		)
+		target_se_rows = frappe.db.sql(
 			f"""
 			SELECT name, status, entry_type, waiter_preference, repair_vehicle, customer,
 			       provisional_customer_name, provisional_vehicle_info, provisional_vehicle_model,
@@ -675,24 +674,16 @@ def list_my_jobs(
 			       provisional_vehicle_generation, provisional_vin_or_plate, service_bay,
 			       scheduled_date, scheduled_time, estimated_duration, pin_to_drive_status, modified
 			FROM `tabSchedule Entry`
-			WHERE {se_where}
-			ORDER BY scheduled_date ASC, scheduled_time ASC
+			WHERE {se_base_where} AND status IN %s
+			ORDER BY {se_order_by}
 			LIMIT 500
 			""",
-			tuple(se_values),
+			(*se_base_values, target_se_statuses),
 			as_dict=True,
 		)
 
-		active_ro_rows = [r for r in ro_rows if r.get("status") in ACTIVE_RO_STATUSES]
-		completed_ro_rows = [r for r in ro_rows if r.get("status") in COMPLETED_RO_STATUSES]
-		active_se_rows = [r for r in se_rows if r.get("status") in ACTIVE_SE_STATUSES]
-		completed_se_rows = [r for r in se_rows if r.get("status") in COMPLETED_SE_STATUSES]
-
-		active_count = len(active_ro_rows) + len(active_se_rows)
-		completed_count = len(completed_ro_rows) + len(completed_se_rows)
-
-		target_ro_rows = completed_ro_rows if show_completed else active_ro_rows
-		target_se_rows = completed_se_rows if show_completed else active_se_rows
+		active_count = active_ro_count + active_se_count
+		completed_count = completed_ro_count + completed_se_count
 
 		ro_names = [str(r["name"]) for r in target_ro_rows if r.get("name")]
 		vehicle_ids = [r.get("vehicle") for r in target_ro_rows if r.get("vehicle")] + [
@@ -1186,10 +1177,12 @@ def toggle_service_item(
 	clean_row = require_str(service_row_id, "service_row_id")
 	assert_can_access_ro(clean_ro, user=frappe.session.user)
 
+	from ism.api.agent_quotes import execute_toggle_ro_services_completion
+
 	ro = frappe.get_doc("Repair Order", clean_ro)
 	ro.check_permission("write")
 	completed_flag = 1 if coerce_bool(is_completed, default=False) else 0
-	ro.toggle_service_completion(service_row_id=clean_row, is_completed=completed_flag)
+	execute_toggle_ro_services_completion(ro, [clean_row], completed_flag)
 	return get_tech_repair_order(clean_ro)
 
 
