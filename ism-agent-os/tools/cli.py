@@ -118,11 +118,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 		try:
 			if args.command == "batch":
 				items = _load_batch_items(args)
+				validate_batch_step_references(items, is_batch=True)
 				parsed_items = [
 					_parse_batch_subcommand(item, parser)[1] for item in items
 				]
-				res = build_pre_dispatch_summary(parsed_items)
+				res = build_pre_dispatch_summary(parsed_items, allow_step_refs=True)
 			else:
+				validate_batch_step_references([args], is_batch=False)
 				res = build_pre_dispatch_summary([args])
 			_print_result(res, raw_json=args.json)
 			return 0
@@ -143,6 +145,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 			_print_result(res, raw_json=args.json)
 			return 0 if res.get("success") else 1
 
+		validate_batch_step_references([args], is_batch=False)
 		missing = validate_write_command_args(args)
 		if args.command in READ_ONLY_COMMANDS:
 			missing.extend(validate_temporal_args(args))

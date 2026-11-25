@@ -441,6 +441,46 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 			self.client.toggle_service_completion("RO-1", service_row_ids=["r1", "r2"])
 		self.assertEqual(json.loads(mock_open.call_args[0][0].data.decode("utf-8"))["service_row_ids"], ["r1", "r2"])
 
+	def test_acquire_connection_skips_dead_pooled_socket_and_wraps_errors(self) -> None:
+		tx = transport_mod.FrappeTransport(self.cfg)
+		key = ("http", "localhost", 8000)
+
+		class _DeadSock:
+			def settimeout(self, _timeout: float) -> None:
+				raise OSError("bad file descriptor")
+
+		class _DeadConn:
+			def __init__(self) -> None:
+				self.timeout = 1.0
+				self.sock = _DeadSock()
+				self.closed = False
+
+			def close(self) -> None:
+				self.closed = True
+
+		class _HealthySock:
+			def settimeout(self, timeout: float) -> None:
+				self.timeout = timeout
+
+		class _HealthyConn:
+			def __init__(self) -> None:
+				self.timeout = 1.0
+				self.sock = _HealthySock()
+
+		dead_conn = _DeadConn()
+		healthy_conn = _HealthyConn()
+		tx._pool[key] = [healthy_conn, dead_conn]  # type: ignore[list-item]
+
+		acquired = tx._acquire_connection("http", "localhost", 8000)
+		self.assertIs(acquired, healthy_conn)
+		self.assertTrue(dead_conn.closed)
+
+		with patch.object(tx, "_acquire_connection", side_effect=OSError("socket init failed")):
+			with patch.object(transport_mod.urllib.request, "urlopen", transport_mod._DEFAULT_URLOPEN):
+				with self.assertRaises(IsmApiError) as ctx:
+					tx.request_json("http://localhost:8000/api/method/ping", "GET")
+		self.assertEqual(ctx.exception.status_code, 503)
+
 
 class TestCli(unittest.TestCase):
 	def test_cli_subcommands_parse_and_legacy_subcommand_rejected(self) -> None:
@@ -1081,6 +1121,47 @@ class TestCli(unittest.TestCase):
 		standalone_dry = json.loads(out.getvalue())
 		self.assertTrue(standalone_dry["ready"])
 		self.assertEqual(standalone_dry["missing_required"], [])
+
+		# Batch --dry-run allows valid step-chained refs and rejects out-of-bounds/non-batch refs
+		with patch("urllib.request.urlopen") as mock_open, \
+			patch("sys.stdout", new_callable=io.StringIO) as out:
+			code = cli.main([
+				"--json",
+				"--dry-run",
+				"batch",
+				"--cmd",
+				"quote --customer Rob --vehicle 5YJ3E1EA1PF200101 --odometer-in 48250 --service 'Brake Check'",
+				"--cmd",
+				"book --repair-order @step0 --date @prev.date --time @prev.time",
+			])
+		self.assertEqual(code, 0)
+		mock_open.assert_not_called()
+		chained_dry = json.loads(out.getvalue())
+		self.assertTrue(chained_dry["ready"])
+		self.assertEqual(chained_dry["missing_required"], [])
+
+		with patch("urllib.request.urlopen") as mock_open, \
+			patch("sys.stderr", new_callable=io.StringIO) as err:
+			code = cli.main([
+				"batch",
+				"--dry-run",
+				"--cmd",
+				"book --repair-order @step1 --date 2026-11-20 --time 10:00",
+			])
+		self.assertEqual(code, 1)
+		mock_open.assert_not_called()
+		self.assertIn("@step1", err.getvalue())
+
+		for non_batch_argv in (
+			["--dry-run", "book", "--repair-order", "@prev", "--date", "2026-11-20", "--time", "10:00"],
+			["book", "--repair-order", "@step0", "--date", "2026-11-20", "--time", "10:00"],
+		):
+			with patch("urllib.request.urlopen") as mock_open, \
+				patch("sys.stderr", new_callable=io.StringIO) as err:
+				code = cli.main(non_batch_argv)
+			self.assertEqual(code, 1)
+			mock_open.assert_not_called()
+			self.assertIn("only supported inside 'batch'", err.getvalue())
 
 	def test_config_validation_and_transport_security_guards(self) -> None:
 		bad_cfg = IsmConfig(url="ftp://user:pw@evil.local\n", api_key="k\r1", api_secret="s1", site="bad\nsite")

@@ -47,14 +47,20 @@ class FrappeTransport:
 
 	def _acquire_connection(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
 		key = (scheme, host, port)
-		with self._pool_lock:
-			bucket = self._pool.get(key)
-			if bucket:
+		while True:
+			with self._pool_lock:
+				bucket = self._pool.get(key)
+				if not bucket:
+					break
 				conn = bucket.pop()
-				conn.timeout = self.config.timeout
-				if conn.sock is not None:
+			conn.timeout = self.config.timeout
+			if conn.sock is not None:
+				try:
 					conn.sock.settimeout(self.config.timeout)
-				return conn
+				except OSError:
+					_close_connection_quietly(conn, "stale pooled connection acquisition")
+					continue
+			return conn
 		if scheme == "https":
 			return http.client.HTTPSConnection(host, port, timeout=self.config.timeout)
 		return http.client.HTTPConnection(host, port, timeout=self.config.timeout)
@@ -181,8 +187,9 @@ class FrappeTransport:
 			path = f"{path}?{parsed.query}"
 
 		for attempt in range(2):
-			conn = self._acquire_connection(scheme, host, port)
+			conn: Optional[http.client.HTTPConnection] = None
 			try:
+				conn = self._acquire_connection(scheme, host, port)
 				conn.request(http_method, path, body=data, headers=headers)
 				resp = conn.getresponse()
 				raw_bytes = resp.read()
@@ -196,14 +203,16 @@ class FrappeTransport:
 
 				return _decode_json_body(raw_bytes, resp.status, safe_url)
 			except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
-				self._release_connection(scheme, host, port, conn, reusable=False)
+				if conn is not None:
+					self._release_connection(scheme, host, port, conn, reusable=False)
 				if attempt == 0:
 					continue
 				raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
 			except IsmApiError:
 				raise
 			except (OSError, http.client.HTTPException) as exc:
-				self._release_connection(scheme, host, port, conn, reusable=False)
+				if conn is not None:
+					self._release_connection(scheme, host, port, conn, reusable=False)
 				raise IsmApiError(f"Connection failed to {safe_url}: {exc}", status_code=503) from exc
 		return {}
 

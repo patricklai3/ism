@@ -70,6 +70,29 @@ class TestSupplierCatalogSanitizer(unittest.TestCase):
 		self.assertEqual(normalized[0].get("default_bin_location"), "B1-02")
 		self.assertEqual(normalized[1].get("default_bin_location"), "C3-01")
 
+	def test_preserves_metadata_columns_in_csv_and_ingest(self) -> None:
+		sanitizer = SupplierCatalogSanitizer()
+		csv_raw = (
+			"Part#,Description,Rate,Brand,Warranty Period,Stock UOM,Supplier,Supplier Part No,Service Package\n"
+			"P1,Brake Pad,$45.00,Brembo,12 Months,Nos,PartsBin,PB-101,SP-BRAKE\n"
+		)
+		parsed = sanitizer.parse_rows(csv_raw)
+		self.assertEqual(len(parsed), 1)
+		row = parsed[0]
+		self.assertEqual(row.get("brand"), "Brembo")
+		self.assertEqual(row.get("warranty_period"), "12 Months")
+		self.assertEqual(row.get("stock_uom"), "Nos")
+		self.assertEqual(row.get("supplier"), "PartsBin")
+		self.assertEqual(row.get("supplier_part_no"), "PB-101")
+		self.assertEqual(row.get("service_package"), "SP-BRAKE")
+
+		mock_client = MagicMock()
+		mock_client.import_supplier_catalog.return_value = {"success": True}
+		sanitizer.ingest(mock_client, csv_raw)
+		mock_client.import_supplier_catalog.assert_called_once()
+		sent_items = mock_client.import_supplier_catalog.call_args.kwargs["items"]
+		self.assertEqual(sent_items[0]["service_package"], "SP-BRAKE")
+
 
 class TestTeslaManualParser(unittest.TestCase):
 	def test_parse_url_metadata(self) -> None:
