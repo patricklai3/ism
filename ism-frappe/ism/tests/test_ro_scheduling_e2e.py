@@ -504,3 +504,245 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		queue_names = {r["name"] for r in queue_rows}
 		self.assertGreaterEqual(len(queue_rows), 22)
 		self.assertTrue(set(created_names).issubset(queue_names))
+
+	def _next_future_weekday_pair(self, offset_days: int = 12):
+		from frappe.utils import getdate
+
+		d1 = getdate(add_days(today(), offset_days))
+		while d1.weekday() > 3:  # Mon-Thu so d1 and d1+1 are both weekdays
+			d1 = getdate(add_days(d1, 1))
+		return str(d1), str(getdate(add_days(d1, 1)))
+
+	def test_partial_rebalance_apply_prevents_swap_double_booking(self):
+		"""CH-590: Partial apply_rebalance_day(entry_names=...) must not double-book technicians on swaps."""
+		from unittest.mock import patch
+
+		import ism.scheduling.rebalancer as rebal_mod
+
+		if not self.tech1_id or not self.tech2_id:
+			self.skipTest("Techs not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=12)
+		self._set_ism_settings(enable_technician_capacity=1, holiday_list=None)
+
+		ro1 = self.create_test_repair_order(self.customer, self.vehicle)
+		veh2 = self.create_test_vehicle(customer=self.customer)
+		ro2 = self.create_test_repair_order(self.customer, veh2.name)
+
+		se_a = self.create_test_schedule_entry(
+			repair_order=ro1.name,
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			service_bay=self.bay1,
+			assigned_technician=self.tech1_id,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		se_b = self.create_test_schedule_entry(
+			repair_order=ro2.name,
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			service_bay=self.bay2,
+			assigned_technician=self.tech2_id,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		self.track(se_a)
+		self.track(se_b)
+
+		# 1. Partial preview keeps non-selected se_b in fixed_blocking, so se_a cannot move to tech2
+		partial_preview = rebal_mod.preview_rebalance_day(target_date, allowed_names={se_a.name})
+		for ch in partial_preview["changes"]:
+			if ch["schedule_entry"] == se_a.name:
+				self.assertNotEqual(ch["to_tech"], self.tech2_id)
+
+		# 2. apply_rebalance_day passes allowed_names and use_current_read=True to preview_rebalance_day
+		recorded_kwargs = []
+		orig_preview = rebal_mod.preview_rebalance_day
+
+		def _spy_preview(*args, **kwargs):
+			recorded_kwargs.append(kwargs)
+			return orig_preview(*args, **kwargs)
+
+		with patch.object(rebal_mod, "preview_rebalance_day", side_effect=_spy_preview):
+			rebal_mod.apply_rebalance_day(target_date, entry_names=[se_a.name])
+
+		self.assertEqual(len(recorded_kwargs), 1)
+		self.assertEqual(recorded_kwargs[0].get("allowed_names"), {se_a.name})
+		self.assertIs(recorded_kwargs[0].get("use_current_read"), True)
+
+		# 3. Even if preview returned a conflicting swap proposal, pre-write current-read guard blocks overlap
+		stale_swap_preview = {
+			"date": target_date,
+			"changes": [
+				{
+					"schedule_entry": se_a.name,
+					"repair_order": ro1.name,
+					"from_tech": self.tech1_id,
+					"to_tech": self.tech2_id,
+					"reason": "Stale swap",
+					"scheduled_time": "09:00:00",
+				},
+				{
+					"schedule_entry": se_b.name,
+					"repair_order": ro2.name,
+					"from_tech": self.tech2_id,
+					"to_tech": self.tech1_id,
+					"reason": "Stale swap",
+					"scheduled_time": "09:00:00",
+				},
+			],
+			"before_spread_pct": 10.0,
+			"after_spread_pct": 5.0,
+			"locked_count": 0,
+			"unlocked_count": 2,
+		}
+		with patch.object(rebal_mod, "preview_rebalance_day", return_value=stale_swap_preview):
+			res = rebal_mod.apply_rebalance_day(target_date, entry_names=[se_a.name])
+
+		self.assertEqual(res["applied_count"], 0)
+		se_a.reload()
+		se_b.reload()
+		self.assertEqual(se_a.assigned_technician, self.tech1_id)
+		self.assertEqual(se_b.assigned_technician, self.tech2_id)
+
+	def test_leave_application_detects_multiday_entry_with_null_completion_date(self):
+		"""CH-591: on_leave_application_change derives completion_date when NULL on multi-day entries."""
+		from ism.scheduling.rebalancer import on_leave_application_change
+
+		if not self.tech1_id or not self.tech2_id:
+			self.skipTest("Techs not available")
+
+		day1, day2 = self._next_future_weekday_pair(offset_days=14)
+		self._set_ism_settings(
+			operating_hours_start="08:00:00",
+			operating_hours_end="17:00:00",
+			break_start="12:00:00",
+			break_end="12:30:00",
+			enable_technician_capacity=1,
+			holiday_list=None,
+		)
+
+		ro = self.create_test_repair_order(self.customer, self.vehicle)
+		se = self.create_test_schedule_entry(
+			repair_order=ro.name,
+			scheduled_date=day1,
+			scheduled_time="15:00:00",
+			estimated_duration=240,  # 2h on day1 (15:00-17:00) + 2h on day2 (08:00-10:00)
+			service_bay=self.bay1,
+			assigned_technician=self.tech1_id,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		self.track(se)
+
+		# Simulate legacy/unbackfilled row with completion_date IS NULL
+		frappe.db.sql(
+			"UPDATE `tabSchedule Entry` SET `completion_date` = NULL WHERE `name` = %s",
+			(se.name,),
+		)
+
+		leave = frappe.get_doc({
+			"doctype": "Leave Application",
+			"employee": self.tech1_id,
+			"leave_type": frappe.db.get_value("Leave Type", {}, "name") or "Casual Leave",
+			"from_date": day2,
+			"to_date": day2,
+			"status": "Approved",
+			"company": self.manifest.company,
+		})
+		leave.flags.ignore_validate = True
+		leave.flags.ignore_mandatory = True
+		leave.insert(ignore_permissions=True)
+		self.track(leave)
+		frappe.db.set_value("Leave Application", leave.name, "docstatus", 1)
+		leave.docstatus = 1
+
+		on_leave_application_change(leave)
+
+		se.reload()
+		self.assertTrue(se.assigned_technician)
+		self.assertNotEqual(
+			se.assigned_technician,
+			self.tech1_id,
+			"Multi-day Schedule Entry with NULL completion_date should be reassigned on Day 2 leave",
+		)
+
+	def test_allocate_schedule_entry_uses_current_read_after_locks(self):
+		"""CH-592: allocate_schedule_entry threads use_current_read=True to tech selection and bay availability."""
+		from unittest.mock import patch
+
+		import ism.api.scheduling as sched_api
+		import ism.scheduling.assignment as assign_mod
+
+		if not self.tech1_id:
+			self.skipTest("Tech 1 not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=16)
+		self._set_ism_settings(enable_technician_capacity=1, holiday_list=None)
+
+		# 1. allocate_schedule_entry passes use_current_read=True to select_technician_for_slot
+		select_calls = []
+		orig_select = sched_api.select_technician_for_slot
+
+		def _spy_select(*args, **kwargs):
+			select_calls.append(kwargs)
+			return orig_select(*args, **kwargs)
+
+		ro = self.create_test_repair_order(self.customer, self.vehicle)
+		with patch.object(sched_api, "select_technician_for_slot", side_effect=_spy_select):
+			res = sched_api.allocate_schedule_entry(
+				repair_order=ro.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="10:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+			)
+
+		self.assertTrue(res.get("name"), f"Expected allocation success, got: {res}")
+		self.track(frappe.get_doc("Schedule Entry", res["name"]))
+		self.assertTrue(select_calls, "Expected select_technician_for_slot to be called")
+		self.assertTrue(all(call.get("use_current_read") is True for call in select_calls))
+
+		# 2. select_technician_for_slot forwards use_current_read=True to fetch_blocking_entries
+		assign_fetch_calls = []
+		orig_assign_fetch = assign_mod.fetch_blocking_entries
+
+		def _spy_assign_fetch(*args, **kwargs):
+			assign_fetch_calls.append(kwargs)
+			return orig_assign_fetch(*args, **kwargs)
+
+		with patch.object(assign_mod, "fetch_blocking_entries", side_effect=_spy_assign_fetch):
+			assign_mod.select_technician_for_slot(
+				scheduled_date=target_date,
+				scheduled_time="11:00:00",
+				duration_minutes=60,
+				entry_type="Diagnostic",
+				use_current_read=True,
+			)
+
+		self.assertTrue(assign_fetch_calls)
+		self.assertTrue(all(call.get("use_current_read") is True for call in assign_fetch_calls))
+
+		# 3. get_available_bays forwards use_current_read=True to fetch_blocking_entries
+		bay_fetch_calls = []
+		orig_bay_fetch = sched_api.fetch_blocking_entries
+
+		def _spy_bay_fetch(*args, **kwargs):
+			bay_fetch_calls.append(kwargs)
+			return orig_bay_fetch(*args, **kwargs)
+
+		with patch.object(sched_api, "fetch_blocking_entries", side_effect=_spy_bay_fetch):
+			avail = sched_api.get_available_bays(
+				target_date,
+				"10:00:00",
+				60,
+				use_current_read=True,
+			)
+
+		self.assertTrue(bay_fetch_calls)
+		self.assertTrue(all(call.get("use_current_read") is True for call in bay_fetch_calls))
+		self.assertNotIn(self.bay1, [b["bay_name"] for b in avail])

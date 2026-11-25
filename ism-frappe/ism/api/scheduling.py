@@ -197,6 +197,7 @@ def get_available_bays(
 	start_time: Union[str, time, timedelta],
 	duration_minutes: Union[int, float],
 	required_tags: Optional[Union[str, List[str]]] = None,
+	use_current_read: bool = False,
 ) -> List[Dict[str, Any]]:
 	"""Return active Service Bays matching required equipment tags and free during interval."""
 	_ensure_schedule_read_permission(include_bays=True)
@@ -227,6 +228,7 @@ def get_available_bays(
 			"completion_date",
 			"completion_time",
 		],
+		use_current_read=bool(cint(use_current_read)),
 	)
 	occupied_bays = set()
 	for entry in entries:
@@ -1471,6 +1473,7 @@ def allocate_schedule_entry(
 					exclude_entry=clean_entry_name if is_update else None,
 					candidate_employee_ids=active_techs,
 					settings=settings,
+					use_current_read=True,
 				)
 
 				# Multi-service auto-split when no single technician holds all required skills
@@ -1499,6 +1502,7 @@ def allocate_schedule_entry(
 								cur_time,
 								grp_dur,
 								required_tags=grp_tags or None,
+								use_current_read=True,
 							)
 							avail_bay_names = [b["bay_name"] for b in avail_bays]
 							if g_idx == 0 and effective_bay and effective_bay in avail_bay_names:
@@ -1517,6 +1521,7 @@ def allocate_schedule_entry(
 								entry_type=entry_type,
 								candidate_employee_ids=active_techs,
 								settings=settings,
+								use_current_read=True,
 							)
 							grp_tech = grp_sel.get("assigned_technician")
 							grp_mode = grp_sel.get("assignment_mode") or ("Auto" if grp_tech else "Unassigned")

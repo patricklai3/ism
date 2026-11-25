@@ -570,6 +570,7 @@ def _select_technician_with_context(
 	skill_weights_override: Optional[dict[str, float]] = None,
 	is_holiday_fn_override: Any = None,
 	prefer_current_tech: Optional[str] = None,
+	use_current_read: bool = False,
 ) -> dict[str, Any]:
 	"""Core 4-stage assignment pipeline with optional preloaded/simulated context for rebalancing."""
 	shop = settings if settings is not None else get_shop_settings()
@@ -669,6 +670,7 @@ def _select_technician_with_context(
 				"completion_time",
 				"status",
 			),
+			use_current_read=use_current_read,
 		)
 
 	entries_by_emp: dict[str, list[dict[str, Any]]] = {e: [] for e in emp_list}
@@ -1012,6 +1014,7 @@ def select_technician_for_slot(
 	exclude_entry: Optional[str] = None,
 	candidate_employee_ids: Optional[Sequence[str]] = None,
 	settings: Optional[dict[str, Any]] = None,
+	use_current_read: bool = False,
 ) -> dict[str, Any]:
 	"""Run 4-stage technician assignment pipeline for a candidate slot."""
 	return _select_technician_with_context(
@@ -1027,4 +1030,5 @@ def select_technician_for_slot(
 		exclude_entry=exclude_entry,
 		candidate_employee_ids=candidate_employee_ids,
 		settings=settings,
+		use_current_read=use_current_read,
 	)

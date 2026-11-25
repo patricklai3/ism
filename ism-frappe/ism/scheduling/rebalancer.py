@@ -20,7 +20,12 @@ from ism.scheduling.assignment import (
 	select_technician_for_slot,
 )
 from ism.scheduling.capacity import NON_BLOCKING_ENTRY_STATUSES
-from ism.scheduling.entry_queries import build_holiday_checker, fetch_blocking_entries
+from ism.scheduling.entry_queries import (
+	build_holiday_checker,
+	entry_datetimes,
+	fetch_blocking_entries,
+	intervals_overlap,
+)
 from ism.scheduling.fairness import (
 	compute_entries_frt_hours,
 	compute_entry_target_day_minutes,
@@ -236,7 +241,11 @@ def _upsert_rebalancer_action_item(
 	return str(doc.name)
 
 
-def _fetch_rebalance_day_entries(iso_date: str) -> list[dict[str, Any]]:
+def _fetch_rebalance_day_entries(
+	iso_date: str,
+	*,
+	use_current_read: bool = False,
+) -> list[dict[str, Any]]:
 	"""Fetch all blocking Schedule Entry rows overlapping iso_date with full assignment metadata."""
 	fields = [
 		"name",
@@ -257,7 +266,7 @@ def _fetch_rebalance_day_entries(iso_date: str) -> list[dict[str, Any]]:
 		if frappe.db.has_column("Schedule Entry", opt_col):
 			fields.append(opt_col)
 
-	return fetch_blocking_entries(iso_date, iso_date, fields=fields)
+	return fetch_blocking_entries(iso_date, iso_date, fields=fields, use_current_read=use_current_read)
 
 
 def _parse_entry_names(entry_names: Optional[Sequence[str]]) -> Optional[set[str]]:
@@ -277,7 +286,12 @@ def _parse_entry_names(entry_names: Optional[Sequence[str]]) -> Optional[set[str
 	return {str(n).strip() for n in entry_names if str(n or "").strip()}
 
 
-def preview_rebalance_day(target_date: Union[str, date, datetime]) -> dict[str, Any]:
+def preview_rebalance_day(
+	target_date: Union[str, date, datetime],
+	*,
+	allowed_names: Optional[set[str]] = None,
+	use_current_read: bool = False,
+) -> dict[str, Any]:
 	"""Dry-run rebalance of unlocked future/today entries without modifying service_bay or scheduled_time."""
 	iso_date = normalize_date(target_date) or str(getdate(target_date))
 	target_d = getdate(iso_date)
@@ -299,7 +313,7 @@ def preview_rebalance_day(target_date: Union[str, date, datetime]) -> dict[str, 
 	profiles = load_active_technician_profiles(active_emp_ids)
 	is_holiday_fn = build_holiday_checker(shop.get("holiday_list"), min_date=iso_date)
 
-	day_entries = _fetch_rebalance_day_entries(iso_date)
+	day_entries = _fetch_rebalance_day_entries(iso_date, use_current_read=use_current_read)
 	before_ledger = compute_fairness_ledger(iso_date, employee_ids=sorted(profiles.keys()), settings=shop)
 	on_duty_emp_ids = [
 		e for e, row in before_ledger.items() if int(row.get("target_day_shift_minutes") or 0) > 0
@@ -318,11 +332,12 @@ def preview_rebalance_day(target_date: Union[str, date, datetime]) -> dict[str, 
 			and cint(entry.get("assignment_locked") or 0) == 0
 			and (entry.get("status") or "").strip() in REBALANCEABLE_STATUSES
 		)
-		if is_unlocked:
+		is_selected = allowed_names is None or str(entry["name"]) in allowed_names
+		if is_unlocked and is_selected:
 			unlocked_entries.append(entry)
 		else:
 			fixed_blocking.append(entry)
-			if is_same_day:
+			if is_same_day and not is_unlocked:
 				locked_entries.append(entry)
 
 	if not unlocked_entries or not profiles:
@@ -490,39 +505,92 @@ def apply_rebalance_day(
 	try:
 		frappe.db.savepoint(sp)
 		_acquire_canonical_rebalance_locks(iso_date, shop)
-		preview = preview_rebalance_day(iso_date)
+		preview = preview_rebalance_day(
+			iso_date,
+			allowed_names=allowed_names,
+			use_current_read=True,
+		)
 		changes_to_apply = [
 			c
 			for c in preview["changes"]
 			if allowed_names is None or c["schedule_entry"] in allowed_names
 		]
 
-		applied: list[dict[str, Any]] = []
+		has_locked_col = frappe.db.has_column("Schedule Entry", "assignment_locked")
+		locked_select = ", `assignment_locked`" if has_locked_col else ""
+		eligible_changes: list[tuple[dict[str, Any], dict[str, Any]]] = []
 		for change in changes_to_apply:
 			se_name = change["schedule_entry"]
-			row = frappe.db.get_value(
-				"Schedule Entry",
-				se_name,
-				["status", "assignment_locked", "repair_order", "service_bay", "scheduled_date"],
+			rows = frappe.db.sql(
+				f"""
+				SELECT `name`, `status`, `repair_order`, `service_bay`,
+				       `scheduled_date`, `scheduled_time`, `estimated_duration`,
+				       `completion_date`, `completion_time`{locked_select}
+				FROM `tabSchedule Entry`
+				WHERE `name` = %s
+				LOCK IN SHARE MODE
+				""",
+				(se_name,),
 				as_dict=True,
 			)
-			if not row:
+			if not rows:
 				continue
+			row = rows[0]
 			if cint(row.get("assignment_locked") or 0) != 0:
 				continue
 			if (row.get("status") or "").strip() not in REBALANCEABLE_STATUSES:
 				continue
+			eligible_changes.append((change, row))
+
+		planned_tech_by_entry = {c["schedule_entry"]: c["to_tech"] for c, _ in eligible_changes}
+		is_holiday_fn = build_holiday_checker(shop.get("holiday_list"), min_date=iso_date)
+		applied_windows_by_tech: dict[str, list[tuple[datetime, datetime]]] = {}
+
+		applied: list[dict[str, Any]] = []
+		for change, row in eligible_changes:
+			se_name = change["schedule_entry"]
+			to_tech = change["to_tech"]
+			cand_start_dt, cand_end_dt = entry_datetimes(row, is_holiday_fn=is_holiday_fn)
+			start_bound = cand_start_dt.date().isoformat()
+			end_bound = cand_end_dt.date().isoformat()
+
+			# Guard against overlapping target technician assignments using current reads
+			target_blocking = fetch_blocking_entries(
+				start_bound,
+				end_bound,
+				assigned_technician=to_tech,
+				exclude_entry=se_name,
+				use_current_read=True,
+			)
+			has_overlap = False
+			for other in target_blocking:
+				other_name = str(other.get("name") or "")
+				if other_name in planned_tech_by_entry and planned_tech_by_entry[other_name] != to_tech:
+					continue
+				ex_start_dt, ex_end_dt = entry_datetimes(other, is_holiday_fn=is_holiday_fn)
+				if intervals_overlap(cand_start_dt, cand_end_dt, ex_start_dt, ex_end_dt):
+					has_overlap = True
+					break
+			if not has_overlap:
+				for prev_start, prev_end in applied_windows_by_tech.get(to_tech, ()):
+					if intervals_overlap(cand_start_dt, cand_end_dt, prev_start, prev_end):
+						has_overlap = True
+						break
+			if has_overlap:
+				planned_tech_by_entry.pop(se_name, None)
+				continue
 
 			update_vals: dict[str, Any] = {
-				"assigned_technician": change["to_tech"],
+				"assigned_technician": to_tech,
 				"assignment_mode": "Rebalanced",
 				"assignment_reason": change["reason"],
 			}
 			frappe.db.set_value("Schedule Entry", se_name, update_vals)
+			applied_windows_by_tech.setdefault(to_tech, []).append((cand_start_dt, cand_end_dt))
 			_sync_entry_assignment_to_related(
 				se_name=se_name,
 				ro_name=row.get("repair_order"),
-				new_tech=change["to_tech"],
+				new_tech=to_tech,
 				service_bay=row.get("service_bay"),
 				scheduled_date=str(row.get("scheduled_date") or iso_date),
 			)
@@ -665,6 +733,23 @@ def on_leave_application_change(doc: Any, method: Optional[str] = None) -> None:
 	if not entries:
 		return
 
+	entry_date_bounds: dict[str, tuple[str, str]] = {}
+	for entry in entries:
+		se_name = str(entry["name"])
+		sched_str = normalize_date(entry.get("scheduled_date")) or str(entry.get("scheduled_date") or "")
+		comp_raw = entry.get("completion_date")
+		if comp_raw:
+			comp_str = normalize_date(comp_raw) or str(comp_raw)
+		else:
+			span = calculate_working_span(
+				entry.get("scheduled_date"),
+				entry.get("scheduled_time") or "08:00:00",
+				entry.get("estimated_duration") or 60,
+				is_holiday_fn=is_holiday_fn,
+			)
+			comp_str = normalize_date(span.get("completion_date")) or str(span.get("completion_date") or sched_str)
+		entry_date_bounds[se_name] = (sched_str, comp_str)
+
 	conflicting_entries: list[dict[str, Any]] = []
 	seen_se: set[str] = set()
 	curr = start_d
@@ -676,9 +761,7 @@ def on_leave_application_change(doc: Any, method: Optional[str] = None) -> None:
 			se_name = str(entry["name"])
 			if se_name in seen_se:
 				continue
-			sched_str = normalize_date(entry.get("scheduled_date")) or str(entry.get("scheduled_date") or "")
-			comp_raw = entry.get("completion_date")
-			comp_str = (normalize_date(comp_raw) or str(comp_raw)) if comp_raw else sched_str
+			sched_str, comp_str = entry_date_bounds[se_name]
 			if not (sched_str <= d_str <= comp_str):
 				continue
 			if _entry_conflicts_with_shift(entry, d_str, eff_shift, is_holiday_fn):
@@ -732,6 +815,7 @@ def on_leave_application_change(doc: Any, method: Optional[str] = None) -> None:
 					exclude_entry=se_name,
 					candidate_employee_ids=replacement_pool,
 					settings=shop,
+					use_current_read=True,
 				)
 				new_tech = decision.get("assigned_technician")
 				if new_tech and new_tech != employee:
