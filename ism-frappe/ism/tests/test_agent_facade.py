@@ -2793,4 +2793,60 @@ class TestAgentFacade(ISMTestCase):
 		finally:
 			frappe.db.set_value("Repair Order", ro_name, {"docstatus": 0, "status": "Authorized - In Progress"}, update_modified=False)
 
+	def test_find_available_slots_excludes_past_dates_and_clamps_today_min_start_time(self):
+		"""CH-487: include_past=False skips past dates and clamps today's min_start_time to now."""
+		from datetime import datetime
+
+		today_str = today()
+		past_start = add_days(today_str, -2)
+		fixed_now = datetime.strptime(f"{today_str} 11:10:00", "%Y-%m-%d %H:%M:%S")
+
+		with patch("ism.api.agent.now_datetime", return_value=fixed_now):
+			# Past start_date with include_past=False must omit past dates and elapsed today slots
+			spanning = find_available_slots(
+				duration_minutes=30,
+				start_date=past_start,
+				days_ahead=5,
+				include_past=False,
+			)
+			self.assertTrue(spanning["data"]["slots"])
+			self.assertTrue(all(s["date"] >= today_str for s in spanning["data"]["slots"]))
+			today_slots = [s for s in spanning["data"]["slots"] if s["date"] == today_str]
+			for s in today_slots:
+				self.assertGreaterEqual(s["start_time"], "11:10")
+
+			# Earlier min_start_time on today must be clamped up to now_time_str when include_past=False
+			clamped = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="08:00:00",
+				include_past=False,
+			)
+			self.assertTrue(clamped["data"]["slots"])
+			self.assertGreaterEqual(clamped["data"]["slots"][0]["start_time"], "11:30")
+
+			# Later min_start_time on today is preserved
+			later = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="14:00:00",
+				include_past=False,
+			)
+			self.assertTrue(later["data"]["slots"])
+			self.assertGreaterEqual(later["data"]["slots"][0]["start_time"], "14:00")
+
+			# include_past=True continues to allow elapsed today slots
+			allowed_past = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="08:00:00",
+				include_past=True,
+			)
+			self.assertTrue(allowed_past["data"]["slots"])
+			self.assertEqual(allowed_past["data"]["slots"][0]["start_time"], "08:00")
+
+
 

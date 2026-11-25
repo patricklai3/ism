@@ -437,3 +437,90 @@ class TestMonitoringCockpit(ISMTestCase):
 		finally:
 			if inserted_names:
 				frappe.db.delete("GL Entry", {"name": ["in", inserted_names]})
+
+	def test_sync_action_item_state_locks_dedup_key_and_removes_dead_flag(self):
+		"""CH-489: sync_action_item_state acquires Redis dedup lock + FOR UPDATE and omits dead skip_board_projection."""
+		from unittest.mock import patch
+
+		d_key = f"{TEST_PREFIX}lock_dedup:RO-489"
+		real_cache = frappe.cache()
+		lock_calls = []
+		real_lock = real_cache.lock
+
+		def _spy_lock(name, *args, **kwargs):
+			lock_calls.append((name, kwargs.get("timeout")))
+			return real_lock(name, *args, **kwargs)
+
+		sql_queries = []
+		real_sql = frappe.db.sql
+
+		def _spy_sql(query, *args, **kwargs):
+			if isinstance(query, str) and "tabShop Action Item" in query:
+				sql_queries.append(query)
+			return real_sql(query, *args, **kwargs)
+
+		saved_flags = []
+		from frappe.model.document import Document
+
+		real_save = Document.save
+
+		def _spy_save(doc_self, *args, **kwargs):
+			if doc_self.doctype == "Shop Action Item":
+				saved_flags.append(bool(getattr(doc_self.flags, "skip_board_projection", False)))
+			return real_save(doc_self, *args, **kwargs)
+
+		with (
+			patch.object(real_cache, "lock", side_effect=_spy_lock),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+			patch.object(Document, "save", autospec=True, side_effect=_spy_save),
+		):
+			r1 = sync_action_item_state(dedup_key=d_key, action="snooze", snooze_minutes=30, title=f"{TEST_PREFIX}Lock Test")
+			self.track("Shop Action Item", r1["data"]["name"])
+			r2 = sync_action_item_state(dedup_key=d_key, action="dismiss", notes="Done")
+
+		self.assertEqual(r1["data"]["name"], r2["data"]["name"])
+		self.assertEqual(r2["data"]["status"], "Dismissed")
+		self.assertEqual(lock_calls, [(f"ism:sai_dedup:{d_key}", 10), (f"ism:sai_dedup:{d_key}", 10)])
+		self.assertTrue(any("FOR UPDATE" in q for q in sql_queries))
+		self.assertEqual(saved_flags, [False])
+
+	def test_compute_batch_parts_summaries_caches_none_company_warehouse(self):
+		"""CH-490: _compute_batch_parts_summaries normalizes None/'' company cache key to avoid repeated DB lookups."""
+		from unittest.mock import patch
+		from ism.api.agent_monitoring import _compute_batch_parts_summaries
+
+		active_ros = [
+			{"name": "RO-CACHE-1", "company": None, "approval_status": "Approved"},
+			{"name": "RO-CACHE-2", "company": None, "approval_status": "Approved"},
+			{"name": "RO-CACHE-3", "company": "", "approval_status": "Approved"},
+		]
+		fifo_ros = [
+			{"name": "RO-CACHE-1", "company": None, "creation": "2026-11-25 08:00:00", "sales_invoice": None},
+			{"name": "RO-CACHE-2", "company": None, "creation": "2026-11-25 09:00:00", "sales_invoice": None},
+			{"name": "RO-CACHE-3", "company": "", "creation": "2026-11-25 10:00:00", "sales_invoice": None},
+		]
+		ro_required_parts = {
+			"RO-CACHE-1": {"CACHE-PART-1": 1.0},
+			"RO-CACHE-2": {"CACHE-PART-1": 1.0},
+			"RO-CACHE-3": {"CACHE-PART-1": 1.0},
+		}
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype == "Repair Order":
+				return fifo_ros
+			if doctype == "Item":
+				return [{"name": "CACHE-PART-1", "item_name": "Cache Part"}]
+			return []
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_all", side_effect=_fake_get_all),
+			patch("ism.api.agent_monitoring._resolve_default_warehouse", return_value="Stores - ISM") as mock_wh,
+			patch("ism.api.agent_monitoring._get_items_stock_qty_map", return_value={"CACHE-PART-1": 2.0}),
+		):
+			summaries = _compute_batch_parts_summaries(active_ros, ro_required_parts)
+
+		self.assertEqual(mock_wh.call_count, 1)
+		self.assertFalse(summaries["RO-CACHE-1"]["has_stock_deficit"])
+		self.assertFalse(summaries["RO-CACHE-2"]["has_stock_deficit"])
+		self.assertTrue(summaries["RO-CACHE-3"]["has_stock_deficit"])
+

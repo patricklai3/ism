@@ -308,53 +308,58 @@ def sync_action_item_state(
 	reference_name = optional_str(reference_name, "Reference Name")
 	_validate_optional_reference(reference_doctype, reference_name)
 
-	existing = frappe.get_all(
-		"Shop Action Item",
-		filters={"dedup_key": dedup_key},
-		fields=["name"],
-		order_by="creation desc",
-		limit_page_length=1,
-	)
-	if existing:
-		doc = frappe.get_doc("Shop Action Item", existing[0]["name"])
-		doc.check_permission("write")
-	else:
-		frappe.has_permission("Shop Action Item", "create", throw=True)
-		doc = frappe.new_doc("Shop Action Item")
-		doc.dedup_key = dedup_key
-		doc.title = title or f"Synced rule {dedup_key}"
-		doc.category = "Analytics Threshold"
-		doc.priority = "Medium"
-		doc.source = "Rule Snooze"
-		doc.status = "Open"
-		doc.reference_doctype = reference_doctype
-		doc.reference_name = reference_name
-		doc.reported_by = frappe.session.user
-
-	if action_norm == "snooze":
-		if doc.status in ("Resolved", "Dismissed"):
+	with frappe.cache().lock(f"ism:sai_dedup:{dedup_key}", timeout=10):
+		existing = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabShop Action Item`
+			WHERE `dedup_key` = %s
+			ORDER BY `creation` DESC
+			LIMIT 1
+			FOR UPDATE
+			""",
+			(dedup_key,),
+			as_dict=True,
+		)
+		if existing:
+			doc = frappe.get_doc("Shop Action Item", existing[0]["name"])
+			doc.check_permission("write")
+		else:
+			frappe.has_permission("Shop Action Item", "create", throw=True)
+			doc = frappe.new_doc("Shop Action Item")
+			doc.dedup_key = dedup_key
+			doc.title = title or f"Synced rule {dedup_key}"
+			doc.category = "Analytics Threshold"
+			doc.priority = "Medium"
+			doc.source = "Rule Snooze"
 			doc.status = "Open"
-		doc.snoozed_until = add_to_date(now_datetime(), minutes=safe_minutes)
-		if notes:
-			doc.details = notes
-	elif action_norm == "dismiss":
-		doc.status = "Dismissed"
-		doc.snoozed_until = None
-		doc.resolution_notes = notes or "Dismissed in cockpit"
-		doc.resolved_by = frappe.session.user
-		doc.resolved_at = now_datetime()
-	else:
-		doc.status = "Open"
-		doc.snoozed_until = None
-		doc.resolved_by = None
-		doc.resolved_at = None
+			doc.reference_doctype = reference_doctype
+			doc.reference_name = reference_name
+			doc.reported_by = frappe.session.user
 
-	if doc.is_new():
-		doc.insert()
-	else:
-		doc.flags.skip_board_projection = True
-		doc.save()
-	doc.check_permission("read")
+		if action_norm == "snooze":
+			if doc.status in ("Resolved", "Dismissed"):
+				doc.status = "Open"
+			doc.snoozed_until = add_to_date(now_datetime(), minutes=safe_minutes)
+			if notes:
+				doc.details = notes
+		elif action_norm == "dismiss":
+			doc.status = "Dismissed"
+			doc.snoozed_until = None
+			doc.resolution_notes = notes or "Dismissed in cockpit"
+			doc.resolved_by = frappe.session.user
+			doc.resolved_at = now_datetime()
+		else:
+			doc.status = "Open"
+			doc.snoozed_until = None
+			doc.resolved_by = None
+			doc.resolved_at = None
+
+		if doc.is_new():
+			doc.insert()
+		else:
+			doc.save()
+		doc.check_permission("read")
 
 	return build_agent_envelope(
 		success=True,

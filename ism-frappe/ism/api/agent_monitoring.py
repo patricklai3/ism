@@ -190,9 +190,10 @@ def _compute_batch_parts_summaries(
 	actual_by_wh: Dict[Optional[str], Dict[str, float]] = {}
 
 	def _warehouse_for(company: Optional[str]) -> Optional[str]:
-		if company not in wh_by_company:
-			wh_by_company[company or ""] = _resolve_default_warehouse(company)
-		return wh_by_company[company or ""]
+		key = company or ""
+		if key not in wh_by_company:
+			wh_by_company[key] = _resolve_default_warehouse(company)
+		return wh_by_company[key]
 
 	if valid_codes:
 		for comp in {r.get("company") for r in active_ros + fifo_ros}:
