@@ -173,6 +173,7 @@ def get_calendar_events(start, end, filters=None):
 		or_filters=or_filters,
 		fields=query_fields,
 		order_by="scheduled_date asc, scheduled_time asc",
+		limit_page_length=1000,
 	)
 
 	vehicle_map = get_vehicle_display_map(

@@ -474,3 +474,33 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 
 		span_events = get_calendar_events(query_start, query_end)
 		self.assertIn(span_se.name, {e["name"] for e in span_events})
+
+	def test_calendar_events_and_queue_entries_not_truncated_at_20(self):
+		"""CH-588: get_calendar_events and fetch_queue_entries_for_date must return >20 rows."""
+		from ism.scheduling.entry_queries import fetch_queue_entries_for_date
+
+		target_date = add_days(today(), 25)
+		self._set_ism_settings(enable_technician_capacity=0, holiday_list=None)
+		created_names = []
+		for idx in range(22):
+			se = frappe.get_doc({
+				"doctype": "Schedule Entry",
+				"title": f"CH588 Entry {idx:02d}",
+				"entry_type": "Diagnostic",
+				"status": "Scheduled",
+				"scheduled_date": target_date,
+				"scheduled_time": "08:00:00",
+				"estimated_duration": 15,
+			}).insert(ignore_permissions=True)
+			self.track(se)
+			created_names.append(se.name)
+
+		cal_events = get_calendar_events(target_date, target_date)
+		cal_names = {e["name"] for e in cal_events}
+		self.assertGreaterEqual(len(cal_events), 22)
+		self.assertTrue(set(created_names).issubset(cal_names))
+
+		queue_rows = fetch_queue_entries_for_date(target_date)
+		queue_names = {r["name"] for r in queue_rows}
+		self.assertGreaterEqual(len(queue_rows), 22)
+		self.assertTrue(set(created_names).issubset(queue_names))

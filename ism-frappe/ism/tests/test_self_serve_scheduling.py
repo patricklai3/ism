@@ -1823,3 +1823,168 @@ class TestSelfServeScheduling(ISMTestCase):
 					frappe.delete_doc("Schedule Entry", se_name, force=True, ignore_permissions=True)
 			frappe.db.commit()
 
+	def test_create_repair_order_from_schedule_entry_post_only_locked_and_atomic(self):
+		"""CH-589: POST-only enforcement, savepoint atomicity, and FOR UPDATE lock preventing duplicate ROs."""
+		frappe.db.rollback()
+		site = frappe.local.site
+		appt_date = str(add_days(today(), 22))
+		created_se_names, created_ro_names = [], []
+
+		self.assertEqual(
+			frappe.allowed_http_methods_for_whitelisted_func.get(create_repair_order_from_schedule_entry),
+			["POST"],
+		)
+		try:
+			se = frappe.get_doc({
+				"doctype": "Schedule Entry",
+				"entry_type": "Diagnostic",
+				"status": "Scheduled",
+				"customer": self.customer,
+				"repair_vehicle": self.vehicle,
+				"scheduled_date": appt_date,
+				"scheduled_time": "09:00:00",
+				"estimated_duration": 60,
+				"service_bay": self.bay1,
+				"notes": "CH-589 atomic RO creation check",
+			}).insert(ignore_permissions=True)
+			created_se_names.append(se.name)
+			frappe.db.commit()
+
+			ro_count_before = frappe.db.count("Repair Order", {"vehicle": self.vehicle})
+			with patch(
+				"ism.scheduling.rebalancer.on_repair_order_lock_assignments",
+				side_effect=RuntimeError("simulated post-insert failure"),
+			):
+				with self.assertRaisesRegex(RuntimeError, "simulated post-insert failure"):
+					create_repair_order_from_schedule_entry(se.name, odometer_in=42000)
+
+			self.assertFalse(frappe.db.get_value("Schedule Entry", se.name, "repair_order"))
+			self.assertEqual(frappe.db.count("Repair Order", {"vehicle": self.vehicle}), ro_count_before)
+			frappe.db.rollback()
+
+			barrier = threading.Barrier(2)
+			outcomes, outcomes_lock = [], threading.Lock()
+
+			def _worker():
+				frappe.init(site=site)
+				frappe.connect()
+				frappe.set_user("Administrator")
+				try:
+					barrier.wait(timeout=10)
+					res = create_repair_order_from_schedule_entry(se.name, odometer_in=42000)
+					frappe.db.commit()
+					with outcomes_lock:
+						outcomes.append(("ok", res["repair_order"]))
+				except Exception as exc:
+					frappe.db.rollback()
+					with outcomes_lock:
+						outcomes.append(("err", exc))
+				finally:
+					frappe.destroy()
+
+			threads = [threading.Thread(target=_worker) for _ in range(2)]
+			for t in threads:
+				t.start()
+			for t in threads:
+				t.join(timeout=30)
+
+			frappe.db.rollback()
+			winners = [val for kind, val in outcomes if kind == "ok"]
+			losers = [val for kind, val in outcomes if kind == "err"]
+			created_ro_names.extend(winners)
+
+			self.assertEqual(len(winners), 1, f"Expected exactly 1 RO created, got: {outcomes}")
+			self.assertEqual(len(losers), 1, f"Expected exactly 1 blocked caller, got: {outcomes}")
+			self.assertIsInstance(losers[0], (frappe.ValidationError, frappe.QueryDeadlockError))
+			self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "repair_order"), winners[0])
+		finally:
+			frappe.db.rollback()
+			for dt, names in (("Schedule Entry", created_se_names), ("Repair Order", created_ro_names)):
+				for name in names:
+					if frappe.db.exists(dt, name):
+						frappe.delete_doc(dt, name, force=True, ignore_permissions=True)
+			frappe.db.commit()
+
+	def test_repeatable_read_current_read_blocks_stale_bay_and_tech_pool_inserts(self):
+		"""CH-587: validate_bay_availability and validate_technician_pool must use current read under REPEATABLE READ."""
+		from ism.api.scheduling import check_bay_availability
+		from ism.api.technician_availability import get_technician_pool_availability
+
+		frappe.db.rollback()
+		site = frappe.local.site
+		race_date = str(add_days(today(), 23))
+		created_se_names = []
+
+		def _commit_in_worker(doc_fields: dict) -> str:
+			out = []
+
+			def _worker():
+				frappe.init(site=site)
+				frappe.connect()
+				frappe.set_user("Administrator")
+				try:
+					doc = frappe.get_doc({"doctype": "Schedule Entry", **doc_fields}).insert(ignore_permissions=True)
+					frappe.db.commit()
+					out.append(("ok", doc.name))
+				except Exception as exc:
+					frappe.db.rollback()
+					out.append(("err", exc))
+				finally:
+					frappe.destroy()
+
+			t = threading.Thread(target=_worker)
+			t.start()
+			t.join(timeout=30)
+			self.assertEqual(len(out), 1)
+			if out[0][0] == "err":
+				raise out[0][1]
+			return out[0][1]
+
+		try:
+			self._set_ism_settings(
+				operating_hours_start="08:00:00",
+				operating_hours_end="17:00:00",
+				break_start="12:00:00",
+				break_end="12:30:00",
+				enable_technician_capacity=1,
+				holiday_list=None,
+			)
+			frappe.db.commit()
+
+			# Part A: Stale REPEATABLE READ snapshot vs bay overlap current read
+			frappe.db.rollback()
+			frappe.db.get_value("Service Bay", self.bay1, "name")  # Pin REPEATABLE READ snapshot
+			bay_doc = {"entry_type": "Diagnostic", "status": "Scheduled", "scheduled_date": race_date, "scheduled_time": "09:00:00", "estimated_duration": 60, "service_bay": self.bay1}
+			created_se_names.append(_commit_in_worker(bay_doc))
+			self.assertTrue(check_bay_availability(self.bay1, race_date, "09:00:00", 60, use_current_read=False))
+			with self.assertRaises((frappe.ValidationError, frappe.QueryDeadlockError)):
+				frappe.get_doc({"doctype": "Schedule Entry", **bay_doc}).insert(ignore_permissions=True)
+			frappe.db.rollback()
+			self.assertFalse(check_bay_availability(self.bay1, race_date, "09:00:00", 60, use_current_read=True))
+
+			# Part B: Stale REPEATABLE READ snapshot vs technician pool exhaustion current read
+			frappe.db.rollback()
+			pool_base = {"entry_type": "Diagnostic", "status": "Scheduled", "scheduled_date": race_date, "scheduled_time": "13:00:00", "estimated_duration": 60}
+			req_skills = frappe.get_doc({"doctype": "Schedule Entry", **pool_base})._resolve_required_skills_for_pool() or None
+			avail_count = int(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills).get("available") or 0)
+			self.assertGreaterEqual(avail_count, 1)
+			for idx in range(avail_count - 1):
+				filler = frappe.get_doc({"doctype": "Schedule Entry", **pool_base, "title": f"CH587 PreFill {idx}"}).insert(ignore_permissions=True)
+				created_se_names.append(filler.name)
+			frappe.db.commit()
+
+			frappe.db.rollback()
+			frappe.db.get_value("Service Bay", self.bay2, "name")  # Pin REPEATABLE READ snapshot
+			created_se_names.append(_commit_in_worker({**pool_base, "title": "CH587 Last Slot"}))
+			self.assertTrue(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills, use_current_read=False)["is_available"])
+			with self.assertRaises((frappe.ValidationError, frappe.QueryDeadlockError)):
+				frappe.get_doc({"doctype": "Schedule Entry", **pool_base, "service_bay": self.bay2}).insert(ignore_permissions=True)
+			frappe.db.rollback()
+			self.assertFalse(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills, use_current_read=True)["is_available"])
+		finally:
+			frappe.db.rollback()
+			for se_name in created_se_names:
+				if frappe.db.exists("Schedule Entry", se_name):
+					frappe.delete_doc("Schedule Entry", se_name, force=True, ignore_permissions=True)
+			frappe.db.commit()
+

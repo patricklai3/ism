@@ -404,6 +404,7 @@ class ScheduleEntry(Document):
 			start_time=self.scheduled_time,
 			duration_minutes=duration,
 			exclude_entry=self.name,
+			use_current_read=True,
 		)
 
 		if not is_available:
@@ -490,6 +491,7 @@ class ScheduleEntry(Document):
 			duration_minutes=self.estimated_duration or 60,
 			exclude_entry=self.name,
 			required_skills=req_skills or None,
+			use_current_read=True,
 		)
 
 		if not pool.get("is_available"):
