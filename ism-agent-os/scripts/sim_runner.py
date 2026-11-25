@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _AGENT_OS_ROOT = _SCRIPT_DIR.parent
 _MONOREPO_ROOT = _AGENT_OS_ROOT.parent
-_TEST_IN_SLOT_PS1 = _MONOREPO_ROOT / "ism-frappe" / "scripts" / "test-in-slot.ps1"
+_TEST_IN_SLOT_PS1 = _MONOREPO_ROOT / "scripts" / "test-in-slot.ps1"
 
 _DOUBLE_BRACE_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
 _PREFIX_BRACE_PATTERN = re.compile(r"\{manifest:([a-zA-Z0-9_.-]+)\}")
@@ -1331,6 +1331,7 @@ def run_batch_simulation(
 		try:
 			env = {
 				"FRAPPE_URL": base_url,
+				"FRAPPE_SITE": f"wt{int(slot)}.localhost",
 				"FRAPPE_API_KEY": str(cached_creds["api_key"]),
 				"FRAPPE_API_SECRET": str(cached_creds["api_secret"]),
 				"ISM_DEFAULT_COMPANY": str(cached_creds.get("company") or manifest.get("company") or "Lightspeed EV"),
