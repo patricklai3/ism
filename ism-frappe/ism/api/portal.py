@@ -25,11 +25,13 @@ from werkzeug.wrappers import Response
 from ism.api.approval import authorize_ro_for_portal
 from ism.api.sms import dispatch_sms, get_sms_unconfigured_reason
 from ism.comms.contracts import get_client_ip
+from ism.comms.otp import _check_and_increment_hourly_counter
 from ism.payments.contracts import assert_no_raw_card_fields
 from ism.payments.deposit_requests import get_ro_payment_state
 from ism.payments.erpnext_bridge import execute_tokenized_payment
 from ism.payments.square_client import get_sdk_boot_config
 from ism.portal.auth import (
+	_PORTAL_INVOICE_PDF_RL_PREFIX,
 	assert_ro_mutating_unlocked,
 	assert_session_owns_ro,
 	assert_session_owns_schedule_entry,
@@ -722,11 +724,50 @@ def submit_portal_payment(
 	}
 
 
+_INVOICE_PDF_WINDOW_SEC = 60
+_INVOICE_PDF_IP_LIMIT = 20
+_INVOICE_PDF_SESSION_LIMIT = 20
+
+
+def _enforce_invoice_pdf_rate_limit(
+	session: Any,
+	*,
+	client_ip: str | None = None,
+) -> None:
+	resolved_ip = get_client_ip(client_ip)[:140]
+	ip_key = f"{_PORTAL_INVOICE_PDF_RL_PREFIX}:ip:{resolved_ip}"
+	ip_ok, _ip_ttl = _check_and_increment_hourly_counter(
+		ip_key,
+		_INVOICE_PDF_IP_LIMIT,
+		window_sec=_INVOICE_PDF_WINDOW_SEC,
+	)
+	if not ip_ok:
+		frappe.throw(
+			_("Too many invoice PDF download requests. Please wait a moment and try again."),
+			frappe.TooManyRequestsError,
+		)
+
+	session_id = getattr(session, "session_id", None)
+	if isinstance(session_id, str) and session_id.strip():
+		session_key = f"{_PORTAL_INVOICE_PDF_RL_PREFIX}:session:{session_id.strip()[:140]}"
+		session_ok, _session_ttl = _check_and_increment_hourly_counter(
+			session_key,
+			_INVOICE_PDF_SESSION_LIMIT,
+			window_sec=_INVOICE_PDF_WINDOW_SEC,
+		)
+		if not session_ok:
+			frappe.throw(
+				_("Too many invoice PDF download requests. Please wait a moment and try again."),
+				frappe.TooManyRequestsError,
+			)
+
+
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 def download_invoice_pdf(repair_order: str) -> Response:
 	"""Stream official Sales Invoice PDF (works for BOTH unpaid & paid submitted Sales Invoices)."""
 	session = require_portal_session(touch=True)
 	assert_session_owns_ro(session, repair_order)
+	_enforce_invoice_pdf_rate_limit(session)
 
 	ro_name = repair_order.strip()
 	filename, pdf_bytes = render_sales_invoice_pdf(ro_name)

@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import json
+import re
 import secrets
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -78,6 +79,14 @@ from ism.utils.tesla_manual import get_generation_catalog
 
 _COMMIT_SAVEPOINT_NAME: str = "p5_booking_commit"
 _DEFAULT_CURRENCY: str = "CAD"
+_BOOKING_TOKEN_QUERY_RE = re.compile(r"([?&]booking_token=)[^&#\s]+", re.IGNORECASE)
+
+
+def _redact_booking_token_url(url: str) -> str:
+	"""Strip raw booking_token query parameter values before persisting URLs to audit logs."""
+	if not isinstance(url, str):
+		return ""
+	return _BOOKING_TOKEN_QUERY_RE.sub(r"\1[REDACTED]", url)
 _SLOT_CONFLICT_REASON_CODES: frozenset[str] = frozenset(
 	{
 		"capacity_conflict",
@@ -1312,6 +1321,12 @@ def verify_and_commit_booking(
 				f"{display_datetime} (Ref: {booking_reference}). "
 				f"Manage or reschedule: {direct_portal_url}"
 			)
+			redacted_portal_url = _redact_booking_token_url(direct_portal_url)
+			sms_redacted_preview = (
+				f"{shop_name_single_line}: Your appointment for {vehicle_label} is confirmed for "
+				f"{display_datetime} (Ref: {booking_reference}). "
+				f"Manage or reschedule: {redacted_portal_url}"
+			)
 			sms_res = send_sms(
 				SMSDispatchRequest(
 					to_phone=phone_e164,
@@ -1319,7 +1334,8 @@ def verify_and_commit_booking(
 					message_type="Booking Confirmation",
 					reference_doctype="Schedule Entry",
 					reference_name=booking_reference,
-					redact_body=False,
+					redact_body=True,
+					redacted_preview=sms_redacted_preview,
 					respect_opt_out=True,
 				)
 			)

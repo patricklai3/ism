@@ -780,3 +780,24 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		):
 			self.assertFalse(is_ro_mutating_locked(active_status))
 			assert_ro_mutating_unlocked(active_status)
+
+	def test_clear_portal_auth_rate_limits_logs_cache_errors_and_continues(self):
+		"""CH-233: clear_portal_auth_rate_limits logs cache cleanup errors instead of swallowing them."""
+		attempted_patterns: list[str] = []
+
+		class _FailingCache:
+			def delete_keys(self, pattern: str) -> None:
+				attempted_patterns.append(pattern)
+				raise RuntimeError("redis unavailable")
+
+		with (
+			patch("ism.portal.auth.clear_comms_rate_limits"),
+			patch("ism.portal.auth._cache_or_none", return_value=_FailingCache()),
+			patch("ism.portal.auth.frappe.logger") as mock_logger,
+		):
+			clear_portal_auth_rate_limits()
+
+		self.assertEqual(len(attempted_patterns), 3)
+		self.assertTrue(any("portal_invoice_pdf_rl" in pat for pat in attempted_patterns))
+		mock_logger.assert_called_with("ism.portal.auth")
+		self.assertEqual(mock_logger.return_value.warning.call_count, 3)

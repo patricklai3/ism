@@ -1511,6 +1511,81 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			self.assertIn("/portal", mock_mail2.call_args.kwargs["message"])
 			self.assertNotIn("booking_token", mock_mail2.call_args.kwargs["message"])
 
+	def test_booking_confirmation_sms_audit_log_redacts_booking_token(self) -> None:
+		"""CH-498: Outbound SMS delivers clickable booking_token link while SMS Audit Log redacts it."""
+		raw_token = "tok_AlphaBearerTokenNoDigitsXYZ"
+		fake_portal_pkg = types.ModuleType("ism.portal")
+		fake_portal_auth = types.ModuleType("ism.portal.auth")
+		fake_portal_auth.create_booking_portal_link = lambda _se: f"/portal?booking_token={raw_token}"
+		fake_portal_pkg.auth = fake_portal_auth
+
+		phone_redact = "+14165550197"
+		frappe.local.request_ip = "203.0.113.39"
+		nonce = self._fresh_valid_nonce()
+		with patch.dict(
+			sys.modules,
+			{"ism.portal": fake_portal_pkg, "ism.portal.auth": fake_portal_auth},
+		):
+			otp_res = request_booking_otp(
+				package_ids=[self.bookable_pkg.name],
+				target_date=str(add_days(self.base_date, 2)),
+				customer_arrival_time="07:45",
+				customer_name="Redaction Driver",
+				phone=phone_redact,
+				email="redact.driver@example.com",
+				vehicle_model="Model 3",
+				vehicle_year=2023,
+				vehicle_color="Pearl White",
+				license_plate="EVRED1",
+				form_nonce=nonce,
+			)
+			self.assertTrue(otp_res["success"])
+			code = get_last_mock_otp(phone_redact)
+
+			with patch("frappe.sendmail"):
+				confirm_res = confirm_self_serve_booking(
+					challenge_id=otp_res["challenge_id"],
+					otp_code=code,
+					package_ids=[self.bookable_pkg.name],
+					target_date=str(add_days(self.base_date, 2)),
+					customer_arrival_time="07:45",
+					customer_name="Redaction Driver",
+					phone=phone_redact,
+					email="redact.driver@example.com",
+					vehicle_model="Model 3",
+					vehicle_year=2023,
+					vehicle_color="Pearl White",
+					license_plate="EVRED1",
+					form_nonce=nonce,
+				)
+
+		self._track_artifacts_for_phone(phone_redact)
+		self.assertTrue(confirm_res["success"])
+		ref = confirm_res["booking_reference"]
+
+		confirm_sms = [
+			m
+			for m in get_mock_sms_outbox()
+			if m.get("phone_e164") == phone_redact and ref in (m.get("body") or "")
+		]
+		self.assertEqual(len(confirm_sms), 1)
+		self.assertIn(f"/portal?booking_token={raw_token}", confirm_sms[0]["body"])
+
+		audit_rows = frappe.get_all(
+			"SMS Audit Log",
+			filters={
+				"phone_e164": phone_redact,
+				"message_type": "Booking Confirmation",
+				"reference_doctype": "Schedule Entry",
+				"reference_name": ref,
+			},
+			fields=["is_redacted", "message_preview"],
+		)
+		self.assertEqual(len(audit_rows), 1)
+		self.assertEqual(int(audit_rows[0]["is_redacted"]), 1)
+		self.assertIn("/portal?booking_token=[REDACTED]", audit_rows[0]["message_preview"])
+		self.assertNotIn(raw_token, audit_rows[0]["message_preview"])
+
 	def test_bracket_prefixed_package_ids_and_malformed_json_rejection(self) -> None:
 		from ism.api.booking import _parse_package_ids_arg
 

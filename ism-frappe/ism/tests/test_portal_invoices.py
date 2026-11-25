@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 import frappe
 
+from ism.api.portal import download_invoice_pdf
 from ism.comms.email_dispatch import clear_email_rate_limits
+from ism.portal.auth import clear_portal_auth_rate_limits
 from ism.portal.contracts import find_forbidden_portal_keys
 from ism.portal.invoices import (
 	build_invoice_download_headers,
@@ -27,6 +29,7 @@ class TestPortalInvoices(ISMTestCase):
 	def setUp(self):
 		super().setUp()
 		clear_email_rate_limits()
+		clear_portal_auth_rate_limits()
 		self._orig_print_format = frappe.db.get_single_value("ISM Settings", "portal_invoice_print_format")
 		self._orig_rcpt_limit = frappe.db.get_single_value(
 			"ISM Settings", "transactional_email_rate_limit_per_hour"
@@ -40,6 +43,7 @@ class TestPortalInvoices(ISMTestCase):
 
 	def tearDown(self):
 		clear_email_rate_limits()
+		clear_portal_auth_rate_limits()
 		try:
 			super().tearDown()
 		finally:
@@ -372,3 +376,59 @@ class TestPortalInvoices(ISMTestCase):
 			self.assertNotIn("internal-secret-host", err_res["message"])
 		finally:
 			frappe.set_user(prev_user)
+
+	def test_download_invoice_pdf_rate_limit_enforced_before_render(self):
+		"""CH-505: download_invoice_pdf enforces per-IP and per-session Redis rate limits before PDF render."""
+		ro = self._create_ro()
+		si = self._create_sales_invoice(rate=120.0, submit=True)
+		ro.db_set("sales_invoice", si.name, update_modified=False)
+
+		fake_session_1 = frappe._dict(session_id="sess-pdf-rl-1", customer=self.customer.name)
+		fake_session_2 = frappe._dict(session_id="sess-pdf-rl-2", customer=self.customer.name)
+		fake_session_3 = frappe._dict(session_id="sess-pdf-rl-3", customer=self.customer.name)
+
+		# 1. Per-IP rate limit blocks 3rd call before render_sales_invoice_pdf runs
+		with (
+			patch("ism.api.portal._INVOICE_PDF_IP_LIMIT", 2),
+			patch("ism.api.portal._INVOICE_PDF_SESSION_LIMIT", 10),
+			patch("ism.api.portal.require_portal_session", side_effect=[fake_session_1, fake_session_2, fake_session_3]),
+			patch("ism.api.portal.assert_session_owns_ro"),
+			patch("ism.api.portal.get_client_ip", return_value="198.51.100.77"),
+			patch(
+				"ism.api.portal.render_sales_invoice_pdf",
+				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),
+			) as mock_render,
+		):
+			resp1 = download_invoice_pdf(ro.name)
+			resp2 = download_invoice_pdf(ro.name)
+			self.assertEqual(resp1.status_code, 200)
+			self.assertEqual(resp2.status_code, 200)
+			with self.assertRaises(frappe.TooManyRequestsError):
+				download_invoice_pdf(ro.name)
+			self.assertEqual(mock_render.call_count, 2)
+
+		# 2. clear_portal_auth_rate_limits() resets the invoice PDF rate-limit buckets
+		clear_portal_auth_rate_limits()
+
+		# 3. Per-session rate limit blocks 3rd call across distinct IPs before render_sales_invoice_pdf runs
+		with (
+			patch("ism.api.portal._INVOICE_PDF_IP_LIMIT", 10),
+			patch("ism.api.portal._INVOICE_PDF_SESSION_LIMIT", 2),
+			patch("ism.api.portal.require_portal_session", return_value=fake_session_1),
+			patch("ism.api.portal.assert_session_owns_ro"),
+			patch(
+				"ism.api.portal.get_client_ip",
+				side_effect=["198.51.100.81", "198.51.100.82", "198.51.100.83"],
+			),
+			patch(
+				"ism.api.portal.render_sales_invoice_pdf",
+				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),
+			) as mock_render_session,
+		):
+			resp1 = download_invoice_pdf(ro.name)
+			resp2 = download_invoice_pdf(ro.name)
+			self.assertEqual(resp1.status_code, 200)
+			self.assertEqual(resp2.status_code, 200)
+			with self.assertRaises(frappe.TooManyRequestsError):
+				download_invoice_pdf(ro.name)
+			self.assertEqual(mock_render_session.call_count, 2)
