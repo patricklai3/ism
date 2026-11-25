@@ -613,7 +613,11 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		ro_a1 = self.create_test_repair_order(customer=cust_a.name, vehicle=veh_a.name)
 		ro_a2 = self.create_test_repair_order(customer=cust_a.name, vehicle=veh_a.name)
 		se_a1 = self.create_test_schedule_entry(customer=cust_a.name, repair_order=ro_a1.name)
-		se_a2 = self.create_test_schedule_entry(customer=cust_a.name, repair_order=ro_a2.name)
+		se_a2 = self.create_test_schedule_entry(
+			customer=cust_a.name,
+			repair_order=ro_a2.name,
+			scheduled_time="10:30:00",
+		)
 		se_a_prov = self.create_test_schedule_entry(
 			provisional_customer_name="Cust A Provisional",
 			provisional_phone="(416) 555-0171",

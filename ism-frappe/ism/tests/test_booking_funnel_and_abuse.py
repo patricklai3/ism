@@ -927,6 +927,40 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		frappe.local.request_ip = "203.0.113.24"
 		nonce = self._fresh_valid_nonce()
 
+		# Provision a 4th qualified technician before OTP dispatch so all 4 bays can hold Diagnostic
+		# entries simultaneously without clearing the mock SMS outbox cache mid-flow.
+		extra_tech = self.track(
+			frappe.get_doc(
+				{
+					"doctype": "Employee",
+					"first_name": f"{TEST_PREFIX}Tech",
+					"last_name": "Pool4",
+					"employee_name": f"{TEST_PREFIX}Tech Pool4",
+					"status": "Active",
+					"gender": "Male",
+					"date_of_birth": "1990-01-01",
+					"date_of_joining": "2023-01-01",
+					"company": self.manifest.company,
+					"designation": "Technician",
+					"holiday_list": self.manifest.holiday_list,
+				}
+			).insert(ignore_permissions=True)
+		)
+		self.track(
+			frappe.get_doc(
+				{
+					"doctype": "Technician Profile",
+					"employee": extra_tech.name,
+					"is_active": 1,
+					"assignment_tier": 1,
+					"target_load_weight": 1.0,
+					"skills": [
+						{"skill": "General Diagnostics", "max_difficulty": 3, "skill_role": "Standard"}
+					],
+				}
+			).insert(ignore_permissions=True)
+		)
+
 		# 1. Request OTP while 07:45 (08:00 internal) is open
 		otp_res = request_booking_otp(
 			package_ids=[self.bookable_pkg.name],
