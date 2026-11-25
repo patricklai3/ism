@@ -13690,7 +13690,7 @@
       "line_hint": 1035,
       "symbol": "reconcile_and_post_square_payment",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -13701,7 +13701,13 @@
       "evidence": "execute_tokenized_payment() commits ISM Payment Transaction in status='Initiated' at L712 before charging the card via client.create_payment() at L721. In reconcile_and_post_square_payment(), Square metadata (square_payment_id, square_status, receipt_url, card_last4) is assigned in memory at L840-855, then resolve_square_accounting_config(company) (L917) and pe.insert(ignore_permissions=True); pe.submit() (L1035-1037) run with zero try/except before tx.save() (L1058) and frappe.db.commit() (L1108). Any ERPNext posting exception (closed accounting period, missing fiscal year, frozen customer, account mismatch) rolls back the entire transaction: square_payment_id is lost, tx remains permanently stuck in Initiated (blocking future RO payments via IN_FLIGHT_TX_STATUSES at L649-665), no Critical Shop Action Item is emitted, and Square webhook retries repeatedly fail with HTTP 500.",
       "proposed_fix": "Wrap resolve_square_accounting_config() and pe.insert()/pe.submit() (L916-1038) in a DB savepoint (frappe.db.savepoint) and try/except Exception. On error, roll back to the savepoint so the row lock and Square metadata survive, persist square_payment_id/receipt fields, set tx.status=TX_STATUS_RECONCILIATION_ERROR and tx.erpnext_sync_status='Manual Review Required', append a sanitized audit entry, emit a Critical Shop Action Item via _emit_payment_alert(), commit, and return _build_charge_result(tx).",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-25T17:48:07Z",
+          "text": "Approved Option A (savepoint + Reconciliation Error + settled-unreconciled charge guard + retry helper)"
+        }
+      ],
+      "updated_at": "2026-11-25T17:48:07Z"
     },
     {
       "id": "CH-468",
@@ -13729,7 +13735,13 @@
       "evidence": "SquareClient._handle_response() (square_client.py:45, 254, 281) flags HTTP 408/429/500/502/503/504 (including non-JSON gateway 502/504 responses where Square may have already captured funds) as SquareApiError(..., retryable=True). Yet execute_tokenized_payment() at erpnext_bridge.py:749-767 catches every _is_square_api_error(exc) without checking exc.retryable or exc.status_code, unconditionally setting tx_doc.status=TX_STATUS_FAILED and raising ValidationError. Because Failed is not in IN_FLIGHT_TX_STATUSES, the caller can immediately retry with a new idempotency_key and double-charge the customer.",
       "proposed_fix": "In erpnext_bridge.py:749, check whether exc is an indeterminate gateway error (getattr(exc, 'retryable', False) and getattr(exc, 'status_code', None) in (408, 500, 502, 503, 504)). For those, transition tx_doc.status=TX_STATUS_PENDING (matching the requests.RequestException branch at L729-747) and return _build_charge_result(tx_doc) so the in-flight guard blocks duplicate charges until webhook/get_payment reconciliation. Keep definitive declines/4xx (including 429) transitioning to TX_STATUS_FAILED. [Verifier caveat: Requires human design decision before auto-fixing — returning HTTP 200 status='Pending' without a SquareClient.get_payment reconciliation/expiry job would permanently strand an RO in IN_FLIGHT_TX_STATUSES (blocking retries and cancel_deposit_request) whenever an edge 502/503 never created a Square payment.]",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-25T17:48:07Z",
+          "text": "Approved Option A (Pending + 5-min cron reconciler + list_payments TTL expiry); implement in manual PR with hooks.py"
+        }
+      ],
+      "updated_at": "2026-11-25T17:48:07Z"
     },
     {
       "id": "CH-469",
@@ -13859,7 +13871,13 @@
       "evidence": "is_valid_sms_webhook_url() (contracts.py:233-261) only blocks metadata.google.internal, 169.254.169.254, and literal IP addresses matching is_link_local/is_unspecified/is_multicast. It allows RFC1918 private IPs (https://10.0.0.1, https://172.16.0.1, https://192.168.1.1), IPv6 ULA, loopback HTTP even in production, and any public hostname whose DNS resolves to 169.254.169.254 or internal cluster services. CustomWebhookSMSProvider.send() (providers.py:213-219) then POSTs SMS payloads and Bearer tokens directly to that URL.",
       "proposed_fix": "Reject ip.is_private and ip.is_reserved in is_valid_sms_webhook_url(), restrict plain-HTTP loopback allowance to developer_mode/in_test environments, and resolve destination hostnames in CustomWebhookSMSProvider.send() via socket.getaddrinfo() to verify all resolved IPs are globally routable before sending.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-25T17:48:07Z",
+          "text": "Approved full removal of Custom HTTP Webhook / CustomWebhookSMSProvider (eliminates SSRF surface; manual PR required for ism_settings.json, sms_audit_log.json, 4 comms files, and 5 test files)"
+        }
+      ],
+      "updated_at": "2026-11-25T17:48:07Z"
     },
     {
       "id": "CH-473",
@@ -14103,7 +14121,7 @@
       "line_hint": 187,
       "symbol": "_get_ro_doc",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14114,7 +14132,13 @@
       "evidence": "ISM Technician has DocType read+write on Repair Order (required for /tech execution) and read+write on Repair Vehicle (with no permission_query_conditions). Advisor/manager endpoints in agent_quotes.py (toggle_service_completion:L1231, amend_quote:L777, send_quote_for_approval:L859, add_supplement:L1350, duplicate_service_for_opposite_side:L1395, update_job_status:L931, get_deferred_services:L1423, add_deferred_services:L1477) and agent_fleet.py (get_vehicle_intelligence:L516, link_vehicle_customer:L548, apply_inspection_template:L655, record_check_in_inspection:L716) never call ism.permissions.is_manager_or_advisor(). On any assigned ready RO, a technician can directly invoke toggle_service_completion/add_supplement/amend_quote to receive _serialize_ro_compact(ro) with full pricing (grand_total, labor_rate, parts_total, discount_amount, deposit_amount), invoke send_quote_for_approval to generate/read customer approval_token and trigger SMS/email, or invoke update_job_status(action='complete'/'hold'). For ANY vehicle in the shop (even unassigned), a technician can call get_vehicle_intelligence or get_deferred_services(vehicle=...) to leak estimated_amount pricing, owner details, and unassigned RO references.",
       "proposed_fix": "Introduce a centralized require_manager_or_advisor() guard (delegating to ism.permissions.is_manager_or_advisor()) and enforce it at the start of advisor/manager-only endpoints in agent_quotes.py and agent_fleet.py while keeping ism.api.tech.* as the sole scoped, price-free technician API.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_mcp_protocol,ism.tests.test_auth_and_roles,ism.tests.test_tech_execution_and_isolation,ism.tests.test_monitoring_cockpit",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-25T17:48:06Z",
+          "text": "Approved Option A (deny-by-default require_manager_or_advisor across all 52 agent* endpoints + approval/tesla siblings + repair_order.js tech hide)"
+        }
+      ],
+      "updated_at": "2026-11-25T17:48:06Z"
     },
     {
       "id": "CH-482",
@@ -17598,7 +17622,7 @@
       "line_hint": 235,
       "symbol": "ISMTestCase.cleanup_tracked_docs",
       "source": "llm-audit",
-      "safe_for_auto_fix": true,
+      "safe_for_auto_fix": false,
       "estimated_effort": "small",
       "status": "deferred",
       "discovered_at": "2026-11-25T09:42:26Z",
@@ -17613,9 +17637,13 @@
         {
           "at": "2026-11-25T10:06:27Z",
           "text": "Reverted (dc4f22b) by Final Cross-Zone Integration Gate: committing cleanup_tracked_docs() in CH-606 permanently deleted seeded master Customer Hannah Kowalski / veh_modelx_household when tracked by earlier test modules, causing 10 cross-module SimManifest LinkValidationError/KeyError failures. Fix CH-606 to skip pre-existing seeded records before re-landing CH-606..608."
+        },
+        {
+          "at": "2026-11-25T17:48:08Z",
+          "text": "Kept separate from CH-607/CH-608 after cross-zone gate revert (dc4f22b): must guard track() / cleanup_tracked_docs() so pre-existing seeded master docs (e.g. Customer Hannah Kowalski) are never deleted before re-enabling commit."
         }
       ],
-      "updated_at": "2026-11-25T10:06:27Z"
+      "updated_at": "2026-11-25T17:48:08Z"
     },
     {
       "id": "CH-607",
@@ -17633,7 +17661,7 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "deferred",
+      "status": "open",
       "discovered_at": "2026-11-25T09:42:26Z",
       "discovered_run": "run-003",
       "resolved_run": "run-003",
@@ -17646,9 +17674,13 @@
         {
           "at": "2026-11-25T10:06:27Z",
           "text": "Reverted (dc4f22b) by Final Cross-Zone Integration Gate: committing cleanup_tracked_docs() in CH-606 permanently deleted seeded master Customer Hannah Kowalski / veh_modelx_household when tracked by earlier test modules, causing 10 cross-module SimManifest LinkValidationError/KeyError failures. Fix CH-606 to skip pre-existing seeded records before re-landing CH-606..608."
+        },
+        {
+          "at": "2026-11-25T17:48:07Z",
+          "text": "Split from CH-606 and reopened for autonomous fixing (independent clean fix for _reset_layer3_world orphans)"
         }
       ],
-      "updated_at": "2026-11-25T10:06:27Z"
+      "updated_at": "2026-11-25T17:48:07Z"
     },
     {
       "id": "CH-608",
@@ -17666,7 +17698,7 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "deferred",
+      "status": "open",
       "discovered_at": "2026-11-25T09:42:26Z",
       "discovered_run": "run-003",
       "resolved_run": "run-003",
@@ -17679,9 +17711,13 @@
         {
           "at": "2026-11-25T10:06:27Z",
           "text": "Reverted (dc4f22b) by Final Cross-Zone Integration Gate: committing cleanup_tracked_docs() in CH-606 permanently deleted seeded master Customer Hannah Kowalski / veh_modelx_household when tracked by earlier test modules, causing 10 cross-module SimManifest LinkValidationError/KeyError failures. Fix CH-606 to skip pre-existing seeded records before re-landing CH-606..608."
+        },
+        {
+          "at": "2026-11-25T17:48:07Z",
+          "text": "Split from CH-606 and reopened for autonomous fixing (independent clean fix for monte_carlo vehicle/skill-pool collisions)"
         }
       ],
-      "updated_at": "2026-11-25T10:06:27Z"
+      "updated_at": "2026-11-25T17:48:07Z"
     },
     {
       "id": "CH-609",
