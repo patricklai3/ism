@@ -43,6 +43,7 @@ const state = {
 	activeCount: Number(boot.active_count || 0),
 	completedCount: Number(boot.completed_count || 0),
 	isLoadingJobs: false,
+	jobsRequestSeq: 0,
 
 	// Navigation state
 	activeKind: null, // "REPAIR_ORDER" | "SCHEDULE_ENTRY" | null
@@ -82,6 +83,7 @@ const state = {
 	boardCanPost: true,
 	boardReadOnlyReason: "",
 	isLoadingBoard: false,
+	boardLoadSeq: 0,
 	isSyncingDelta: false,
 	pendingDeltaSync: false,
 };
@@ -384,6 +386,7 @@ function renderInlinePinPill(slotEl, { kind, id, pinState, revealedPlaintext = n
 					kind === "SCHEDULE_ENTRY"
 						? await revealScheduleEntryPin(id)
 						: await revealRoPin(id);
+				if (state.activeKind !== kind || state.activeId !== id) return;
 				const pinVal = res && (res.pin || res.plaintext_pin || res.pin_code);
 				if (!res || !res.available || !pinVal) {
 					showToast("PIN-to-Drive is not available for this job.", "warn");
@@ -398,6 +401,10 @@ function renderInlinePinPill(slotEl, { kind, id, pinState, revealedPlaintext = n
 				renderInlinePinPill(slotEl, { kind, id, pinState, revealedPlaintext: pinVal });
 
 				state.pinTimerId = setInterval(() => {
+					if (state.activeKind !== kind || state.activeId !== id) {
+						clearPinRevealState();
+						return;
+					}
 					state.pinSecondsLeft -= 1;
 					const cdEl = slotEl.querySelector(".pin-pill__countdown");
 					if (state.pinSecondsLeft <= 0) {
@@ -408,6 +415,7 @@ function renderInlinePinPill(slotEl, { kind, id, pinState, revealedPlaintext = n
 					}
 				}, 1000);
 			} catch (err) {
+				if (state.activeKind !== kind || state.activeId !== id) return;
 				showToast(err.message || "Unable to reveal PIN-to-Drive.", "error");
 				revealBtn.disabled = false;
 			}
@@ -727,13 +735,15 @@ function renderJobsList() {
 }
 
 async function refreshJobsQueue({ silent = false } = {}) {
-	if (state.isLoadingJobs) return;
+	const requestedTab = state.tab;
+	const reqSeq = ++state.jobsRequestSeq;
 	state.isLoadingJobs = true;
 	try {
 		const res = await listMyJobs({
-			include_completed: state.tab === "COMPLETED",
+			include_completed: requestedTab === "COMPLETED",
 			limit: 50,
 		});
+		if (reqSeq !== state.jobsRequestSeq || requestedTab !== state.tab) return;
 		if (res) {
 			if (res.employee_linked !== undefined) {
 				state.employeeLinked = Boolean(res.employee_linked);
@@ -744,11 +754,14 @@ async function refreshJobsQueue({ silent = false } = {}) {
 			renderJobsList();
 		}
 	} catch (err) {
+		if (reqSeq !== state.jobsRequestSeq || requestedTab !== state.tab) return;
 		if (!silent) {
 			showToast(err.message || "Failed to refresh assigned jobs.", "error");
 		}
 	} finally {
-		state.isLoadingJobs = false;
+		if (reqSeq === state.jobsRequestSeq) {
+			state.isLoadingJobs = false;
+		}
 	}
 }
 
@@ -1576,6 +1589,8 @@ async function openRepairOrder(roId, { view = "DETAIL", pushHistory = true } = {
 		state.dropOffOdoError = "";
 		state.tempParkOdoDraft = "";
 		state.tempParkOdoError = "";
+		state.boardLoadSeq += 1;
+		state.boardThreadKey = null;
 		state.boardThread = null;
 		state.boardEvents = [];
 	}
@@ -1624,19 +1639,26 @@ async function openRepairOrder(roId, { view = "DETAIL", pushHistory = true } = {
 
 async function handlePickUpVehicle() {
 	if (!state.roData || state.isMutatingLifecycle) return;
+	const roName = state.roData.name;
 	state.isMutatingLifecycle = true;
 	renderRepairOrderView();
 	try {
-		const res = await pickUpVehicle(state.roData.name);
-		applyRoPayload(res);
-		showToast("Vehicle moved into bay.", "success");
-		renderRepairOrderView();
+		const res = await pickUpVehicle(roName);
+		if (state.activeId === roName && state.roData?.name === roName) {
+			applyRoPayload(res);
+			showToast("Vehicle moved into bay.", "success");
+			renderRepairOrderView();
+		}
 		refreshJobsQueue({ silent: true });
 	} catch (err) {
-		showToast(err.message || "Failed to pick up vehicle.", "error");
+		if (state.activeId === roName && state.roData?.name === roName) {
+			showToast(err.message || "Failed to pick up vehicle.", "error");
+		}
 	} finally {
 		state.isMutatingLifecycle = false;
-		renderRepairOrderView();
+		if (state.activeId === roName && state.roData?.name === roName) {
+			renderRepairOrderView();
+		}
 	}
 }
 
@@ -1646,6 +1668,7 @@ async function handleToggleService(serviceRowId) {
 		showToast("Pick up vehicle into bay before updating services.", "error");
 		return;
 	}
+	const roName = state.roData.name;
 	const services = Array.isArray(state.roData.services) ? state.roData.services : [];
 	const target = services.find((s) => s.name === serviceRowId);
 	if (!target) return;
@@ -1675,27 +1698,34 @@ async function handleToggleService(serviceRowId) {
 
 	try {
 		const res = await toggleServiceItem({
-			repair_order: state.roData.name,
+			repair_order: roName,
 			service_row_id: serviceRowId,
 			is_completed: nextCompleted,
 		});
-		applyRoPayload(res);
+		if (state.activeId === roName && state.roData?.name === roName) {
+			applyRoPayload(res);
+		}
 	} catch (err) {
-		// Rollback optimistic change
-		target.is_completed = prevSnapshot.is_completed;
-		target.completed_at = prevSnapshot.completed_at;
-		state.roData.completed_count = prevSnapshot.completed_count;
-		state.roData.progress_percent = prevSnapshot.progress_percent;
-		state.roData.lifecycle_state = prevSnapshot.lifecycle_state;
-		showToast(err.message || "Failed to update service item.", "error");
+		if (state.activeId === roName && state.roData?.name === roName) {
+			// Rollback optimistic change
+			target.is_completed = prevSnapshot.is_completed;
+			target.completed_at = prevSnapshot.completed_at;
+			state.roData.completed_count = prevSnapshot.completed_count;
+			state.roData.progress_percent = prevSnapshot.progress_percent;
+			state.roData.lifecycle_state = prevSnapshot.lifecycle_state;
+			showToast(err.message || "Failed to update service item.", "error");
+		}
 	} finally {
 		state.togglingServices.delete(serviceRowId);
-		renderRepairOrderView();
+		if (state.activeId === roName && state.roData?.name === roName) {
+			renderRepairOrderView();
+		}
 	}
 }
 
 async function handleDropOffVehicle({ temporary = false } = {}) {
 	if (!state.roData || state.isMutatingLifecycle) return;
+	const roName = state.roData.name;
 	const rawVal = temporary ? state.tempParkOdoDraft : state.dropOffOdoDraft;
 	const check = validateOdometerInput(rawVal, state.roData.odometer_in);
 
@@ -1719,51 +1749,62 @@ async function handleDropOffVehicle({ temporary = false } = {}) {
 
 	try {
 		const res = await dropOffVehicle({
-			repair_order: state.roData.name,
+			repair_order: roName,
 			odometer_out: check.value,
 			temporary,
 		});
-		applyRoPayload(res);
-		state.tempParkOpen = false;
-		state.tempParkOdoDraft = "";
-		state.dropOffOdoDraft = "";
-		const isTemporaryOutcome =
-			temporary || (state.roData && state.roData.lifecycle_state !== "COMPLETED");
-		showToast(
-			isTemporaryOutcome
-				? "Vehicle temporarily parked in customer lot."
-				: "Vehicle dropped off in lot & work completed!",
-			"success"
-		);
+		if (state.activeId === roName && state.roData?.name === roName) {
+			applyRoPayload(res);
+			state.tempParkOpen = false;
+			state.tempParkOdoDraft = "";
+			state.dropOffOdoDraft = "";
+			const isTemporaryOutcome =
+				temporary || (state.roData && state.roData.lifecycle_state !== "COMPLETED");
+			showToast(
+				isTemporaryOutcome
+					? "Vehicle temporarily parked in customer lot."
+					: "Vehicle dropped off in lot & work completed!",
+				"success"
+			);
+		}
 		await refreshJobsQueue({ silent: true });
 	} catch (err) {
-		const msg = err.message || "Failed to park vehicle.";
-		if (temporary) {
-			state.tempParkOdoError = msg;
-		} else {
-			state.dropOffOdoError = msg;
+		if (state.activeId === roName && state.roData?.name === roName) {
+			const msg = err.message || "Failed to park vehicle.";
+			if (temporary) {
+				state.tempParkOdoError = msg;
+			} else {
+				state.dropOffOdoError = msg;
+			}
+			showToast(msg, "error");
 		}
-		showToast(msg, "error");
 	} finally {
 		state.isMutatingLifecycle = false;
-		renderRepairOrderView();
+		if (state.activeId === roName && state.roData?.name === roName) {
+			renderRepairOrderView();
+		}
 	}
 }
 
 async function handleUpdateInspection(itemRowId, status, notes) {
 	if (!state.roData) return;
+	const roName = state.roData.name;
 	try {
 		const res = await updateInspectionItem({
-			repair_order: state.roData.name,
+			repair_order: roName,
 			item_row_id: itemRowId,
 			status,
 			notes,
 		});
-		applyRoPayload(res);
-		renderRepairOrderView();
-		showToast("Inspection item saved.", "success");
+		if (state.activeId === roName && state.roData?.name === roName) {
+			applyRoPayload(res);
+			renderRepairOrderView();
+			showToast("Inspection item saved.", "success");
+		}
 	} catch (err) {
-		showToast(err.message || "Failed to update inspection item.", "error");
+		if (state.activeId === roName && state.roData?.name === roName) {
+			showToast(err.message || "Failed to update inspection item.", "error");
+		}
 	}
 }
 
@@ -1905,6 +1946,7 @@ function closeExceptionBoard({ pushHistory = true } = {}) {
 async function loadExceptionBoardForActiveRo() {
 	if (state.activeKind !== "REPAIR_ORDER" || !state.activeId) return;
 	const roId = state.activeId;
+	const reqSeq = ++state.boardLoadSeq;
 	const threadKey =
 		(state.roExceptionSummary && state.roExceptionSummary.thread_key) || `RO:${roId}`;
 	state.boardThreadKey = threadKey;
@@ -1921,7 +1963,7 @@ async function loadExceptionBoardForActiveRo() {
 
 	try {
 		const res = await getBoardThread({ repair_order: roId, limit: 100 });
-		if (state.activeId !== roId) return;
+		if (reqSeq !== state.boardLoadSeq || state.activeId !== roId) return;
 
 		state.boardThread = res.thread || null;
 		state.boardThreadKey = (res.thread && res.thread.thread_key) || threadKey;
@@ -1945,29 +1987,36 @@ async function loadExceptionBoardForActiveRo() {
 			captureController.setReadOnly(!state.boardCanPost, state.boardReadOnlyReason);
 		}
 	} catch (err) {
+		if (reqSeq !== state.boardLoadSeq || state.activeId !== roId) return;
 		showToast(err.message || "Failed to load exception board.", "error");
 		if (el.timelineList) {
 			el.timelineList.innerHTML = `<div class="timeline-empty">${escapeHtml(err.message || "Unable to load exception board.")}</div>`;
 		}
 	} finally {
-		state.isLoadingBoard = false;
+		if (reqSeq === state.boardLoadSeq) {
+			state.isLoadingBoard = false;
+		}
 	}
 }
 
 async function loadOlderBoardEvents() {
 	if (!state.boardThreadKey || !state.boardNextBeforeEvent) return;
+	const reqThreadKey = state.boardThreadKey;
+	const reqSeq = state.boardLoadSeq;
 	if (el.loadMoreBtn) el.loadMoreBtn.disabled = true;
 	try {
 		const res = await getBoardThread({
-			thread_key: state.boardThreadKey,
+			thread_key: reqThreadKey,
 			limit: 100,
 			before_event: state.boardNextBeforeEvent,
 		});
+		if (reqSeq !== state.boardLoadSeq || reqThreadKey !== state.boardThreadKey) return;
 		state.boardHasMore = Boolean(res.has_more);
 		state.boardNextBeforeEvent = res.next_before_event || null;
 		mergeBoardEvents(res.events || [], { prepend: true });
 		renderLayer3Timeline({ scrollToBottom: false });
 	} catch (err) {
+		if (reqSeq !== state.boardLoadSeq || reqThreadKey !== state.boardThreadKey) return;
 		showToast(err.message || "Failed to load earlier events.", "error");
 	} finally {
 		if (el.loadMoreBtn) el.loadMoreBtn.disabled = false;
@@ -1980,6 +2029,8 @@ async function syncBoardDelta() {
 		state.pendingDeltaSync = true;
 		return;
 	}
+	const reqThreadKey = state.boardThreadKey;
+	const reqSeq = state.boardLoadSeq;
 	state.isSyncingDelta = true;
 	state.pendingDeltaSync = false;
 	try {
@@ -1988,10 +2039,11 @@ async function syncBoardDelta() {
 			: null;
 		const knownVer = state.boardThread ? Number(state.boardThread.projection_version || 0) : 0;
 		const res = await getThreadDelta({
-			thread_key: state.boardThreadKey,
+			thread_key: reqThreadKey,
 			after_event: lastEv,
 			known_projection_version: knownVer,
 		});
+		if (reqSeq !== state.boardLoadSeq || reqThreadKey !== state.boardThreadKey) return;
 
 		if (res.thread) {
 			state.boardThread = res.thread;
@@ -2056,13 +2108,16 @@ async function handleTechQueueUpdated(payload) {
 			(j) => j.kind === "REPAIR_ORDER" && (j.id === state.activeId || j.name === state.activeId)
 		);
 		if (!roInQueue && state.roData && state.roData.lifecycle_state !== "COMPLETED") {
+			const targetRo = state.activeId;
 			try {
-				const res = await getTechRepairOrder(state.activeId);
+				const res = await getTechRepairOrder(targetRo);
+				if (state.activeKind !== "REPAIR_ORDER" || state.activeId !== targetRo) return;
 				applyRoPayload(res);
 				renderRepairOrderView();
 			} catch (err) {
+				if (state.activeKind !== "REPAIR_ORDER" || state.activeId !== targetRo) return;
 				if (err.status === 403 || err.status === 404) {
-					showToast(`${state.activeId} is no longer in your active queue.`, "warn");
+					showToast(`${targetRo} is no longer in your active queue.`, "warn");
 					state.activeKind = null;
 					state.activeId = null;
 					state.activeView = "LIST";
@@ -2080,8 +2135,10 @@ async function handleRoExecutionUpdated(payload) {
 	const roName = payload && (payload.repair_order || payload.name);
 	await refreshJobsQueue({ silent: true });
 	if (state.activeKind === "REPAIR_ORDER" && state.activeId && (!roName || roName === state.activeId)) {
+		const targetRo = state.activeId;
 		try {
-			const res = await getTechRepairOrder(state.activeId);
+			const res = await getTechRepairOrder(targetRo);
+			if (state.activeKind !== "REPAIR_ORDER" || state.activeId !== targetRo) return;
 			applyRoPayload(res);
 			if (state.activeView === "DETAIL") {
 				renderRepairOrderView();

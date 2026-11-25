@@ -254,13 +254,15 @@ function initBookingApp() {
 		}
 	}
 
-	async function loadSlots({ append = false } = {}) {
+	async function loadSlots({ append = false, preserveError = false } = {}) {
 		const state = store.getState();
 		if (state.selectedPackageIds.length === 0) {
 			store.setError("Please select at least one service to continue.");
 			return;
 		}
-		store.clearError();
+		if (!preserveError) {
+			store.clearError();
+		}
 		const loadingKey = append ? "moreSlots" : "slots";
 		store.setLoading(loadingKey, true);
 		try {
@@ -274,7 +276,7 @@ function initBookingApp() {
 			});
 			store.setSlotsResult(res, { append });
 			if (!append) {
-				store.setStep(3);
+				store.setStep(3, { preserveError });
 			}
 		} catch (err) {
 			handleApiError(err);
@@ -344,7 +346,7 @@ function initBookingApp() {
 		} catch (err) {
 			if (err instanceof BookingApiError && err.errorCode === "SLOT_UNAVAILABLE") {
 				store.setError(err.message, { code: err.errorCode });
-				await loadSlots({ append: false });
+				await loadSlots({ append: false, preserveError: true });
 				return;
 			}
 			if (err instanceof BookingApiError && err.errorCode === "VEHICLE_CONFLICT") {
@@ -394,7 +396,8 @@ function initBookingApp() {
 			if (err instanceof BookingApiError) {
 				if (err.errorCode === "SLOT_UNAVAILABLE" && err.otpVerified) {
 					store.markOtpVerifiedForSlotRetry(err.challengeId);
-					await loadSlots({ append: false });
+					store.setError(err.message, { code: err.errorCode });
+					await loadSlots({ append: false, preserveError: true });
 					return;
 				}
 				if (err.errorCode === "INVALID_CODE") {
@@ -424,7 +427,7 @@ function initBookingApp() {
 					if (err.otpVerified) {
 						store.markOtpVerifiedForSlotRetry(err.challengeId);
 						store.setError(err.message, { code: err.errorCode, showPortalLink: true });
-						await loadSlots({ append: false });
+						await loadSlots({ append: false, preserveError: true });
 						return;
 					}
 					store.setError(err.message, { code: err.errorCode, showPortalLink: true });
