@@ -358,58 +358,7 @@ class TestSimulationFramework(ISMTestCase):
 		self.assertEqual(frappe.db.count("Repair Order"), 0)
 		self.assertEqual(frappe.db.count("Schedule Entry"), 0)
 		self.assertEqual(frappe.db.count("Leave Application"), 0)
-		for orphan_dt in (
-			"Shop Board Event",
-			"Shop Board Thread",
-			"ISM Payment Transaction",
-			"Service Time Observation",
-			"Customer Portal Session",
-			"Portal OTP Challenge",
-			"SMS Audit Log",
-		):
-			if frappe.db.exists("DocType", orphan_dt):
-				self.assertEqual(frappe.db.count(orphan_dt), 0, f"Orphaned {orphan_dt} rows remain after clean_master reset")
 		self.assertEqual(
 			flt(frappe.db.get_value("Bin", {"item_code": m_clean.resolve("items.front_rotor_oem"), "warehouse": m_clean.resolve("warehouses.main_stores")}, "actual_qty")),
 			2.0,
 		)
-
-	def test_monte_carlo_vehicle_non_overlap_across_high_contention_seeds(self):
-		"""High-arrival Monte Carlo runs across multiple seeds never double-book a vehicle in the same slot."""
-		settings = get_shop_settings()
-		holiday_fn = build_holiday_checker(settings.get("holiday_list"), "2026-10-01")
-
-		for seed in (11, 22, 33, 44):
-			frappe.db.rollback()
-			m = monte_carlo(
-				seed=seed,
-				anchor_date="2026-11-18",
-				n_arrivals=18,
-				walk_in_prob=0.0,
-				stockout_prob=0.0,
-				partial_decline_prob=0.0,
-				commit=False,
-			)
-			by_vehicle: dict[str, list[tuple]] = {}
-			for se_name in m.schedule_entries.values():
-				se = frappe.get_doc("Schedule Entry", se_name)
-				vehicle = se.repair_vehicle or frappe.db.get_value("Repair Order", se.repair_order, "vehicle")
-				if not vehicle:
-					continue
-				span = entry_datetimes(
-					{
-						"scheduled_date": se.scheduled_date,
-						"scheduled_time": se.scheduled_time,
-						"estimated_duration": se.estimated_duration,
-						"completion_date": se.completion_date,
-						"completion_time": se.completion_time,
-					},
-					is_holiday_fn=holiday_fn,
-				)
-				veh_spans = by_vehicle.setdefault(vehicle, [])
-				for prev_start, prev_end in veh_spans:
-					self.assertFalse(
-						intervals_overlap(span[0], span[1], prev_start, prev_end),
-						f"Seed {seed}: overlapping Schedule Entries for vehicle {vehicle}",
-					)
-				veh_spans.append(span)

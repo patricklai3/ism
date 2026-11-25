@@ -130,10 +130,6 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 	for ro_name in target_ros:
 		if frappe.db.get_value("Repair Order", ro_name, "sales_invoice"):
 			frappe.db.set_value("Repair Order", ro_name, "sales_invoice", None, update_modified=False)
-		if frappe.db.has_column("Repair Order", "deposit_request_transaction") and frappe.db.get_value(
-			"Repair Order", ro_name, "deposit_request_transaction"
-		):
-			frappe.db.set_value("Repair Order", ro_name, "deposit_request_transaction", None, update_modified=False)
 
 	if frappe.db.exists("DocType", "Vehicle Deferred Service"):
 		if preserved_ros:
@@ -146,82 +142,6 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 			frappe.db.sql(
 				"DELETE FROM `tabVehicle Deferred Service` WHERE COALESCE(repair_order, '') != ''"
 			)
-
-	if frappe.db.exists("DocType", "Shop Action Item") and frappe.db.has_column("Shop Action Item", "board_event"):
-		for sai_name in frappe.get_all(
-			"Shop Action Item",
-			filters={"board_event": ["is", "set"]},
-			pluck="name",
-		):
-			frappe.db.set_value("Shop Action Item", sai_name, "board_event", None, update_modified=False)
-
-	preserved_threads = {f"RO:{ro_name}" for ro_name in preserved_ros}
-
-	if frappe.db.exists("DocType", "Shop Board Event"):
-		prev_board_td = getattr(frappe.flags, "in_board_teardown", False)
-		frappe.flags.in_board_teardown = True
-		try:
-			event_fields = ["name"]
-			if frappe.db.has_column("Shop Board Event", "repair_order"):
-				event_fields.append("repair_order")
-			if frappe.db.has_column("Shop Board Event", "thread"):
-				event_fields.append("thread")
-			target_events = [
-				ev["name"]
-				for ev in frappe.get_all("Shop Board Event", fields=event_fields)
-				if ev.get("repair_order") not in preserved_ros and ev.get("thread") not in preserved_threads
-			]
-			if target_events:
-				if frappe.db.has_column("Shop Board Event", "action_item"):
-					for ev_name in target_events:
-						frappe.db.set_value("Shop Board Event", ev_name, "action_item", None, update_modified=False)
-				if frappe.db.has_column("Shop Board Event", "parent_event"):
-					for child_ev in frappe.get_all(
-						"Shop Board Event",
-						filters={"parent_event": ["in", target_events]},
-						pluck="name",
-					):
-						frappe.db.set_value("Shop Board Event", child_ev, "parent_event", None, update_modified=False)
-				for ev_name in target_events:
-					_cancel_and_delete_doc("Shop Board Event", ev_name)
-		finally:
-			frappe.flags.in_board_teardown = prev_board_td
-
-	if frappe.db.exists("DocType", "Shop Board Thread"):
-		prev_board_td = getattr(frappe.flags, "in_board_teardown", False)
-		frappe.flags.in_board_teardown = True
-		try:
-			thread_fields = ["name"]
-			if frappe.db.has_column("Shop Board Thread", "repair_order"):
-				thread_fields.append("repair_order")
-			for thread in frappe.get_all("Shop Board Thread", fields=thread_fields):
-				if thread.get("repair_order") in preserved_ros or thread["name"] in preserved_threads:
-					continue
-				_cancel_and_delete_doc("Shop Board Thread", thread["name"])
-		finally:
-			frappe.flags.in_board_teardown = prev_board_td
-
-	for doctype, ro_link_field in (
-		("ISM Payment Transaction", "repair_order"),
-		("Service Time Observation", "repair_order"),
-		("Customer Portal Session", "scope_repair_order"),
-		("Portal OTP Challenge", None),
-		("SMS Audit Log", None),
-	):
-		if not frappe.db.exists("DocType", doctype):
-			continue
-		prev_force_delete = getattr(frappe.flags, "force_delete", False)
-		frappe.flags.force_delete = True
-		try:
-			if ro_link_field and frappe.db.has_column(doctype, ro_link_field):
-				rows = frappe.get_all(doctype, fields=["name", ro_link_field])
-				target_names = [r["name"] for r in rows if r.get(ro_link_field) not in preserved_ros]
-			else:
-				target_names = frappe.get_all(doctype, pluck="name")
-			for name in target_names:
-				_cancel_and_delete_doc(doctype, name)
-		finally:
-			frappe.flags.force_delete = prev_force_delete
 
 	for doctype in (
 		"Schedule Entry",

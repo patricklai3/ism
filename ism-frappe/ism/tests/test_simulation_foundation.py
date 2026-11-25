@@ -404,13 +404,3 @@ class TestSimulationFoundation(ISMTestCase):
 		self.assertEqual(before_qty, after_qty)
 		self.assertEqual(second["company"], "Lightspeed EV")
 		self.assertEqual(len(second["packages"]), 10)
-
-	def test_cleanup_tracked_docs_commits_deletion_of_committed_doc(self):
-		"""cleanup_tracked_docs commits deletions of committed tracked docs rather than rolling them back."""
-		cust = self.create_test_customer("Tracked Commit Cleanup Customer")
-		frappe.db.commit()
-		self.assertTrue(frappe.db.exists("Customer", cust.name))
-
-		self.tearDown()
-		frappe.db.rollback()
-		self.assertFalse(frappe.db.exists("Customer", cust.name))

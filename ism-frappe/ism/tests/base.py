@@ -271,7 +271,6 @@ class ISMTestCase(unittest.TestCase):
 					msg = f"{doctype} {name}: {err}"
 					errors.append(msg)
 					warnings.warn(f"Teardown cleanup error for {msg}", RuntimeWarning, stacklevel=2)
-			frappe.db.commit()
 		finally:
 			frappe.db.rollback()
 
