@@ -273,6 +273,7 @@ def get_repair_order_procurement_data(docname):
 			"standard_rate",
 			"stock_uom",
 		],
+		limit_page_length=0,
 	)
 	item_meta_map = {row.name: row for row in item_rows if cint(row.is_stock_item) == 1}
 	valid_codes = [c for c in candidate_codes if c in item_meta_map]
@@ -321,6 +322,23 @@ def get_repair_order_procurement_data(docname):
 	}
 
 
+def _resolve_uom_conversion_factor(item_doc: Any, uom: str, stock_uom: str) -> float:
+	"""Resolve conversion_factor for an Item's purchase/RFQ UOM against its stock_uom."""
+	if uom == stock_uom:
+		return 1.0
+	for row in getattr(item_doc, "uoms", None) or []:
+		if getattr(row, "uom", None) == uom:
+			factor = flt(getattr(row, "conversion_factor", 0.0))
+			if factor > 0:
+				return factor
+	frappe.throw(
+		_("No UOM conversion factor found for Item {0} from UOM '{1}' to stock UOM '{2}'.").format(
+			item_doc.name, uom, stock_uom
+		),
+		frappe.ValidationError,
+	)
+
+
 def _build_purchase_item_row(item_input, target_wh, include_schedule_date=False):
 	item_doc = frappe.get_cached_doc("Item", item_input["item_code"])
 	rate = _resolve_item_purchase_rate(item_doc, item_input.get("rate"))
@@ -332,14 +350,17 @@ def _build_purchase_item_row(item_input, target_wh, include_schedule_date=False)
 		if req_wh and frappe.db.exists("Warehouse", {"name": req_wh, "is_group": 0})
 		else target_wh
 	)
+	stock_uom = getattr(item_doc, "stock_uom", "Nos") or "Nos"
+	resolved_uom = optional_str(item_input.get("uom"), "UOM") or stock_uom
+	conversion_factor = _resolve_uom_conversion_factor(item_doc, resolved_uom, stock_uom)
 	row = {
 		"item_code": item_input["item_code"],
 		"item_name": optional_str(item_input.get("item_name"), "Item Name") or item_doc.item_name,
 		"qty": qty,
 		"rate": rate,
-		"uom": optional_str(item_input.get("uom"), "UOM") or getattr(item_doc, "stock_uom", "Nos"),
-		"stock_uom": getattr(item_doc, "stock_uom", "Nos"),
-		"conversion_factor": 1.0,
+		"uom": resolved_uom,
+		"stock_uom": stock_uom,
+		"conversion_factor": conversion_factor,
 		"warehouse": resolved_wh,
 	}
 	if include_schedule_date:
@@ -399,15 +420,18 @@ def _create_rfq(ro_name, company, rfq_suppliers, rfq_parts, target_wh, should_su
 		item_doc = frappe.get_cached_doc("Item", it["item_code"])
 		raw_qty = 1.0 if it.get("qty") is None else it.get("qty")
 		qty = optional_flt(raw_qty, "Quantity", positive=True, default=1.0)
+		stock_uom = getattr(item_doc, "stock_uom", "Nos") or "Nos"
+		resolved_uom = optional_str(it.get("uom"), "UOM") or stock_uom
+		conversion_factor = _resolve_uom_conversion_factor(item_doc, resolved_uom, stock_uom)
 		rfq.append(
 			"items",
 			{
 				"item_code": it["item_code"],
 				"item_name": optional_str(it.get("item_name"), "Item Name") or item_doc.item_name,
 				"qty": qty,
-				"uom": optional_str(it.get("uom"), "UOM") or getattr(item_doc, "stock_uom", "Nos"),
-				"stock_uom": getattr(item_doc, "stock_uom", "Nos"),
-				"conversion_factor": 1.0,
+				"uom": resolved_uom,
+				"stock_uom": stock_uom,
+				"conversion_factor": conversion_factor,
 				"warehouse": target_wh,
 				"schedule_date": today(),
 			},
@@ -624,6 +648,45 @@ def _resolve_supplier_payment_account(company, mop_name):
 	return account
 
 
+def _lock_purchase_target(doctype: str, name: str) -> dict[str, Any]:
+	"""Acquire a FOR UPDATE lock and return live current-read fields for an allowlisted purchase document."""
+	if doctype == "Purchase Order":
+		rows = frappe.db.sql(
+			"""
+			SELECT name, docstatus, rounded_total, grand_total, advance_paid, per_billed, per_received
+			FROM `tabPurchase Order`
+			WHERE name = %s
+			FOR UPDATE
+			""",
+			(name,),
+			as_dict=True,
+		)
+	elif doctype == "Purchase Invoice":
+		rows = frappe.db.sql(
+			"""
+			SELECT name, docstatus, outstanding_amount
+			FROM `tabPurchase Invoice`
+			WHERE name = %s
+			FOR UPDATE
+			""",
+			(name,),
+			as_dict=True,
+		)
+	else:
+		frappe.throw(_("Unsupported lock target DocType: {0}").format(doctype), frappe.ValidationError)
+
+	if not rows:
+		frappe.throw(_("{0} {1} not found.").format(doctype, name), frappe.DoesNotExistError)
+	return rows[0]
+
+
+def _overlay_locked_fields(doc: Any, locked_row: dict[str, Any]) -> None:
+	"""Overlay FOR UPDATE current-read columns onto a doc loaded under REPEATABLE READ."""
+	for fieldname, value in locked_row.items():
+		if fieldname != "name":
+			setattr(doc, fieldname, value)
+
+
 @frappe.whitelist()
 def create_purchase_payment(
 	purchase_order=None,
@@ -658,10 +721,9 @@ def create_purchase_payment(
 	ref_date_str = optional_str(reference_date, "Reference Date")
 	explicit_paid = optional_flt(paid_amount, "Paid Amount", positive=True, default=None)
 
-	if not frappe.db.exists(target_dt, target_name):
-		frappe.throw(_("{0} {1} not found.").format(target_dt, target_name), frappe.DoesNotExistError)
-
+	locked_row = _lock_purchase_target(target_dt, target_name)
 	target_doc = frappe.get_doc(target_dt, target_name)
+	_overlay_locked_fields(target_doc, locked_row)
 	target_doc.check_permission("read")
 	if target_doc.docstatus != 1:
 		frappe.throw(
@@ -901,9 +963,26 @@ def create_purchase_invoice(
 	po = None
 	if purchase_order:
 		frappe.has_permission("Purchase Order", "read", throw=True)
-		if not frappe.db.exists("Purchase Order", purchase_order):
-			frappe.throw(_("Purchase Order {0} not found.").format(purchase_order), frappe.DoesNotExistError)
+		locked_po = _lock_purchase_target("Purchase Order", purchase_order)
+		locked_po_items = frappe.db.sql(
+			"""
+			SELECT name, billed_amt, received_qty
+			FROM `tabPurchase Order Item`
+			WHERE parent = %s
+			ORDER BY idx ASC
+			FOR UPDATE
+			""",
+			(purchase_order,),
+			as_dict=True,
+		)
 		po = frappe.get_doc("Purchase Order", purchase_order)
+		_overlay_locked_fields(po, locked_po)
+		locked_item_by_name = {row["name"]: row for row in locked_po_items}
+		for po_item in po.get("items") or []:
+			locked_item = locked_item_by_name.get(po_item.name)
+			if locked_item:
+				po_item.billed_amt = locked_item["billed_amt"]
+				po_item.received_qty = locked_item["received_qty"]
 		po.check_permission("read")
 		if explicit_company and explicit_company != po.company:
 			frappe.throw(
