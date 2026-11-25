@@ -324,6 +324,57 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 			self.assertTrue(r3["success"])
 		self.client._tx.close()
 
+	def test_transport_cleanup_logs_expected_errors_and_propagates_unexpected(self) -> None:
+		tx = transport_mod.FrappeTransport(self.cfg)
+		key = ("http", "localhost", 8000)
+
+		class _StubConn:
+			def __init__(self, exc: BaseException | None = None) -> None:
+				self.exc = exc
+				self.closed = False
+
+			def close(self) -> None:
+				self.closed = True
+				if self.exc is not None:
+					raise self.exc
+
+		# CH-454: FrappeTransport.close logs OSError/HTTPException and keeps closing remaining connections
+		c_os = _StubConn(OSError("broken socket"))
+		c_http = _StubConn(http.client.HTTPException("bad state"))
+		c_ok = _StubConn()
+		tx._pool[key] = [c_os, c_http, c_ok]  # type: ignore[list-item]
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx.close()
+		self.assertTrue(c_os.closed and c_http.closed and c_ok.closed)
+		self.assertEqual(tx._pool, {})
+		self.assertEqual(len(logs.output), 2)
+		self.assertIn("transport pool shutdown", logs.output[0])
+
+		# CH-455: _release_connection(reusable=False) logs expected errors
+		c_non_reusable = _StubConn(OSError("reset by peer"))
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx._release_connection("http", "localhost", 8000, c_non_reusable, reusable=False)  # type: ignore[arg-type]
+		self.assertTrue(c_non_reusable.closed)
+		self.assertIn("non-reusable connection release", logs.output[0])
+
+		# CH-456: _release_connection(reusable=True) when pool is full logs expected errors
+		tx._pool[key] = [_StubConn() for _ in range(transport_mod._MAX_POOL_PER_HOST)]  # type: ignore[list-item]
+		c_overflow = _StubConn(http.client.HTTPException("close failed"))
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx._release_connection("http", "localhost", 8000, c_overflow, reusable=True)  # type: ignore[arg-type]
+		self.assertTrue(c_overflow.closed)
+		self.assertIn("full connection pool eviction", logs.output[0])
+
+		# Unexpected errors are not swallowed in any of the three cleanup paths
+		tx._pool[key] = [_StubConn(RuntimeError("unexpected close bug"))]  # type: ignore[list-item]
+		with self.assertRaises(RuntimeError):
+			tx.close()
+		with self.assertRaises(RuntimeError):
+			tx._release_connection("http", "localhost", 8000, _StubConn(RuntimeError("boom")), reusable=False)  # type: ignore[arg-type]
+		tx._pool[key] = [_StubConn() for _ in range(transport_mod._MAX_POOL_PER_HOST)]  # type: ignore[list-item]
+		with self.assertRaises(RuntimeError):
+			tx._release_connection("http", "localhost", 8000, _StubConn(RuntimeError("boom")), reusable=True)  # type: ignore[arg-type]
+
 	def test_new_contract_payload_serialization(self) -> None:
 		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True}})) as mock_open:
 			self.client.import_tesla_procedure(
