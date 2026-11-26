@@ -236,6 +236,17 @@ def _derive_ro_board_status(
 def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dict[str, Any]:
 	"""Deterministically recompute an active-RO thread's Andon projection and optionally publish realtime."""
 	canonical_key = resolve_thread_key(thread_key=thread_key)
+	locked_rows = frappe.db.sql(
+		"""
+		SELECT projection_version, board_status, blocked_since
+		FROM `tabShop Board Thread`
+		WHERE name = %s
+		FOR UPDATE
+		""",
+		(canonical_key,),
+		as_dict=True,
+	)
+	locked_row = locked_rows[0] if locked_rows else None
 	thread = frappe.get_doc("Shop Board Thread", canonical_key)
 
 	event_fields = ["name"]
@@ -299,8 +310,8 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	if frappe.db.has_column("Shop Board Thread", "vehicle_display"):
 		updates["vehicle_display"] = meta.get("vehicle_display")
 
-	prev_status = thread.board_status or "ACTIVE"
-	prev_blocked_since = thread.blocked_since
+	prev_status = (locked_row.get("board_status") if locked_row else thread.board_status) or "ACTIVE"
+	prev_blocked_since = locked_row.get("blocked_since") if locked_row else thread.blocked_since
 	if updates["board_status"] in BLOCKED_BOARD_STATUSES:
 		if prev_status in BLOCKED_BOARD_STATUSES and prev_blocked_since:
 			blocked_since = prev_blocked_since
@@ -309,7 +320,8 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	else:
 		blocked_since = None
 
-	new_version = cint(thread.projection_version or 0) + 1
+	base_version = locked_row.get("projection_version") if locked_row else thread.projection_version
+	new_version = cint(base_version or 0) + 1
 	updates["blocked_since"] = blocked_since
 	updates["projection_version"] = new_version
 

@@ -555,3 +555,173 @@ class TestBoardGateways(ISMTestCase):
 
 		self.assertIn(src.name, updated_by_name)
 		self.assertEqual(updated_by_name[src.name]["transcript"], "Rear caliper is seized, need supplement")
+
+	def test_get_board_thread_pricing_firewall_for_technician_vs_manager(self):
+		"""CH-932: Technician get_board_thread omits all RO pricing keys while Manager receives them."""
+		tech_email = self._create_user_with_roles("board_fw_tech@example.test", ["ISM Technician"])
+		mgr_email = self._create_user_with_roles("board_fw_mgr@example.test", ["ISM Manager"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Board FW Tech",
+				"employee_name": "Board FW Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		frappe.db.set_value(
+			"Repair Order",
+			ro.name,
+			{
+				"payment_status": "Partially Paid",
+				"grand_total": 450.0,
+				"deposit_amount": 100.0,
+				"outstanding_amount": 350.0,
+			},
+			update_modified=False,
+		)
+		ensure_thread_for_ro(ro.name)
+		self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=tech_emp.name,
+			status="Confirmed",
+		)
+
+		pricing_keys = ("payment_status", "grand_total", "deposit_amount", "outstanding_amount")
+
+		frappe.set_user(tech_email)
+		tech_view = board_api.get_board_thread(repair_order=ro.name)
+		self.assertEqual(tech_view["actor_role"], "TECH")
+		tech_summary = tech_view["repair_order_summary"]
+		self.assertIsNotNone(tech_summary)
+		self.assertEqual(tech_summary["name"], ro.name)
+		for key in pricing_keys:
+			self.assertNotIn(key, tech_summary, f"Pricing key {key} leaked to TECH in get_board_thread")
+
+		frappe.set_user(mgr_email)
+		mgr_view = board_api.get_board_thread(repair_order=ro.name)
+		self.assertEqual(mgr_view["actor_role"], "MANAGER")
+		mgr_summary = mgr_view["repair_order_summary"]
+		self.assertIsNotNone(mgr_summary)
+		for key in pricing_keys:
+			self.assertIn(key, mgr_summary, f"Pricing key {key} missing for MANAGER in get_board_thread")
+		self.assertEqual(mgr_summary["payment_status"], "Partially Paid")
+		self.assertEqual(mgr_summary["grand_total"], 450.0)
+		self.assertEqual(mgr_summary["deposit_amount"], 100.0)
+		self.assertEqual(mgr_summary["outstanding_amount"], 350.0)
+
+	def test_post_board_capture_duplicate_entry_fallback_enforces_ro_access(self):
+		"""CH-506: DuplicateEntryError fallback in post_board_capture blocks cross-RO IDOR for technicians."""
+		tech_email = self._create_user_with_roles("board_idor_tech@example.test", ["ISM Technician"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Board IDOR Tech",
+				"employee_name": "Board IDOR Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro_allowed, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		ro_forbidden, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		tkey_allowed = ensure_thread_for_ro(ro_allowed.name)
+		tkey_forbidden = ensure_thread_for_ro(ro_forbidden.name)
+		self.create_test_schedule_entry(
+			repair_order=ro_allowed.name,
+			assigned_technician=tech_emp.name,
+			status="Confirmed",
+		)
+
+		cross_idem = f"ch506-cross-{frappe.generate_hash(length=8)}"
+		ev_forbidden = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey_forbidden,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro_forbidden.name,
+				"event_timestamp": now_datetime(),
+				"actor_type": "MANAGER",
+				"actor_user": "Administrator",
+				"payload_type": "TEXT",
+				"body_text": "Confidential manager note on unassigned RO",
+				"resolution_state": "NONE",
+				"idempotency_key": cross_idem,
+			}
+		).insert(ignore_permissions=True)
+		self.track(ev_forbidden)
+
+		same_idem = f"ch506-same-{frappe.generate_hash(length=8)}"
+		ev_allowed = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey_allowed,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro_allowed.name,
+				"event_timestamp": now_datetime(),
+				"actor_type": "TECH",
+				"actor_user": tech_email,
+				"payload_type": "TEXT",
+				"body_text": "Tech note on assigned RO",
+				"resolution_state": "NONE",
+				"idempotency_key": same_idem,
+			}
+		).insert(ignore_permissions=True)
+		self.track(ev_allowed)
+
+		orig_get_value = frappe.db.get_value
+
+		def _skip_first_idem_lookup(target_idem: str):
+			skipped = {"done": False}
+
+			def _wrapped(doctype, filters=None, fieldname="name", *args, **kwargs):
+				if (
+					doctype == "Shop Board Event"
+					and isinstance(filters, dict)
+					and filters.get("idempotency_key") == target_idem
+					and not skipped["done"]
+				):
+					skipped["done"] = True
+					return None
+				return orig_get_value(doctype, filters, fieldname, *args, **kwargs)
+
+			return _wrapped
+
+		frappe.set_user(tech_email)
+
+		# Cross-RO duplicate key race must fail with PermissionError instead of returning forbidden RO event
+		with patch.object(frappe.db, "get_value", side_effect=_skip_first_idem_lookup(cross_idem)):
+			with self.assertRaises(frappe.PermissionError):
+				board_api.post_board_capture(
+					repair_order=ro_allowed.name,
+					text="Attempting cross-RO idempotency replay",
+					metadata={"skip_ai": True},
+					idempotency_key=cross_idem,
+				)
+
+		# Same-RO duplicate key race succeeds and returns the existing event and thread
+		with patch.object(frappe.db, "get_value", side_effect=_skip_first_idem_lookup(same_idem)):
+			dup_res = board_api.post_board_capture(
+				repair_order=ro_allowed.name,
+				text="Retrying same-RO capture",
+				metadata={"skip_ai": True},
+				idempotency_key=same_idem,
+			)
+		self.assertTrue(dup_res["ok"])
+		self.assertTrue(dup_res["duplicate"])
+		self.assertEqual(dup_res["event"]["name"], ev_allowed.name)
+		self.assertEqual(dup_res["thread"]["thread_key"], tkey_allowed)
