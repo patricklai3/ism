@@ -154,12 +154,32 @@ def _reject_pci_and_amount_overrides(kwargs: dict[str, Any]) -> None:
 				)
 
 
+def _set_portal_no_store_headers() -> None:
+	"""Attach private non-cacheable headers to portal GET endpoints."""
+	if not hasattr(frappe.local, "response") or frappe.local.response is None:
+		frappe.local.response = frappe._dict()
+	existing = frappe.local.response.get("headers")
+	headers: dict[str, str] = dict(existing) if isinstance(existing, dict) else {}
+	headers["Cache-Control"] = "private, no-store, max-age=0"
+	headers["Pragma"] = "no-cache"
+	existing_vary = headers.get("Vary")
+	if existing_vary:
+		vary_tokens = [tok.strip() for tok in existing_vary.split(",") if tok.strip()]
+		if "cookie" not in {tok.lower() for tok in vary_tokens}:
+			vary_tokens.append("Cookie")
+		headers["Vary"] = ", ".join(vary_tokens)
+	else:
+		headers["Vary"] = "Cookie"
+	frappe.local.response["headers"] = headers
+
+
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 def get_portal_bootstrap(
 	active_ro: str | None = None,
 	active_schedule_entry: str | None = None,
 ) -> dict[str, Any]:
 	"""Return strictly public shop branding when unauthenticated (ZERO PII) or full hub when signed in."""
+	_set_portal_no_store_headers()
 	session = get_active_portal_session(touch=True)
 	if session is None:
 		return {
@@ -299,6 +319,7 @@ def get_portal_hub(
 	active_schedule_entry: str | None = None,
 ) -> dict[str, Any]:
 	"""Return authenticated Visit Hub payload after enforcing strict scope ownership."""
+	_set_portal_no_store_headers()
 	session = require_portal_session(touch=True)
 	return build_portal_hub_payload(
 		session,
@@ -490,6 +511,7 @@ def get_reschedule_options(
 	days_ahead: int | str = 7,
 ) -> dict[str, Any]:
 	"""Return eligibility and sanitized customer drop-off reschedule slots ONLY (zero internal times/bays/techs)."""
+	_set_portal_no_store_headers()
 	session = require_portal_session(touch=True)
 	assert_session_owns_schedule_entry(session, schedule_entry)
 
@@ -799,6 +821,7 @@ def email_invoice_copy(
 	"""Email official Sales Invoice PDF copy (unpaid or paid) via Project 1 with strict rate limiting."""
 	session = require_portal_session(touch=True)
 	assert_session_owns_ro(session, repair_order)
+	_enforce_invoice_pdf_rate_limit(session)
 
 	ro_name = repair_order.strip()
 	target_email: Any

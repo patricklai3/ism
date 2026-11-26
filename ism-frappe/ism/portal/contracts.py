@@ -146,13 +146,16 @@ _TESLA_MODEL_TOKENS: tuple[str, ...] = (
 	"tesla",
 )
 _PHONE_KEY_MAX_URL_LENGTH: int = 2048
+_STRICT_ASCII_DNS_HOST_RE = re.compile(
+	r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 
 def _is_allowed_tesla_invite_host(hostname: str | None) -> bool:
 	if not isinstance(hostname, str):
 		return False
 	host = hostname.strip().lower().rstrip(".")
-	if not host:
+	if not host or len(host) > 253 or not _STRICT_ASCII_DNS_HOST_RE.match(host):
 		return False
 	if host in ("ts.la", "www.ts.la", "tesla.com"):
 		return True
@@ -188,8 +191,12 @@ def validate_tesla_phone_key_url(raw_input: Any) -> str:
 		frappe.throw(_("Tesla invitation link is too long."), frappe.ValidationError)
 	if any(ch.isspace() or ord(ch) < 32 for ch in candidate):
 		frappe.throw(_("Tesla invitation link contains invalid whitespace or control characters."), frappe.ValidationError)
+	if "\\" in candidate:
+		frappe.throw(_("Tesla invitation link contains invalid backslash characters."), frappe.ValidationError)
 
 	parsed = urlparse(candidate)
+	if "\\" in (parsed.netloc or ""):
+		frappe.throw(_("Tesla invitation link contains invalid backslash characters."), frappe.ValidationError)
 	if parsed.scheme.lower() != "https":
 		frappe.throw(_("Tesla invitation link must use HTTPS."), frappe.ValidationError)
 	if parsed.username or parsed.password:

@@ -243,10 +243,22 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 			"https://ts.la/",
 			"https://www.tesla.com",
 			"https://ts.la:8443/add-driver/123",
+			r"https://evil.com\.tesla.com/invite",
+			r"https://evil.com\@ts.la/invite",
+			r"https://ts.la\@evil.com/invite",
+			"https://evil..tesla.com/invite",
+			"https://-bad.tesla.com/invite",
 		]
 		for bad in invalid_inputs:
 			with self.assertRaises(frappe.ValidationError, msg=f"Should reject {bad!r}"):
 				validate_tesla_phone_key_url(bad)
+
+		from ism.portal.contracts import _is_allowed_tesla_invite_host
+
+		self.assertFalse(_is_allowed_tesla_invite_host(r"evil.com\.tesla.com"))
+		self.assertFalse(_is_allowed_tesla_invite_host("bad..tesla.com"))
+		self.assertTrue(_is_allowed_tesla_invite_host("ts.la"))
+		self.assertTrue(_is_allowed_tesla_invite_host("engage.tesla.com"))
 
 		self.assertTrue(is_tesla_vehicle_info(manufacturer="Tesla"))
 		self.assertTrue(is_tesla_vehicle_info(vin="5YJ3E1EA1NF123456"))

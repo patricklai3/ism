@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 from urllib.parse import quote
@@ -13,7 +14,13 @@ import frappe
 from frappe import _
 from frappe.utils import cint, escape_html, flt, get_url, validate_email_address
 
-from ism.comms.email_dispatch import dispatch_transactional_email
+from ism.comms.contracts import get_client_ip
+from ism.comms.email_dispatch import (
+	_EMAIL_RATE_LIMIT_PREFIX,
+	_EMAIL_RATE_LIMIT_WINDOW_SEC,
+	_get_email_rate_limits,
+	dispatch_transactional_email,
+)
 from ism.portal.contracts import PORTAL_DEFAULT_INVOICE_PRINT_FORMAT, mask_email_address
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -339,6 +346,54 @@ def _build_invoice_email_html(
 	)
 
 
+def _read_email_rate_limit_counter(cache: Any, cache_key: str) -> tuple[int, int]:
+	"""Read a Redis email rate-limit counter and remaining TTL without mutating it."""
+	redis_key = cache.make_key(cache_key) if hasattr(cache, "make_key") else cache_key
+	if hasattr(cache, "incr") and hasattr(cache, "get"):
+		raw = cache.get(redis_key)
+		if isinstance(raw, bytes):
+			raw = raw.decode("utf-8", errors="ignore")
+		current = cint(raw) if raw is not None else 0
+		ttl = cint(cache.ttl(redis_key)) if hasattr(cache, "ttl") else _EMAIL_RATE_LIMIT_WINDOW_SEC
+		if ttl <= 0:
+			ttl = _EMAIL_RATE_LIMIT_WINDOW_SEC
+		return current, ttl
+	current = cint(cache.get_value(cache_key) or 0)
+	return current, _EMAIL_RATE_LIMIT_WINDOW_SEC
+
+
+def _precheck_email_rate_limit(
+	recipient: str,
+	*,
+	client_ip: str | None = None,
+) -> tuple[bool, int, str | None]:
+	"""Read-only pre-check of P1 email Redis counters before expensive PDF rendering."""
+	rcpt_limit, ip_limit = _get_email_rate_limits()
+	cache = frappe.cache()
+
+	resolved_ip = get_client_ip(client_ip)
+	ip_key = f"{_EMAIL_RATE_LIMIT_PREFIX}:ip:{resolved_ip}"
+	ip_count, ip_ttl = _read_email_rate_limit_counter(cache, ip_key)
+	if ip_count >= ip_limit:
+		return (
+			False,
+			ip_ttl,
+			_("Email rate limit exceeded for this IP address. Please try again later."),
+		)
+
+	rcpt_hash = hashlib.sha256(recipient.lower().encode("utf-8")).hexdigest()[:24]
+	rcpt_key = f"{_EMAIL_RATE_LIMIT_PREFIX}:rcpt:{rcpt_hash}"
+	rcpt_count, rcpt_ttl = _read_email_rate_limit_counter(cache, rcpt_key)
+	if rcpt_count >= rcpt_limit:
+		return (
+			False,
+			rcpt_ttl,
+			_("Email rate limit exceeded for this recipient. Please try again later."),
+		)
+
+	return True, 0, None
+
+
 def email_sales_invoice_copy(
 	repair_order: str,
 	*,
@@ -348,6 +403,18 @@ def email_sales_invoice_copy(
 	"""Render official Sales Invoice PDF (unpaid or paid) and email via Project 1."""
 	ro_doc, si_row = _resolve_validated_ro_and_invoice(repair_order)
 	target_email = _validate_target_email(ro_doc, recipient_email)
+
+	allowed, retry_after, rl_message = _precheck_email_rate_limit(target_email, client_ip=client_ip)
+	if not allowed:
+		return {
+			"success": False,
+			"sales_invoice": si_row["name"],
+			"recipient_masked": mask_email_address(target_email),
+			"rate_limited": True,
+			"retry_after_seconds": int(retry_after or 0),
+			"error_code": "RATE_LIMITED",
+			"message": rl_message or _("Unable to send invoice email."),
+		}
 
 	filename, pdf_bytes = _render_pdf_for_invoice(si_row["name"])
 	grand_total, paid_amount, outstanding_amount, is_paid, payment_badge = _compute_invoice_amounts(si_row)
