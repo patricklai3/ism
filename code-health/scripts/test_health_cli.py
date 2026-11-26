@@ -105,14 +105,25 @@ def public_endpoint(name):
     frappe.db.sql("SELECT * FROM tabUser WHERE name = %s", (name,))
     rows = frappe.get_all("Repair Order", filters={{"status": "Open"}})
     bounded = frappe.get_all("Repair Order", limit_page_length=20)
+    truncated = frappe.get_list("Repair Order", filters={{"status": "Open"}})
+    safe_list = frappe.get_list("Repair Order", limit_page_length=0)
     for row in rows:
         doc = frappe.get_doc("Repair Order", row.name)
         doc.save(ignore_permissions=True)
+    frappe.db.commit()
     try:
         do_work()
     except Exception:
         pass
     # FIXME: clean up legacy path
+
+@frappe.whitelist
+def bare_whitelist_endpoint():
+    return True
+
+@frappe.whitelist(methods=["POST"])
+def safe_whitelist_endpoint():
+    return True
 
 def huge_fn():
 {long_body}
@@ -129,6 +140,8 @@ import frappe
 def test_ok():
     for i in range(3):
         frappe.get_doc("Repair Order", i)
+    frappe.get_list("Repair Order")
+    frappe.db.commit()
     try:
         pass
     except Exception:
@@ -143,6 +156,9 @@ def test_ok():
 
 		self.assertEqual(files_flagged, {"zone_a/service.py"})
 		self.assertIn("allow-guest-inventory", rules)
+		self.assertIn("whitelist-missing-methods", rules)
+		self.assertIn("silent-get-list-truncation", rules)
+		self.assertIn("manual-db-commit", rules)
 		self.assertIn("sqli-candidate", rules)
 		self.assertIn("n-plus-one-candidate", rules)
 		self.assertIn("unbounded-get-all", rules)
@@ -154,6 +170,16 @@ def test_ok():
 		# Verify only 1 sqli-candidate (parameterized query is NOT flagged)
 		sqli = [f for f in result["findings"] if f["rule"] == "sqli-candidate"]
 		self.assertEqual(len(sqli), 1)
+		# Verify whitelist-missing-methods flags public_endpoint and bare_whitelist_endpoint, NOT safe_whitelist_endpoint
+		wl_syms = {f["symbol"] for f in result["findings"] if f["rule"] == "whitelist-missing-methods"}
+		self.assertEqual(wl_syms, {"public_endpoint", "bare_whitelist_endpoint"})
+		# Verify silent-get-list-truncation is high/correctness and does not duplicate into unbounded-get-all
+		trunc = [f for f in result["findings"] if f["rule"] == "silent-get-list-truncation"]
+		self.assertEqual(len(trunc), 1)
+		self.assertEqual(trunc[0]["severity"], "high")
+		self.assertEqual(trunc[0]["category"], "correctness")
+		unbounded_syms = {f["symbol"] for f in result["findings"] if f["rule"] == "unbounded-get-all"}
+		self.assertEqual(unbounded_syms, {"public_endpoint:frappe.get_all"})
 
 	def test_fingerprint_dedup_preserves_wontfix_across_rescans(self) -> None:
 		sample = self.root / "zone_a" / "api.py"
@@ -481,10 +507,46 @@ def handler():
 		)
 		self.assertIn("-Slot 4", gate["frappe_cmd"])
 		self.assertIn("ism.tests.test_cross_track_seams", gate["frappe_cmd"])
+		self.assertIn("diff-gate", gate["diff_gate_cmd"])
 		self.assertIsNotNone(gate["agent_os_cmd"])
 
 		rc_bad, _ = self._run_cli("integration-gate", "--zones", "nonexistent-zone", "--json")
 		self.assertEqual(rc_bad, 1)
+
+	def test_diff_gate_helpers_and_changed_line_filtering(self) -> None:
+		diff_sample = """diff --git a/ism-frappe/ism/api/foo.py b/ism-frappe/ism/api/foo.py
+--- a/ism-frappe/ism/api/foo.py
++++ b/ism-frappe/ism/api/foo.py
+@@ -10,0 +11,3 @@ def bar():
++    x = 1
++    y = 2
++    return x + y
+@@ -40,2 +43 @@ def baz():
++    return 0
+"""
+		parsed = health_cli.parse_diff_changed_lines(diff_sample)
+		self.assertEqual(parsed, {"ism-frappe/ism/api/foo.py": {11, 12, 13, 43}})
+		self.assertTrue(health_cli._is_line_changed(parsed, "ism-frappe/ism/api/foo.py", 12))
+		self.assertFalse(health_cli._is_line_changed(parsed, "ism-frappe/ism/api/foo.py", 20))
+		self.assertTrue(health_cli._is_line_changed({"new.py": None}, "new.py", 99))
+
+		# Test diff-gate CLI with explicit --files and --skip-semgrep on clean vs broken Python file
+		clean_py = self.root / "zone_a" / "clean.py"
+		clean_py.write_text("def add(a: int, b: int) -> int:\n\treturn a + b\n", encoding="utf-8")
+		rc_ok, out_ok = self._run_cli("diff-gate", "--files", "zone_a/clean.py", "--skip-semgrep", "--json")
+		self.assertEqual(rc_ok, 0)
+		data_ok = json.loads(out_ok)
+		self.assertTrue(data_ok["ok"])
+		self.assertEqual(data_ok["ruff"]["changed_line_count"], 0)
+
+		bad_py = self.root / "zone_a" / "bad.py"
+		bad_py.write_text("import os\n\ndef broken():\n\treturn undefined_var\n", encoding="utf-8")
+		rc_fail, out_fail = self._run_cli("diff-gate", "--files", "zone_a/bad.py", "--skip-semgrep", "--json")
+		data_fail = json.loads(out_fail)
+		if data_fail["ruff"]["status"] != "skipped":
+			self.assertEqual(rc_fail, 1)
+			self.assertFalse(data_fail["ok"])
+			self.assertGreaterEqual(data_fail["ruff"]["changed_line_count"], 1)
 
 
 if __name__ == "__main__":

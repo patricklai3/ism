@@ -93,8 +93,9 @@ Once the wave loop completes (if any application commits landed on the branch):
 python code-health/scripts/health_cli.py integration-gate --zones <comma-separated-touched-zones> --slot 4 --json
 ```
 1. Execute the returned single batched Frappe `test-in-slot.ps1 -Slot 4 -Module ...,ism.tests.test_cross_track_seams` command against the merged nightly branch `HEAD`.
-2. If any `ism-agent-os` zone was touched, execute `python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v`.
-3. **If the cross-zone gate fails:** Identify the regressing commit, revert ONLY that commit with `git revert --no-edit <sha>`, update its backlog item(s) to `deferred` with the cross-zone traceback, and re-run the integration gate until green.
+2. Execute the diff-only static gate (`python code-health/scripts/health_cli.py diff-gate --base main --json`) to run native Windows `ruff` + WSL Frappe `semgrep` strictly against changed files/lines.
+3. If any `ism-agent-os` zone was touched, execute `python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v`.
+4. **If the cross-zone gate fails:** Identify the regressing commit, revert ONLY that commit with `git revert --no-edit <sha>`, update its backlog item(s) to `deferred` with the cross-zone traceback, and re-run the integration gate until green.
 
 ### Step 4 — Finalize Metrics, Tiered Morning Dossier & Ledger Commit
 1. Refresh post-run metrics snapshot:
@@ -159,7 +160,7 @@ Hard guardrails (`code-health/POLICY.md`):
   - If `test-hardening`: ZERO edits to production code; add tests only. Document any newly uncovered production bug instead of weakening assertions.
   - If `static-sweeper`: Fix genuine N+1/unbounded/swallowed-exception items cleanly; list any verified false positives as `PROPOSED_WONTFIX` with line proof instead of forcing noisy edits.
   - If `refactor` (`POLICY.md §4`): Max 1 file split; re-export ALL public symbols/whitelisted paths from the original module so zero imports/routes break.
-- Run your exact verification command in ONE batched invocation until green (max 2 retries; stop and report if blocked).
+- Run `ruff check <touched_py_files>` before burning a bench slot run, then run your exact verification command in ONE batched invocation until green (max 2 retries; stop and report if blocked).
 - Commit verified changes in your worktree with a conventional commit (`fix(<zone>): ...`, `test(<zone>): ...`, or `refactor(<zone>): ...`).
 
 Done format on board (mention `@<verifier>` and `@coordinator`):
@@ -199,7 +200,7 @@ For each fixer commit `<sha>` (after verifying worktree `HEAD == <sha>` and `git
    - All changed files stay inside the fixer's assigned zone (ZERO edits to `code-health/`, DocType `.json`, `patches.txt`, `hooks.py`).
    - Total changed LOC within track cap (`test-hardening`: zero production edits; `refactor`: all public symbols/whitelisted paths preserved).
    - No weakened test assertions, no `ism-agent-os/rules/AGENTS.md >= 24,000` bytes.
-3. Independently run the zone's verification command against the fixer's worktree on your assigned slot (never `development.localhost`).
+3. Run `ruff check` on touched `.py` files and independently run the zone's verification command against the fixer's worktree on your assigned slot (never `development.localhost`).
 4. Post `VERDICT: PASS` or `VERDICT: FAIL` per fixer mentioning `@coordinator` (and the fixer if FAIL) with exact test counts and any defects.
 
 When assigned an auditor report, independently verify every proposed finding and `wontfix` triage against source code and post `AUDIT_VERIFICATION` mentioning `@coordinator`.

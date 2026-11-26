@@ -76,7 +76,7 @@ Overnight modularization is high-risk if unconstrained. A fixer may split an ove
 - Posts the completed RFC markdown following `code-health/rfcs/_TEMPLATE.md` on the Swarm board; the `coordinator` (single writer) saves it to `code-health/rfcs/<CH-ID>.md`.
 
 ### E. Final Cross-Zone Integration Gate (`extended` & `overnight`)
-- After the final wave lands on the active nightly branch, the coordinator runs `python code-health/scripts/health_cli.py integration-gate --zones <comma-list> --slot 4 --json` and executes the single batched Frappe suite (all touched zones' modules + `ism.tests.test_cross_track_seams`) and, if touched, the full `ism-agent-os` unittest suite.
+- After the final wave lands on the active nightly branch, the coordinator runs `python code-health/scripts/health_cli.py integration-gate --zones <comma-list> --slot 4 --json` and executes the single batched Frappe suite (all touched zones' modules + `ism.tests.test_cross_track_seams`), the diff-only static gate (`python code-health/scripts/health_cli.py diff-gate --base main --json` running native `ruff` + WSL Frappe `semgrep` strictly on changed files/lines), and, if touched, the full `ism-agent-os` unittest suite.
 - If the cross-zone gate uncovers a failure, identify the offending commit, `git revert --no-edit <sha>` on the nightly branch (preserving the diagnostic trace in `backlog.json` as `deferred`), and re-run the gate before closing out.
 
 ---
@@ -91,8 +91,11 @@ Default thresholds used by `code-health/scripts/health_cli.py`:
 | `file-size-warning` | `> 800` LOC (non-test code) | `false` |
 | `long-function` | Python `def` / `async def` `> 120` LOC (non-test code) | `false` |
 | `sqli-candidate` | `frappe.db.sql(...)` with f-string, `%`, or `.format()` | `false` *(security review first)* |
+| `silent-get-list-truncation` | `frappe.get_list` / `frappe.db.get_list` without `limit` / `limit_page_length` / `page_length` (Frappe defaults to 20 rows) | `true` |
 | `n-plus-one-candidate` | `frappe.get_doc` / `frappe.db.get_value` / `frappe.db.exists` inside `for`/`while` | `true` *(when small & test-covered)* |
 | `unbounded-get-all` | `frappe.get_all` / `frappe.db.get_all` without `limit` or `limit_page_length` | `true` |
+| `whitelist-missing-methods` | `@frappe.whitelist` without explicit `methods=[...]` in non-test code | `false` *(audit callers first)* |
+| `manual-db-commit` | Direct `frappe.db.commit()` in non-test code | `false` *(audit transaction boundary)* |
 | `ignore-permissions-audit` | `ignore_permissions=True` in non-test code (audit signal) | `false` |
 | `allow-guest-inventory` | `@frappe.whitelist(allow_guest=True)` in non-test code (audit signal) | `false` |
 | `swallowed-exception` | Bare `except:` or `except Exception: pass` in non-test code | `true` |

@@ -156,11 +156,14 @@ N_PLUS_ONE_CALLS = {
 GET_ALL_CALLS = {
 	"frappe.get_all",
 	"frappe.db.get_all",
+}
+GET_LIST_CALLS = {
 	"frappe.get_list",
 	"frappe.db.get_list",
 }
 LIMIT_KWARGS = {"limit", "limit_page_length", "page_length"}
 TODO_RE = re.compile(r"(?:#|//)\s*\b(FIXME|HACK|XXX)\b[:\s]*(.*)")
+DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def default_repo_root() -> Path:
@@ -391,7 +394,7 @@ class PythonFileAnalyzer(ast.NodeVisitor):
 		scope = self._current_scope()
 
 		if not self.is_test:
-			# Check @frappe.whitelist(allow_guest=True)
+			# Check @frappe.whitelist decorators (allow_guest inventory + missing methods=[...])
 			for dec in node.decorator_list:
 				if isinstance(dec, ast.Call):
 					dname = dotted_name(dec.func)
@@ -409,6 +412,33 @@ class PythonFileAnalyzer(ast.NodeVisitor):
 								evidence=f"{self.rel_path}:{node.lineno} declares @frappe.whitelist(allow_guest=True) on {scope}.",
 								proposed_fix="Audit rate limiting, input validation, and data-exposure boundaries; mark wontfix once verified safe.",
 							)
+						has_methods = any(kw.arg == "methods" or kw.arg is None for kw in dec.keywords)
+						if not has_methods:
+							self._emit(
+								rule="whitelist-missing-methods",
+								title=f"`@frappe.whitelist` missing `methods=[...]` on `{scope}` in `{Path(self.rel_path).name}`",
+								category="security",
+								severity="low",
+								line_hint=node.lineno,
+								symbol=scope,
+								safe_for_auto_fix=False,
+								effort="small",
+								evidence=f"{self.rel_path}:{node.lineno} declares @frappe.whitelist on `{scope}` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
+								proposed_fix="Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
+							)
+				elif dotted_name(dec) == "frappe.whitelist":
+					self._emit(
+						rule="whitelist-missing-methods",
+						title=f"`@frappe.whitelist` missing `methods=[...]` on `{scope}` in `{Path(self.rel_path).name}`",
+						category="security",
+						severity="low",
+						line_hint=node.lineno,
+						symbol=scope,
+						safe_for_auto_fix=False,
+						effort="small",
+						evidence=f"{self.rel_path}:{node.lineno} declares bare @frappe.whitelist on `{scope}` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
+						proposed_fix="Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
+					)
 
 			# Check long function
 			end_line = getattr(node, "end_lineno", None)
@@ -516,7 +546,7 @@ class PythonFileAnalyzer(ast.NodeVisitor):
 					proposed_fix="Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
 				)
 
-			# 3. Unbounded get_all / get_list
+			# 3. Unbounded get_all (defaults to 0 / all rows)
 			if cname in GET_ALL_CALLS:
 				has_limit = any(kw.arg in LIMIT_KWARGS or kw.arg is None for kw in node.keywords)
 				if not has_limit:
@@ -533,7 +563,39 @@ class PythonFileAnalyzer(ast.NodeVisitor):
 						proposed_fix="Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
 					)
 
-			# 4. ignore_permissions=True audit inventory
+			# 4. Silent 20-row truncation in get_list (defaults to limit_page_length=20)
+			if cname in GET_LIST_CALLS:
+				has_limit = any(kw.arg in LIMIT_KWARGS or kw.arg is None for kw in node.keywords)
+				if not has_limit:
+					self._emit(
+						rule="silent-get-list-truncation",
+						title=f"Silent 20-row truncation risk in `{cname}` without page_length in `{scope}`",
+						category="correctness",
+						severity="high",
+						line_hint=node.lineno,
+						symbol=f"{scope}:{cname}",
+						safe_for_auto_fix=True,
+						effort="small",
+						evidence=f"{self.rel_path}:{node.lineno} calls `{cname}` without `limit` / `limit_page_length` / `page_length` (Frappe defaults to 20 rows).",
+						proposed_fix="Pass explicit `limit_page_length=0` (or bounded pagination) so results are not silently truncated at 20 rows.",
+					)
+
+			# 5. Manual frappe.db.commit() inside application code
+			if cname and (cname == "frappe.db.commit" or cname.endswith(".db.commit")):
+				self._emit(
+					rule="manual-db-commit",
+					title=f"Manual `{cname}()` in `{scope}` ({Path(self.rel_path).name}:{node.lineno})",
+					category="correctness",
+					severity="medium",
+					line_hint=node.lineno,
+					symbol=f"{scope}:db.commit",
+					safe_for_auto_fix=False,
+					effort="small",
+					evidence=f"{self.rel_path}:{node.lineno} calls `{cname}()` inside `{scope}`, breaking Frappe request transaction atomicity and test rollback isolation.",
+					proposed_fix="Remove manual commit and rely on Frappe's request/job transaction lifecycle unless explicitly required (e.g., background worker/webhook); mark wontfix with rationale if intentional.",
+				)
+
+			# 6. ignore_permissions=True audit inventory
 			if any(kw.arg == "ignore_permissions" and is_true_constant(kw.value) for kw in node.keywords):
 				self._emit(
 					rule="ignore-permissions-audit",
@@ -1102,6 +1164,7 @@ def build_integration_gate_plan(
 		"frappe_modules": frappe_modules,
 		"frappe_cmd": frappe_cmd,
 		"agent_os_cmd": agent_os_cmd,
+		"diff_gate_cmd": "python code-health/scripts/health_cli.py diff-gate --base main --json",
 		"cli_test_cmd": "python -m unittest code-health/scripts/test_health_cli.py",
 	}
 
@@ -1605,8 +1668,354 @@ def cmd_integration_gate(args: argparse.Namespace, repo_root: Path, state_dir: P
 			print(f"  Frappe (slot-{gate['bench_slot']}): {gate['frappe_cmd']}")
 		if gate["agent_os_cmd"]:
 			print(f"  Agent OS: {gate['agent_os_cmd']}")
+		print(f"  Diff Gate (ruff + Frappe semgrep): {gate['diff_gate_cmd']}")
 		print(f"  CLI Self-Test: {gate['cli_test_cmd']}")
 	return 0 if not gate["unknown_zones"] else 1
+
+
+def win_to_wsl_path(path: Path) -> str:
+	resolved = path.resolve()
+	drive = resolved.drive
+	if drive:
+		letter = drive[0].lower()
+		rest = resolved.as_posix()[len(drive) :]
+		return f"/mnt/{letter}{rest}"
+	return resolved.as_posix()
+
+
+def parse_diff_changed_lines(diff_text: str) -> dict[str, set[int]]:
+	"""Extract added/modified 1-based line numbers per repo-relative file from unified diff."""
+	changed: dict[str, set[int]] = defaultdict(set)
+	current_file: str | None = None
+	for line in diff_text.splitlines():
+		if line.startswith("+++ b/"):
+			current_file = normalize_rel(line[6:].strip())
+		elif line.startswith("+++ /dev/null"):
+			current_file = None
+		elif current_file and line.startswith("@@ "):
+			m = DIFF_HUNK_RE.match(line)
+			if m:
+				start = int(m.group(1))
+				count = int(m.group(2)) if m.group(2) is not None else 1
+				if count > 0:
+					changed[current_file].update(range(start, start + count))
+	return dict(changed)
+
+
+def collect_diff_targets(
+	repo_root: Path,
+	base_ref: str = "main",
+	explicit_files: list[str] | None = None,
+) -> tuple[list[str], dict[str, set[int] | None]]:
+	"""Return (sorted_existing_rel_paths, changed_lines_map).
+
+	A value of ``None`` in ``changed_lines_map`` means every line in that file is treated as changed
+	(e.g., explicitly passed ``--files`` or newly untracked files).
+	"""
+	if explicit_files:
+		rel_paths: list[str] = []
+		seen: set[str] = set()
+		for raw in explicit_files:
+			p = Path(raw)
+			full = p.resolve() if p.is_absolute() else (repo_root / p).resolve()
+			if not full.is_file():
+				continue
+			try:
+				rel = normalize_rel(str(full.relative_to(repo_root.resolve())))
+			except ValueError:
+				rel = normalize_rel(str(full))
+			if rel not in seen:
+				seen.add(rel)
+				rel_paths.append(rel)
+		rel_paths.sort()
+		return rel_paths, {r: None for r in rel_paths}
+
+	changed_lines: dict[str, set[int] | None] = {}
+
+	def _merge_diff(git_args: list[str]) -> None:
+		rc, out = run_git(repo_root, git_args)
+		if rc != 0 or not out:
+			return
+		for rel, lines in parse_diff_changed_lines(out).items():
+			existing = changed_lines.get(rel)
+			if existing is None and rel in changed_lines:
+				continue
+			if rel not in changed_lines:
+				changed_lines[rel] = set(lines)
+			else:
+				assert existing is not None
+				existing.update(lines)
+
+	if base_ref:
+		_merge_diff(["diff", "-U0", "--diff-filter=ACMR", f"{base_ref}...HEAD"])
+	_merge_diff(["diff", "-U0", "--cached", "--diff-filter=ACMR"])
+	_merge_diff(["diff", "-U0", "--diff-filter=ACMR"])
+
+	# Include untracked non-ignored files so newly created files are scanned too.
+	rc_u, out_u = run_git(repo_root, ["ls-files", "--others", "--exclude-standard"])
+	if rc_u == 0 and out_u:
+		for raw_line in out_u.splitlines():
+			rel = normalize_rel(raw_line.strip())
+			if rel and (repo_root / rel).is_file():
+				changed_lines[rel] = None
+
+	existing_files = sorted(rel for rel in changed_lines if (repo_root / rel).is_file())
+	filtered_map = {rel: changed_lines[rel] for rel in existing_files}
+	return existing_files, filtered_map
+
+
+def _is_line_changed(changed_lines_map: dict[str, set[int] | None], rel_path: str, line_no: int | None) -> bool:
+	if rel_path not in changed_lines_map:
+		return True
+	lines = changed_lines_map[rel_path]
+	if lines is None or line_no is None:
+		return True
+	return line_no in lines
+
+
+def _run_ruff_diff_gate(
+	repo_root: Path,
+	py_files: list[str],
+	changed_lines_map: dict[str, set[int] | None],
+) -> dict[str, Any]:
+	if not py_files:
+		return {"status": "skipped", "reason": "no changed Python files", "files": [], "findings": [], "changed_line_count": 0}
+	try:
+		proc = subprocess.run(
+			["ruff", "check", "--output-format=json", *py_files],
+			cwd=repo_root,
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
+	except FileNotFoundError:
+		return {"status": "skipped", "reason": "ruff not found on PATH", "files": py_files, "findings": [], "changed_line_count": 0}
+	except (OSError, subprocess.SubprocessError) as exc:
+		return {"status": "error", "reason": str(exc), "files": py_files, "findings": [], "changed_line_count": 0}
+
+	if proc.returncode not in (0, 1):
+		return {
+			"status": "error",
+			"reason": (proc.stderr or proc.stdout).strip()[:400],
+			"files": py_files,
+			"findings": [],
+			"changed_line_count": 0,
+		}
+
+	raw_items = json.loads(proc.stdout) if proc.stdout.strip() else []
+	findings: list[dict[str, Any]] = []
+	root_resolved = repo_root.resolve()
+	for item in raw_items:
+		fname = item.get("filename", "")
+		try:
+			rel = normalize_rel(str(Path(fname).resolve().relative_to(root_resolved)))
+		except (OSError, ValueError):
+			rel = normalize_rel(fname)
+		line_no = (item.get("location") or {}).get("row")
+		on_changed = _is_line_changed(changed_lines_map, rel, line_no)
+		findings.append(
+			{
+				"tool": "ruff",
+				"code": item.get("code"),
+				"file": rel,
+				"line": line_no,
+				"message": item.get("message", ""),
+				"on_changed_line": on_changed,
+			}
+		)
+	changed_cnt = sum(1 for f in findings if f["on_changed_line"])
+	return {
+		"status": "pass" if changed_cnt == 0 else "fail",
+		"files": py_files,
+		"total_findings": len(findings),
+		"changed_line_count": changed_cnt,
+		"preexisting_count": len(findings) - changed_cnt,
+		"findings": findings,
+	}
+
+
+def _resolve_wsl_semgrep(rules_dir_override: str | None = None) -> tuple[list[str] | None, str | None, str | None]:
+	"""Return (cmd_prefix, rules_dir, error_or_skip_reason) for WSL Semgrep execution."""
+	try:
+		home_proc = subprocess.run(
+			["wsl", "printenv", "HOME"],
+			capture_output=True,
+			text=True,
+			timeout=15,
+			check=False,
+		)
+	except FileNotFoundError:
+		return None, None, "wsl not available"
+	except (OSError, subprocess.SubprocessError) as exc:
+		return None, None, f"wsl probe failed: {exc}"
+
+	if home_proc.returncode != 0 or not home_proc.stdout.strip():
+		return None, None, "could not resolve WSL HOME"
+	wsl_home = home_proc.stdout.strip()
+
+	cmd_prefix: list[str] | None = None
+	for candidate in (
+		[f"{wsl_home}/.local/bin/semgrep"],
+		["semgrep"],
+		[f"{wsl_home}/.local/bin/uvx", "semgrep"],
+	):
+		probe_target = candidate[0]
+		probe = subprocess.run(
+			["wsl", "test", "-x", probe_target] if probe_target.startswith("/") else ["wsl", "which", probe_target],
+			capture_output=True,
+			text=True,
+			timeout=15,
+			check=False,
+		)
+		if probe.returncode == 0:
+			cmd_prefix = ["wsl", *candidate]
+			break
+	if not cmd_prefix:
+		return None, None, "semgrep/uvx not installed in WSL"
+
+	rules_dir = rules_dir_override or f"{wsl_home}/.cache/frappe-semgrep-rules/rules"
+	rules_check = subprocess.run(["wsl", "test", "-d", rules_dir], capture_output=True, text=True, timeout=15, check=False)
+	if rules_check.returncode != 0 and not rules_dir_override:
+		clone_root = f"{wsl_home}/.cache/frappe-semgrep-rules"
+		clone_proc = subprocess.run(
+			["wsl", "git", "clone", "-q", "--depth", "1", "https://github.com/frappe/semgrep-rules.git", clone_root],
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
+		if clone_proc.returncode != 0:
+			return None, None, f"failed to clone frappe/semgrep-rules: {clone_proc.stderr.strip()[:200]}"
+	elif rules_check.returncode != 0:
+		return None, None, f"rules directory not found in WSL: {rules_dir}"
+
+	return cmd_prefix, rules_dir, None
+
+
+def _run_semgrep_diff_gate(
+	repo_root: Path,
+	frappe_files: list[str],
+	changed_lines_map: dict[str, set[int] | None],
+	rules_dir_override: str | None = None,
+) -> dict[str, Any]:
+	if not frappe_files:
+		return {"status": "skipped", "reason": "no changed ism-frappe Python/JS files", "files": [], "findings": [], "changed_line_count": 0}
+
+	cmd_prefix, rules_dir, err = _resolve_wsl_semgrep(rules_dir_override=rules_dir_override)
+	if err or not cmd_prefix or not rules_dir:
+		return {"status": "skipped", "reason": err or "semgrep unavailable", "files": frappe_files, "findings": [], "changed_line_count": 0}
+
+	wsl_files = [win_to_wsl_path(repo_root / rel) for rel in frappe_files]
+	wsl_root = win_to_wsl_path(repo_root).rstrip("/") + "/"
+	try:
+		proc = subprocess.run(
+			[*cmd_prefix, "scan", "--config", rules_dir, "--json", "--quiet", "--metrics=off", *wsl_files],
+			capture_output=True,
+			text=True,
+			timeout=120,
+			check=False,
+		)
+	except (OSError, subprocess.SubprocessError) as exc:
+		return {"status": "error", "reason": str(exc), "files": frappe_files, "findings": [], "changed_line_count": 0}
+
+	if not proc.stdout.strip():
+		return {
+			"status": "error" if proc.returncode != 0 else "pass",
+			"reason": proc.stderr.strip()[:400] if proc.returncode != 0 else None,
+			"files": frappe_files,
+			"total_findings": 0,
+			"changed_line_count": 0,
+			"preexisting_count": 0,
+			"findings": [],
+		}
+
+	payload = json.loads(proc.stdout)
+	findings: list[dict[str, Any]] = []
+	for res in payload.get("results", []):
+		raw_path = res.get("path", "")
+		rel = normalize_rel(raw_path.removeprefix(wsl_root))
+		line_no = (res.get("start") or {}).get("line")
+		on_changed = _is_line_changed(changed_lines_map, rel, line_no)
+		extra = res.get("extra") or {}
+		findings.append(
+			{
+				"tool": "semgrep",
+				"rule": res.get("check_id"),
+				"severity": extra.get("severity", "WARNING"),
+				"file": rel,
+				"line": line_no,
+				"message": extra.get("message", "").strip(),
+				"on_changed_line": on_changed,
+			}
+		)
+
+	changed_cnt = sum(1 for f in findings if f["on_changed_line"])
+	return {
+		"status": "pass" if changed_cnt == 0 else "fail",
+		"rules_dir": rules_dir,
+		"files": frappe_files,
+		"total_findings": len(findings),
+		"changed_line_count": changed_cnt,
+		"preexisting_count": len(findings) - changed_cnt,
+		"findings": findings,
+	}
+
+
+def cmd_diff_gate(args: argparse.Namespace, repo_root: Path, state_dir: Path) -> int:
+	explicit = [f.strip() for f in args.files.split(",") if f.strip()] if args.files else None
+	all_files, changed_lines_map = collect_diff_targets(repo_root, base_ref=args.base, explicit_files=explicit)
+	py_files = [f for f in all_files if f.endswith(".py")]
+	frappe_files = [f for f in all_files if f.startswith("ism-frappe/") and f.endswith((".py", ".js"))]
+
+	ruff_res = (
+		{"status": "skipped", "reason": "--skip-ruff", "files": [], "findings": [], "changed_line_count": 0}
+		if args.skip_ruff
+		else _run_ruff_diff_gate(repo_root, py_files, changed_lines_map)
+	)
+	semgrep_res = (
+		{"status": "skipped", "reason": "--skip-semgrep", "files": [], "findings": [], "changed_line_count": 0}
+		if args.skip_semgrep
+		else _run_semgrep_diff_gate(repo_root, frappe_files, changed_lines_map, rules_dir_override=args.rules_dir)
+	)
+
+	def _tool_failed(res: dict[str, Any]) -> bool:
+		if res.get("status") == "error":
+			return True
+		if args.strict:
+			return res.get("total_findings", 0) > 0
+		return res.get("changed_line_count", 0) > 0
+
+	ok = not _tool_failed(ruff_res) and not _tool_failed(semgrep_res)
+	report = {
+		"ok": ok,
+		"base": args.base if not explicit else None,
+		"strict": args.strict,
+		"changed_files": all_files,
+		"ruff": ruff_res,
+		"semgrep": semgrep_res,
+	}
+
+	if args.json:
+		print(json.dumps(report, indent=2))
+	else:
+		print(f"Diff Gate ({'PASS' if ok else 'FAIL'}): {len(all_files)} changed file(s)")
+		for label, res in (("ruff", ruff_res), ("semgrep", semgrep_res)):
+			st = res.get("status")
+			if st == "skipped":
+				print(f"  [{label}] SKIPPED ({res.get('reason')})")
+			elif st == "error":
+				print(f"  [{label}] ERROR: {res.get('reason')}")
+			else:
+				print(
+					f"  [{label}] {st.upper()} — {res.get('changed_line_count', 0)} on changed lines, "
+					f"{res.get('preexisting_count', 0)} pre-existing in {len(res.get('files', []))} file(s)"
+				)
+				for f in res.get("findings", []):
+					tag = "NEW" if f["on_changed_line"] else "OLD"
+					code = f.get("code") or f.get("rule")
+					print(f"    [{tag}] {f['file']}:{f['line']} {code}: {f['message']}")
+	return 0 if ok else 1
 
 
 def cmd_add_issue(args: argparse.Namespace, repo_root: Path, state_dir: Path) -> int:
@@ -1841,6 +2250,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p_gate.add_argument("--slot", type=int, default=4, help="Bench slot for Frappe cross-zone gate (default: 4).")
 	p_gate.add_argument("--json", action="store_true")
 
+	p_diff = sub.add_parser("diff-gate", help="Run diff-scoped ruff (Windows) + Frappe Semgrep (WSL) gate on changed files.")
+	p_diff.add_argument("--base", default="main", help="Git base ref for branch diff (default: main).")
+	p_diff.add_argument("--files", default=None, help="Comma-separated repo-relative files to scan explicitly.")
+	p_diff.add_argument("--skip-ruff", action="store_true", help="Skip ruff check.")
+	p_diff.add_argument("--skip-semgrep", action="store_true", help="Skip WSL Frappe Semgrep scan.")
+	p_diff.add_argument("--rules-dir", default=None, help="Override WSL path to Frappe Semgrep rules directory.")
+	p_diff.add_argument("--strict", action="store_true", help="Also fail on pre-existing findings in touched files.")
+	p_diff.add_argument("--json", action="store_true")
+
 	p_add = sub.add_parser("add-issue", help="Add one or more issues to backlog.json with deduplication.")
 	p_add.add_argument("--from-json", default=None, help="Path to JSON file containing an issue object or list.")
 	p_add.add_argument("--title", default=None)
@@ -1900,6 +2318,7 @@ def main(argv: list[str] | None = None) -> int:
 		"scan": cmd_scan,
 		"next-batch": cmd_next_batch,
 		"integration-gate": cmd_integration_gate,
+		"diff-gate": cmd_diff_gate,
 		"add-issue": cmd_add_issue,
 		"update-issue": cmd_update_issue,
 		"mark-audited": cmd_mark_audited,

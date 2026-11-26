@@ -83,13 +83,17 @@ Point the hostname at the port that fits the work:
 - `frappe.qb.get_query` defaults to `ignore_permissions=True`. Pass `False` in user-facing code.
 - A `has_permission` hook must return `True` or `False`. Frappe treats `None` as a denial, so return `True` for users the hook does not restrict.
 
-Scan the files you changed with Frappe's rules, which cover type hints, guest access, SQL injection, manual commits, translations, and more:
+Scan the files you changed with `ruff` (native Windows) and Frappe's Semgrep rules (WSL), which cover type hints, guest access, SQL injection, manual commits, translations, and more:
 
-```sh
-R=/tmp/frappe-semgrep-rules
-git -C $R pull -q 2>/dev/null || git clone -q --depth 1 https://github.com/frappe/semgrep-rules.git $R
-uvx semgrep scan --config $R/rules <files you changed>
+```powershell
+# Diff-scoped gate (auto-detects changed files vs main, fails only on changed lines):
+python code-health/scripts/health_cli.py diff-gate --base main
+
+# Or target specific changed files directly:
+python code-health/scripts/health_cli.py diff-gate --files ism-frappe/ism/api/foo.py,ism-frappe/ism/api/bar.py
 ```
+
+*(On Linux/WSL directly, the underlying Semgrep scan uses `~/.local/bin/semgrep scan --config ~/.cache/frappe-semgrep-rules/rules <files>`.)*
 
 Fix findings on the lines you changed. Report older findings in those files without fixing them. A clean scan does not cover the `get_query` and `has_permission` points above.
 

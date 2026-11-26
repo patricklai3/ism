@@ -141,6 +141,9 @@ python code-health/scripts/health_cli.py next-batch --preset extended --wave 2 -
 # Build final cross-zone integration gate commands for all touched zones
 python code-health/scripts/health_cli.py integration-gate --zones frappe-agent-facade,frappe-repair-order,agent-os-core --slot 4 --json
 
+# Run diff-only ruff (Windows) + Frappe Semgrep (WSL) gate on changed files/lines
+python code-health/scripts/health_cli.py diff-gate --base main --json
+
 # Initialize today's run dossier from template
 python code-health/scripts/health_cli.py init-run --preset overnight
 

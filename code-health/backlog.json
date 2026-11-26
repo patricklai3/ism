@@ -18126,16 +18126,22 @@
       "source": "llm-audit",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-25T09:58:40Z",
       "discovered_run": "run-003",
       "resolved_run": null,
       "commit": null,
-      "branch": null,
+      "branch": "main",
       "evidence": "billing.py:on_sales_invoice_cancel (L1290) and _sync_ros_for_payment_entry (L1316) filter tabRepair Order by sales_invoice on every Sales Invoice cancel and Payment Entry submit/cancel, but sales_invoice has no search_index in repair_order.json. Similarly, fulfillment.py:_get_overlapping_technician_intervals (L334-338) filters tabRepair Order Time Log by technician/from_time/to_time on every session close, but technician has no search_index in repair_order_time_log.json.",
       "proposed_fix": "Human-reviewed schema update: set search_index: 1 on Repair Order.sales_invoice in repair_order.json and Repair Order Time Log.technician in repair_order_time_log.json (requires DocType JSON migration).",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-26T10:29:45Z",
+          "text": "Option B: added search_index=1 on Repair Order.sales_invoice and composite index idx_ism_ro_time_log_tech_window (technician, to_time, from_time) via repair_order_time_log.on_doctype_update + setup.after_migrate (zero conflict with remove_bayesian_estimation_ism); verified 56/56 slot tests."
+        }
+      ],
+      "updated_at": "2026-11-26T10:29:45Z"
     },
     {
       "id": "CH-624",

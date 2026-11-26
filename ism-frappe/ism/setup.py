@@ -53,6 +53,11 @@ def _run_setup_tasks(full=False):
 	setup_inventory_dimensions(force_update=full)
 	setup_procurement_custom_fields(force_update=full)
 	setup_leave_custom_fields(force_update=full)
+	from ism.ism.doctype.repair_order_time_log.repair_order_time_log import (
+		on_doctype_update as ensure_repair_order_time_log_indexes,
+	)
+
+	ensure_repair_order_time_log_indexes()
 
 
 def after_migrate():

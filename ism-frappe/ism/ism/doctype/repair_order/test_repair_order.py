@@ -2171,5 +2171,42 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(si.taxes[0].rate), 5.0)
 		self.assertIn("5%", si.taxes[0].description or "")
 
+	def test_repair_order_and_time_log_lookup_indexes(self):
+		"""Verify CH-623 lookup indexes on Repair Order.sales_invoice and Repair Order Time Log."""
+		from ism.ism.doctype.repair_order_time_log.repair_order_time_log import (
+			TIME_LOG_TECH_WINDOW_INDEX_NAME,
+			on_doctype_update as ensure_time_log_indexes,
+		)
+
+		ro_meta = frappe.get_meta("Repair Order")
+		si_field = ro_meta.get_field("sales_invoice")
+		self.assertIsNotNone(si_field)
+		self.assertEqual(cint(si_field.search_index), 1)
+
+		ro_idx_rows = frappe.db.sql(
+			"SHOW INDEX FROM `tabRepair Order` WHERE Column_name = %s AND Seq_in_index = 1",
+			("sales_invoice",),
+		)
+		self.assertTrue(ro_idx_rows, "Expected database index on `tabRepair Order`.`sales_invoice`")
+
+		tl_idx_rows = frappe.db.sql(
+			"SHOW INDEX FROM `tabRepair Order Time Log` WHERE Key_name = %s",
+			(TIME_LOG_TECH_WINDOW_INDEX_NAME,),
+			as_dict=True,
+		)
+		ordered_cols = [
+			row["Column_name"]
+			for row in sorted(tl_idx_rows, key=lambda r: cint(r.get("Seq_in_index")))
+		]
+		self.assertEqual(
+			ordered_cols,
+			["technician", "to_time", "from_time"],
+			f"Expected composite index {TIME_LOG_TECH_WINDOW_INDEX_NAME} on (technician, to_time, from_time)",
+		)
+
+		# Calling on_doctype_update again must be an idempotent no-op.
+		ensure_time_log_indexes()
+
+
 
 
