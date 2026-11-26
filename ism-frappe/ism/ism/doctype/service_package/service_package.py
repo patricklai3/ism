@@ -236,8 +236,6 @@ class ServicePackage(Document):
 			frappe.throw(_("Calibrated Median (Minutes) cannot be negative."))
 		if flt(getattr(self, "calibrated_sigma", 0) or 0) < 0:
 			frappe.throw(_("Calibrated Sigma cannot be negative."))
-		if flt(getattr(self, "effective_sample_count", 0) or 0) < 0:
-			frappe.throw(_("Effective Sample Count cannot be negative."))
 
 	def sync_generation_compatibility(self):
 		"""Keep applicable_model, applicable_generation, and generation_compatibility synchronized."""

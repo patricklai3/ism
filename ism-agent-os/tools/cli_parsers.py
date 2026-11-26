@@ -312,6 +312,27 @@ def _register_floor_and_action_parsers(sub: argparse._SubParsersAction) -> None:
 	p_pub.add_argument("--report-url", help="Frappe Desk report deep link")
 	p_pub.add_argument("--details-json", help="Optional JSON details object/array (or @file.json)")
 
+	p_cal = sub.add_parser(
+		"calibrate-times",
+		help="Fetch raw RO time logs and compute Bayesian + ridge deconvolution time calibration report",
+	)
+	p_cal.add_argument("--since-date", help="Optional ISO YYYY-MM-DD lower bound for completed ROs")
+	p_cal.add_argument("--lookback-days", type=int, default=365, help="Lookback window in days (default: 365)")
+	p_cal.add_argument("--config", help="Optional path to custom time_calibration.json hyperparameters")
+	p_cal.add_argument("--output", help="Optional path to write apply_payload JSON for apply-calibration")
+	p_cal.add_argument("--only-changed", action="store_true", help="Include only changed packages/groups in report tables")
+
+	p_acal = sub.add_parser(
+		"apply-calibration",
+		help="Write Agent OS calibrated operational durations and overlap factors back to Frappe",
+	)
+	p_acal.add_argument("--payload-json", help="Combined JSON object with packages/overlap_groups (or @file.json)")
+	p_acal.add_argument("--packages-json", help="JSON array of Service Package calibration updates (or @file.json)")
+	p_acal.add_argument(
+		"--overlap-groups-json",
+		help="JSON array of Service Overlap Group calibration updates (or @file.json)",
+	)
+
 
 def _register_vehicle_and_inspection_parsers(sub: argparse._SubParsersAction) -> None:
 	p_dv = sub.add_parser("decode-vin", help="Decode a 17-character Tesla VIN")

@@ -1,24 +1,20 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Integration tests for Wave 2C time calibration consumers:
+"""Integration tests for runtime time calibration consumers and Agent OS calibration APIs:
 - estimation_service.py (estimate_repair_order, get_estimate)
 - bookable_catalog.py (compute_packages_booking_requirements, list_bookable_packages)
-- api/time_calibration.py (permissions & endpoints)
+- api/agent_calibration.py (get_time_calibration_inputs, apply_time_calibration)
 """
 
 from __future__ import annotations
 
-import frappe
-from frappe.utils import now_datetime
+from datetime import datetime
 
+import frappe
+
+from ism.api.agent import apply_time_calibration, get_time_calibration_inputs
 from ism.api.estimation_service import estimate_repair_order, get_estimate
-from ism.api.time_calibration import (
-	get_package_time_accuracy,
-	list_flagged_time_observations,
-	review_time_observation,
-	run_time_calibration,
-)
 from ism.scheduling.bookable_catalog import (
 	compute_packages_booking_requirements,
 	list_bookable_packages,
@@ -29,21 +25,6 @@ from ism.scheduling.estimation_light import (
 	get_sigma_for_item,
 )
 from ism.tests.base import ISMTestCase, TEST_PREFIX
-from ism.time_calibration.contracts import (
-	DEFAULT_DRIFT_ALERT_PCT,
-	DEFAULT_HALF_LIFE_DAYS,
-	DEFAULT_MAX_RATIO,
-	DEFAULT_MAX_SINGLE_SESSION_HOURS,
-	DEFAULT_MIN_RATIO,
-	DEFAULT_OVERLAP_PRIOR_STRENGTH,
-	DEFAULT_PRIOR_STRENGTH,
-	MODE_ACTIVE,
-	MODE_DISABLED,
-	MODE_SHADOW,
-	REVIEW_CONFIRMED,
-	REVIEW_EXCLUDED,
-	REVIEW_NEEDS_REVIEW,
-)
 
 PUBLIC_CARD_KEYS = {
 	"package_id",
@@ -66,15 +47,11 @@ CALIBRATION_INTERNAL_KEYS = {
 	"correction_code",
 	"is_symmetrical",
 	"exclude_from_time_calibration",
-	"frt_realization_ratio",
-	"effective_sample_count",
-	"drift_alert",
-	"last_calibrated_at",
 }
 
 
 class TestTimeCalibrationConsumers(ISMTestCase):
-	"""End-to-end DB tests (no DB mocks) for time calibration estimator & API consumers."""
+	"""End-to-end DB tests (no DB mocks) for runtime calibration consumers & Agent APIs."""
 
 	def setUp(self):
 		super().setUp()
@@ -97,7 +74,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 			return {}
 		doc = frappe.get_single("ISM Settings")
 		return {
-			"time_calibration_mode": getattr(doc, "time_calibration_mode", MODE_SHADOW),
 			"estimation_percentile": getattr(doc, "estimation_percentile", 0.80),
 			"estimation_sigma": getattr(doc, "estimation_sigma", 0.30),
 			"buffer_padding_minutes": getattr(doc, "buffer_padding_minutes", 0),
@@ -105,28 +81,16 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 
 	def _set_ism_settings(self, **kwargs):
 		doc = frappe.get_single("ISM Settings")
-		# Guard against migrated Single DB rows initialized to 0.0 for new calibration fields.
-		cal_defaults = {
-			"calibration_prior_strength": DEFAULT_PRIOR_STRENGTH,
-			"calibration_overlap_prior_strength": DEFAULT_OVERLAP_PRIOR_STRENGTH,
-			"calibration_half_life_days": DEFAULT_HALF_LIFE_DAYS,
-			"calibration_min_ratio": DEFAULT_MIN_RATIO,
-			"calibration_max_ratio": DEFAULT_MAX_RATIO,
-			"calibration_drift_alert_pct": DEFAULT_DRIFT_ALERT_PCT,
-			"calibration_max_single_session_hours": DEFAULT_MAX_SINGLE_SESSION_HOURS,
-		}
-		for field, default_val in cal_defaults.items():
-			if not getattr(doc, field, None):
-				setattr(doc, field, default_val)
 		for key, val in kwargs.items():
 			setattr(doc, key, val)
 		doc.save(ignore_permissions=True)
 		frappe.clear_cache(doctype="ISM Settings")
 
-	def _create_overlap_group(self, code: str, manual_factor: float = 0.50):
+	def _create_overlap_group(self, code: str, manual_factor: float = 0.50, calibrated_factor: float = 1.0):
 		clean_code = code.strip().upper()
 		if frappe.db.exists("Service Overlap Group", clean_code):
 			doc = frappe.get_doc("Service Overlap Group", clean_code)
+			doc.calibrated_overlap_factor = calibrated_factor
 			doc.manual_overlap_factor = manual_factor
 			doc.save(ignore_permissions=True)
 			return doc
@@ -135,8 +99,7 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 				"doctype": "Service Overlap Group",
 				"group_code": clean_code,
 				"group_label": f"Test Group {clean_code}",
-				"is_auto_derived": 0,
-				"calibrated_overlap_factor": 1.0,
+				"calibrated_overlap_factor": calibrated_factor,
 				"manual_overlap_factor": manual_factor,
 			}
 		).insert(ignore_permissions=True)
@@ -176,14 +139,13 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		return user.name
 
 	# ------------------------------------------------------------------
-	# 1. Shadow vs Active in estimate_repair_order & get_estimate
+	# 1. Calibrated vs FRT fallback & billing labor_hours independence
 	# ------------------------------------------------------------------
 
-	def test_shadow_vs_active_and_billing_labor_hours_independence(self):
-		"""In Shadow/Disabled mode RO estimates follow FRT/billing hours;
-		in Active mode calibrated package stats are used directly and ignore billing labor_hours edits."""
+	def test_calibrated_vs_frt_fallback_and_billing_labor_hours_independence(self):
+		"""Uncalibrated packages (calibrated_median_minutes=0) follow FRT/billing hours;
+		calibrated packages use calibrated stats directly and ignore billing labor_hours edits."""
 		self._set_ism_settings(
-			time_calibration_mode=MODE_SHADOW,
 			estimation_percentile=0.80,
 			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
@@ -193,11 +155,8 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 			"ControlArm",
 			standard_labor_hours=1.0,
 			correction_code="31011002",
-			calibrated_median_minutes=120.0,
-			calibrated_sigma=0.20,
-			frt_realization_ratio=2.0,
-			effective_sample_count=10.0,
-			drift_alert=1,
+			calibrated_median_minutes=0.0,
+			calibrated_sigma=0.0,
 		)
 
 		ro = self.create_test_repair_order(customer=self.customer.name, vehicle=self.vehicle.name)
@@ -214,51 +173,57 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		)
 		ro.save(ignore_permissions=True)
 
-		# Shadow mode: uses FRT / labor_hours (60 min) with category sigma (Suspension -> 0.35)
+		# Uncalibrated: uses FRT / labor_hours (60 min) with category sigma (Suspension -> 0.35)
 		susp_sigma = get_sigma_for_item("Suspension", default_sigma=0.30)
-		shadow_ro = estimate_repair_order(ro.name)
-		expected_shadow = estimate_duration(60.0, sigma=susp_sigma, percentile=0.80)
-		self.assertEqual(shadow_ro["p_pure"], expected_shadow)
+		frt_ro = estimate_repair_order(ro.name)
+		expected_frt = estimate_duration(60.0, sigma=susp_sigma, percentile=0.80)
+		self.assertEqual(frt_ro["p_pure"], expected_frt)
 
-		# Disabled mode: identical to Shadow
-		self._set_ism_settings(time_calibration_mode=MODE_DISABLED)
-		disabled_ro = estimate_repair_order(ro.name)
-		self.assertEqual(disabled_ro["p_pure"], shadow_ro["p_pure"])
+		# Once calibrated values are written (e.g. by Agent OS), estimator uses them automatically
+		frappe.db.set_value(
+			"Service Package",
+			pkg.name,
+			{"calibrated_median_minutes": 120.0, "calibrated_sigma": 0.20},
+		)
+		cal_ro = estimate_repair_order(ro.name)
+		expected_cal = estimate_duration(120.0, sigma=0.20, percentile=0.80)
+		self.assertEqual(cal_ro["p_pure"], expected_cal)
+		self.assertNotEqual(cal_ro["p_pure"], frt_ro["p_pure"])
 
-		# Active mode: uses calibrated_median_minutes=120.0, calibrated_sigma=0.20
-		self._set_ism_settings(time_calibration_mode=MODE_ACTIVE)
-		active_ro = estimate_repair_order(ro.name)
-		expected_active = estimate_duration(120.0, sigma=0.20, percentile=0.80)
-		self.assertEqual(active_ro["p_pure"], expected_active)
-		self.assertNotEqual(active_ro["p_pure"], shadow_ro["p_pure"])
-
-		# Advisor edits billing labor_hours to 2.5h -> Active estimate MUST stay anchored to calibrated stats
+		# Advisor edits billing labor_hours to 2.5h -> calibrated estimate MUST stay anchored to calibrated stats
 		ro.services[0].labor_hours = 2.5
 		ro.save(ignore_permissions=True)
-		active_after_billing_edit = estimate_repair_order(ro.name)
-		self.assertEqual(active_after_billing_edit["p_pure"], expected_active)
+		cal_after_billing_edit = estimate_repair_order(ro.name)
+		self.assertEqual(cal_after_billing_edit["p_pure"], expected_cal)
 
-		# In Shadow mode, that billing labor_hours edit DOES change the FRT-based estimate
-		self._set_ism_settings(time_calibration_mode=MODE_SHADOW)
-		shadow_after_billing_edit = estimate_repair_order(ro.name)
+		# Clearing calibrated_median_minutes back to 0 cleanly falls back to FRT/billing hours
+		frappe.db.set_value(
+			"Service Package",
+			pkg.name,
+			{"calibrated_median_minutes": 0.0, "calibrated_sigma": 0.0},
+		)
+		fallback_after_billing_edit = estimate_repair_order(ro.name)
 		self.assertEqual(
-			shadow_after_billing_edit["p_pure"],
+			fallback_after_billing_edit["p_pure"],
 			estimate_duration(150.0, sigma=susp_sigma, percentile=0.80),
 		)
 
-		# get_estimate with service_package kwarg: Shadow vs Active
-		shadow_single = get_estimate(service_package=pkg.name, flat_rate_minutes=60.0)
-		self.assertEqual(shadow_single["p_pure"], estimate_duration(60.0, sigma=0.30, percentile=0.80))
+		# get_estimate with service_package kwarg
+		uncal_single = get_estimate(service_package=pkg.name, flat_rate_minutes=60.0)
+		self.assertEqual(uncal_single["p_pure"], estimate_duration(60.0, sigma=0.30, percentile=0.80))
 
-		self._set_ism_settings(time_calibration_mode=MODE_ACTIVE)
-		active_single = get_estimate(service_package=pkg.name, flat_rate_minutes=60.0)
-		self.assertEqual(active_single["p_pure"], expected_active)
-		self.assertAlmostEqual(active_single["sigma"], 0.20, places=4)
+		frappe.db.set_value(
+			"Service Package",
+			pkg.name,
+			{"calibrated_median_minutes": 120.0, "calibrated_sigma": 0.20},
+		)
+		cal_single = get_estimate(service_package=pkg.name, flat_rate_minutes=60.0)
+		self.assertEqual(cal_single["p_pure"], expected_cal)
+		self.assertAlmostEqual(cal_single["sigma"], 0.20, places=4)
 
 	def test_diagnostic_and_excluded_package_ignores_calibration(self):
 		"""Diagnostic (00xx) or exclude_from_time_calibration=1 packages never use calibrated median."""
 		self._set_ism_settings(
-			time_calibration_mode=MODE_ACTIVE,
 			estimation_percentile=0.80,
 			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
@@ -290,10 +255,8 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 	# ------------------------------------------------------------------
 
 	def test_overlap_discount_same_corner_vs_opposite_side_ro(self):
-		"""Same-corner (group, LH) jobs get alpha_g discount in Active mode;
-		opposite-side (LH + RH) jobs remain undiscounted; Shadow mode never discounts."""
+		"""Same-corner (group, LH) jobs get alpha_g discount; opposite-side (LH + RH) stay independent."""
 		self._set_ism_settings(
-			time_calibration_mode=MODE_ACTIVE,
 			estimation_percentile=0.80,
 			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
@@ -315,7 +278,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 			calibrated_sigma=0.25,
 		)
 
-		# Same corner: LH + LH
 		ro_same = self.create_test_repair_order(customer=self.customer.name, vehicle=self.vehicle.name)
 		ro_same.append(
 			"services",
@@ -339,7 +301,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		)
 		ro_same.save(ignore_permissions=True)
 
-		# Opposite side: LH + RH
 		ro_opp = self.create_test_repair_order(customer=self.customer.name, vehicle=self.vehicle.name)
 		ro_opp.append(
 			"services",
@@ -385,28 +346,30 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		self.assertEqual(est_opp["p_pure"], expected_undiscounted)
 		self.assertLess(est_same["p_pure"], est_opp["p_pure"])
 
-		# Shadow mode: no overlap discount applied
-		self._set_ism_settings(time_calibration_mode=MODE_SHADOW)
-		est_same_shadow = estimate_repair_order(ro_same.name)
-		est_opp_shadow = estimate_repair_order(ro_opp.name)
-		self.assertEqual(est_same_shadow["p_pure"], est_opp_shadow["p_pure"])
-
 	# ------------------------------------------------------------------
-	# 3. Bookable Catalog (/book): Active vs Shadow, override precedence,
+	# 3. Bookable Catalog (/book): calibrated lookup, override precedence,
 	#    same-corner overlap discount, and zero public field leakage
 	# ------------------------------------------------------------------
 
-	def test_bookable_catalog_active_mode_override_overlap_and_zero_leakage(self):
-		"""compute_packages_booking_requirements uses calibrated medians + overlap discounts in Active mode,
+	def test_bookable_catalog_calibration_override_overlap_and_zero_leakage(self):
+		"""compute_packages_booking_requirements uses calibrated medians + overlap discounts,
 		respects manual self_serve_duration_minutes override, and leaks zero internal fields."""
 		self._set_ism_settings(
-			time_calibration_mode=MODE_SHADOW,
 			estimation_percentile=0.80,
 			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
 		)
 		grp = self._create_overlap_group("9932", manual_factor=0.50)
 
+		pkg_uncal = self._create_package(
+			"BookUncal",
+			package_name=f"{TEST_PREFIX}Uncalibrated Brake Check",
+			customer_title="Uncalibrated Brake Check",
+			standard_labor_hours=1.0,
+			calibrated_median_minutes=0.0,
+			calibrated_sigma=0.0,
+			self_serve_duration_minutes=0,
+		)
 		pkg_lh_1 = self._create_package(
 			"BookLH1",
 			package_name=f"{TEST_PREFIX}Front Upper Link - LH",
@@ -447,18 +410,17 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 			self_serve_duration_minutes=45,
 		)
 
-		# Shadow mode: single package uses FRT=60, sigma=0.30
-		req_shadow = compute_packages_booking_requirements([pkg_lh_1.name], vehicle_model="Model 3")
+		# Uncalibrated package falls back to FRT=60, sigma=0.30
+		req_uncal = compute_packages_booking_requirements([pkg_uncal.name], vehicle_model="Model 3")
 		self.assertEqual(
-			req_shadow["duration_minutes"],
+			req_uncal["duration_minutes"],
 			estimate_total_duration([60.0], sigma=0.30, percentile=0.80),
 		)
 
-		# Active mode: single package uses calibrated median=90, sigma=0.20
-		self._set_ism_settings(time_calibration_mode=MODE_ACTIVE)
-		req_active = compute_packages_booking_requirements([pkg_lh_1.name], vehicle_model="Model 3")
+		# Calibrated package uses calibrated median=90, sigma=0.20
+		req_cal = compute_packages_booking_requirements([pkg_lh_1.name], vehicle_model="Model 3")
 		self.assertEqual(
-			req_active["duration_minutes"],
+			req_cal["duration_minutes"],
 			estimate_total_duration([{"flat_rate_minutes": 90.0, "sigma": 0.20}], percentile=0.80),
 		)
 
@@ -502,116 +464,139 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 			self.assertTrue(CALIBRATION_INTERNAL_KEYS.isdisjoint(card.keys()))
 
 	# ------------------------------------------------------------------
-	# 4. Manager/Advisor APIs & Permission Enforcement
+	# 4. Agent OS Batched Calibration APIs & Permission Enforcement
 	# ------------------------------------------------------------------
 
-	def test_time_calibration_api_permissions_and_workflow(self):
-		"""Guest and ISM Technician are denied with PermissionError;
-		Advisor can read/review but not run calibration; Manager/Admin can run all endpoints."""
+	def test_agent_calibration_api_permissions_dataset_and_apply(self):
+		"""Guest, Technician, and Advisor are denied; Manager fetches batched dataset and applies
+		only calibrated runtime params without mutating billing FRT or manual_overlap_factor."""
+		grp_manual = self._create_overlap_group("9941", manual_factor=0.55, calibrated_factor=1.0)
 		pkg = self._create_package(
-			"ApiPkg",
-			standard_labor_hours=1.0,
-			calibrated_median_minutes=85.0,
-			calibrated_sigma=0.22,
-			frt_realization_ratio=1.42,
-			effective_sample_count=8.5,
-			drift_alert=1,
+			"AgentCalPkg",
+			standard_labor_hours=1.5,
+			correction_code="31011010",
+			calibrated_median_minutes=0.0,
+			calibrated_sigma=0.0,
 		)
+
 		ro = self.create_test_repair_order(customer=self.customer.name, vehicle=self.vehicle.name)
+		ro.status = "Work Completed"
+		ro.approval_status = "Approved"
+		ro.vehicle_location = "In Bay / Being Serviced"
 		ro.append(
 			"services",
 			{
 				"service_package": pkg.name,
-				"service_title": "Test Calibration Service",
-				"labor_hours": 1.0,
+				"service_title": "Front Upper Control Arm - LH",
+				"correction_code": "31011010",
+				"service_position": "LH",
+				"labor_hours": 1.5,
 				"status": "Approved",
+				"is_completed": 1,
 			},
 		)
-		ro.save(ignore_permissions=True)
-
-		obs = frappe.get_doc(
+		ro.append(
+			"time_logs",
 			{
-				"doctype": "Service Time Observation",
-				"repair_order": ro.name,
-				"repair_order_service": ro.services[0].name,
-				"service_package": pkg.name,
-				"service_title": "Test Calibration Service",
-				"observed_at": now_datetime(),
-				"frt_hours": 1.0,
-				"allocated_hours": 1.5,
-				"allocated_minutes": 90.0,
-				"ro_net_active_hours": 1.5,
-				"allocation_method": "Single-Job Direct",
-				"confidence_score": 1.0,
-				"frt_ratio": 1.5,
-				"review_status": REVIEW_NEEDS_REVIEW,
-				"flag_reason": "Oversized Session",
-				"exclude_from_calibration": 1,
-			}
+				"session_status": "Closed",
+				"from_time": datetime(2026, 11, 20, 9, 0, 0),
+				"to_time": datetime(2026, 11, 20, 11, 0, 0),
+				"time_in_hours": 2.0,
+				"raw_hours": 2.0,
+				"needs_review": 0,
+				"exclude_from_calibration": 0,
+			},
 		)
-		obs.flags.ignore_calibration_hook = True
-		obs.insert(ignore_permissions=True)
-		self.track(obs)
+		ro.flags.ignore_bay_completion_guard = True
+		ro.save(ignore_permissions=True)
 
 		tech_user = self._create_role_user("tech", ["ISM Technician"])
 		advisor_user = self._create_role_user("advisor", ["ISM Service Advisor"])
 		manager_user = self._create_role_user("manager", ["ISM Manager"])
 
-		# 1. Guest denied on all 4 endpoints
-		frappe.set_user("Guest")
-		with self.assertRaises(frappe.PermissionError):
-			get_package_time_accuracy(service_package=pkg.name)
-		with self.assertRaises(frappe.PermissionError):
-			list_flagged_time_observations(repair_order=ro.name)
-		with self.assertRaises(frappe.PermissionError):
-			review_time_observation(observation=obs.name, action="confirm")
-		with self.assertRaises(frappe.PermissionError):
-			run_time_calibration(repair_order=ro.name)
+		# Guest, Technician, and Advisor are denied on both calibration endpoints
+		for denied_user in ("Guest", tech_user, advisor_user):
+			frappe.set_user(denied_user)
+			with self.assertRaises(frappe.PermissionError):
+				get_time_calibration_inputs(lookback_days=30)
+			with self.assertRaises(frappe.PermissionError):
+				apply_time_calibration(
+					packages=[{"name": pkg.name, "calibrated_median_minutes": 95.0, "calibrated_sigma": 0.25}]
+				)
 
-		# 2. ISM Technician denied on all 4 endpoints
-		frappe.set_user(tech_user)
-		with self.assertRaises(frappe.PermissionError):
-			get_package_time_accuracy(service_package=pkg.name)
-		with self.assertRaises(frappe.PermissionError):
-			list_flagged_time_observations(repair_order=ro.name)
-		with self.assertRaises(frappe.PermissionError):
-			review_time_observation(observation=obs.name, action="confirm")
-		with self.assertRaises(frappe.PermissionError):
-			run_time_calibration(repair_order=ro.name)
-
-		# 3. ISM Service Advisor allowed on read & review, denied on run_time_calibration
-		frappe.set_user(advisor_user)
-		acc = get_package_time_accuracy(service_package=pkg.name, only_drift_alerts=1)
-		self.assertEqual(acc["count"], 1)
-		self.assertEqual(acc["packages"][0]["name"], pkg.name)
-		self.assertAlmostEqual(acc["packages"][0]["calibrated_median_minutes"], 85.0, places=1)
-		self.assertEqual(acc["packages"][0]["drift_alert"], 1)
-
-		flagged = list_flagged_time_observations(repair_order=ro.name, review_status=REVIEW_NEEDS_REVIEW)
-		self.assertEqual(flagged["count"], 1)
-		self.assertEqual(flagged["observations"][0]["name"], obs.name)
-
-		confirm_res = review_time_observation(
-			observation=obs.name,
-			action="confirm",
-			notes="Verified session duration with tech.",
-		)
-		self.assertEqual(confirm_res["review_status"], REVIEW_CONFIRMED)
-		self.assertEqual(confirm_res["exclude_from_calibration"], 0)
-
-		with self.assertRaises(frappe.PermissionError):
-			run_time_calibration(repair_order=ro.name)
-
-		# 4. ISM Manager allowed on all endpoints including exclude + run_time_calibration
+		# Manager fetches full batched dataset in one call
 		frappe.set_user(manager_user)
-		exclude_res = review_time_observation(
-			observation=obs.name,
-			action="exclude",
-			notes="Exclude anomalous bay pause.",
-		)
-		self.assertEqual(exclude_res["review_status"], REVIEW_EXCLUDED)
-		self.assertEqual(exclude_res["exclude_from_calibration"], 1)
+		resp = get_time_calibration_inputs(lookback_days=30)
+		self.assertTrue(resp["success"])
+		data = resp["data"]
+		ro_entry = next((r for r in data["repair_orders"] if r["name"] == ro.name), None)
+		self.assertIsNotNone(ro_entry)
+		self.assertEqual(len(ro_entry["services"]), 1)
+		self.assertEqual(ro_entry["services"][0]["derived_overlap_group"], "3101")
+		self.assertEqual(len(ro_entry["time_logs"]), 1)
+		self.assertEqual(ro_entry["time_logs"][0]["exclude_from_calibration"], 0)
 
-		run_res = run_time_calibration(repair_order=ro.name)
-		self.assertIn(run_res["status"], ("ok", "unavailable"))
-		self.assertEqual(run_res["repair_order"], ro.name)
+		pkg_entry = next((p for p in data["service_packages"] if p["name"] == pkg.name), None)
+		self.assertIsNotNone(pkg_entry)
+		self.assertEqual(pkg_entry["derived_overlap_group"], "3101")
+		self.assertGreater(pkg_entry["prior_sigma"], 0.0)
+
+		# Apply rejects out-of-bounds values before writing anything
+		with self.assertRaises(frappe.ValidationError):
+			apply_time_calibration(
+				packages=[{"name": pkg.name, "calibrated_median_minutes": -5.0, "calibrated_sigma": 0.25}]
+			)
+		with self.assertRaises(frappe.ValidationError):
+			apply_time_calibration(
+				packages=[{"name": pkg.name, "calibrated_median_minutes": 95.0, "calibrated_sigma": 0.02}]
+			)
+		with self.assertRaises(frappe.ValidationError):
+			apply_time_calibration(
+				overlap_groups=[{"group_code": "9941", "calibrated_overlap_factor": 0.10}]
+			)
+
+		# Valid apply updates calibrated params, preserves standard_labor_hours & manual_overlap_factor,
+		# and auto-creates newly calibrated overlap groups
+		new_group_code = f"99{frappe.generate_hash(length=2).upper()}"
+		apply_res = apply_time_calibration(
+			packages=[
+				{
+					"name": pkg.name,
+					"calibrated_median_minutes": 102.5,
+					"calibrated_sigma": 0.24,
+				}
+			],
+			overlap_groups=[
+				{
+					"group_code": grp_manual.name,
+					"group_label": grp_manual.group_label,
+					"calibrated_overlap_factor": 0.72,
+				},
+				{
+					"group_code": new_group_code,
+					"group_label": f"Auto Group {new_group_code}",
+					"calibrated_overlap_factor": 0.68,
+				},
+			],
+		)
+		self.assertTrue(apply_res["success"])
+		self.assertEqual(apply_res["data"]["updated_packages_count"], 1)
+		self.assertEqual(apply_res["data"]["updated_overlap_groups_count"], 2)
+
+		# Track created overlap group for cleanup
+		if frappe.db.exists("Service Overlap Group", new_group_code):
+			self.track(frappe.get_doc("Service Overlap Group", new_group_code))
+
+		pkg.reload()
+		self.assertAlmostEqual(float(pkg.calibrated_median_minutes), 102.5, places=1)
+		self.assertAlmostEqual(float(pkg.calibrated_sigma), 0.24, places=3)
+		self.assertAlmostEqual(float(pkg.standard_labor_hours), 1.5, places=3)
+
+		grp_manual.reload()
+		self.assertAlmostEqual(float(grp_manual.calibrated_overlap_factor), 0.72, places=3)
+		self.assertAlmostEqual(float(grp_manual.manual_overlap_factor), 0.55, places=3)
+		self.assertAlmostEqual(float(grp_manual.effective_overlap_factor), 0.55, places=3)
+
+		created_grp = frappe.get_doc("Service Overlap Group", new_group_code)
+		self.assertAlmostEqual(float(created_grp.calibrated_overlap_factor), 0.68, places=3)
+		self.assertAlmostEqual(float(created_grp.effective_overlap_factor), 0.68, places=3)

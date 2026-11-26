@@ -37,13 +37,9 @@
   "sb_time_calibration",
   "overlap_group",
   "exclude_from_time_calibration",
+  "cb_time_calibration",
   "calibrated_median_minutes",
   "calibrated_sigma",
-  "cb_time_calibration",
-  "frt_realization_ratio",
-  "effective_sample_count",
-  "drift_alert",
-  "last_calibrated_at",
   "sb_items",
   "items"
  ],
@@ -245,6 +241,10 @@
    "label": "Exclude from Time Calibration"
   },
   {
+   "fieldname": "cb_time_calibration",
+   "fieldtype": "Column Break"
+  },
+  {
    "default": "0",
    "description": "Learned operational median duration in minutes (strictly separate from billing FRT).",
    "fieldname": "calibrated_median_minutes",
@@ -260,43 +260,6 @@
    "fieldtype": "Float",
    "label": "Calibrated Sigma",
    "precision": "3",
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_time_calibration",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "0",
-   "description": "Ratio of calibrated operational median to factory FRT (1.00 = exact alignment).",
-   "fieldname": "frt_realization_ratio",
-   "fieldtype": "Float",
-   "in_list_view": 1,
-   "label": "FRT Realization Ratio",
-   "precision": "2",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "description": "Time-decayed effective observation count backing this calibration.",
-   "fieldname": "effective_sample_count",
-   "fieldtype": "Float",
-   "label": "Effective Sample Count",
-   "precision": "2",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "drift_alert",
-   "fieldtype": "Check",
-   "in_standard_filter": 1,
-   "label": "Drift Alert",
-   "read_only": 1
-  },
-  {
-   "fieldname": "last_calibrated_at",
-   "fieldtype": "Datetime",
-   "label": "Last Calibrated At",
    "read_only": 1
   },
   {

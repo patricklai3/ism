@@ -8,6 +8,10 @@ from typing import Any, Dict, List, Optional, Union
 import frappe
 from frappe.utils import now_datetime
 
+from ism.api.agent_calibration import (
+	apply_time_calibration as _apply_time_calibration_impl,
+	get_time_calibration_inputs as _get_time_calibration_inputs_impl,
+)
 from ism.api.agent_fleet import (
 	_action_item_urls,
 	apply_inspection_template as _apply_inspection_template_impl,
@@ -139,6 +143,7 @@ __all__ = [
 	"adjust_bin_stock",
 	"amend_quote",
 	"apply_inspection_template",
+	"apply_time_calibration",
 	"book_appointment",
 	"check_parts_stock",
 	"checkout_repair_order",
@@ -162,6 +167,7 @@ __all__ = [
 	"get_pnl_digest_inputs",
 	"get_shop_floor_status",
 	"get_tech_overview",
+	"get_time_calibration_inputs",
 	"get_unscheduled_services",
 	"get_vehicle_intelligence",
 	"import_supplier_catalog",
@@ -1241,5 +1247,33 @@ def record_check_in_inspection(
 		vehicle_color=vehicle_color,
 		color=color,
 		license_plate=license_plate,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_time_calibration_inputs(
+	since_date: Optional[str] = None,
+	lookback_days: int = 365,
+	include_summary: Any = False,
+) -> Dict[str, Any]:
+	"""Return batched completed ROs, services, time logs, packages, and overlap groups for calibration."""
+	return _get_time_calibration_inputs_impl(
+		since_date=since_date,
+		lookback_days=lookback_days,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_time_calibration(
+	packages: Optional[Union[List[Dict[str, Any]], str]] = None,
+	overlap_groups: Optional[Union[List[Dict[str, Any]], str]] = None,
+	include_summary: Any = False,
+) -> Dict[str, Any]:
+	"""Write Agent OS calibrated operational durations and overlap factors back to Frappe."""
+	return _apply_time_calibration_impl(
+		packages=packages,
+		overlap_groups=overlap_groups,
 		include_summary=include_summary,
 	)

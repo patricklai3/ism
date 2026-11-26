@@ -1,0 +1,18 @@
+{
+  "lookback_days": 365,
+  "prior_strength": 5.0,
+  "overlap_prior_strength": 5.0,
+  "half_life_days": 180,
+  "min_ratio": 0.20,
+  "max_ratio": 4.00,
+  "drift_alert_pct": 25.0,
+  "drift_min_effective_samples": 3.0,
+  "min_valid_session_hours": 0.0833333333,
+  "max_single_session_hours": 8.5,
+  "sigma_clamp_min": 0.10,
+  "sigma_clamp_max": 0.80,
+  "alpha_clamp_min": 0.35,
+  "alpha_clamp_max": 1.00,
+  "outer_iterations": 10,
+  "inner_sweeps": 25
+}

@@ -1255,6 +1255,36 @@ class IsmAgentClient:
 			idempotency_key=idempotency_key,
 		)
 
+	# --- Time Calibration (Agent OS Off-Server Engine) ---
+
+	def get_time_calibration_inputs(
+		self,
+		since_date: Optional[str] = None,
+		lookback_days: int = 365,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Fetch batched completed ROs, services, time logs, packages, and overlap groups for calibration."""
+		return self._call_agent(
+			"get_time_calibration_inputs",
+			include_summary=include_summary,
+			since_date=since_date,
+			lookback_days=lookback_days,
+		)
+
+	def apply_time_calibration(
+		self,
+		packages: Optional[list[dict[str, Any]] | str] = None,
+		overlap_groups: Optional[list[dict[str, Any]] | str] = None,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Write Agent OS calibrated operational durations and overlap factors back to Frappe."""
+		return self._call_agent(
+			"apply_time_calibration",
+			include_summary=include_summary,
+			packages=packages,
+			overlap_groups=overlap_groups,
+		)
+
 	# --- Generic Frappe Operations ---
 
 	def call_method(self, method: str, args: Optional[dict[str, Any]] = None) -> Any:

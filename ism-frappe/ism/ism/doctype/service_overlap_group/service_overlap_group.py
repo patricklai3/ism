@@ -6,7 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
-from ism.time_calibration.contracts import (
+from ism.scheduling.calibration_runtime import (
 	ALPHA_CLAMP_MAX,
 	MANUAL_ALPHA_CLAMP_MAX,
 	MANUAL_ALPHA_CLAMP_MIN,

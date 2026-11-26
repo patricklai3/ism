@@ -7,9 +7,9 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import flt, get_datetime
 
+from ism.ism.doctype.repair_order.fulfillment import SESSION_CLOSED, SESSION_OPEN
 from ism.scheduling.time_utils import calculate_net_working_session, subtract_intervals
 from ism.tests.base import ISMTestCase
-from ism.time_calibration.contracts import SESSION_CLOSED, SESSION_OPEN
 
 
 class TestROTimeCapture(ISMTestCase):
@@ -383,6 +383,19 @@ class TestROTimeCapture(ISMTestCase):
 		ro.reload()
 		self.assertAlmostEqual(flt(ro.time_logs[1].time_in_hours), 1.25, places=3)
 		self.assertAlmostEqual(flt(ro.total_bay_hours), 5.25, places=3)
+
+		# Manager can toggle exclude_from_calibration and needs_review directly on time log rows
+		ro.time_logs[0].needs_review = 1
+		ro.time_logs[0].exclude_from_calibration = 1
+		ro.save()
+		ro.reload()
+		self.assertEqual(int(ro.time_logs[0].needs_review), 1)
+		self.assertEqual(int(ro.time_logs[0].exclude_from_calibration), 1)
+		ro.time_logs[0].needs_review = 0
+		ro.save()
+		ro.reload()
+		self.assertEqual(int(ro.time_logs[0].needs_review), 0)
+		self.assertEqual(int(ro.time_logs[0].exclude_from_calibration), 1)
 
 	def test_authorized_at_stamped_on_initial_supplement_and_manual_approval(self):
 		ro = frappe.get_doc(

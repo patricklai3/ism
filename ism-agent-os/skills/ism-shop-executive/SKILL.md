@@ -33,7 +33,20 @@ When asked for an evening P&L / shop health run (or when `cockpit` shows `pnl_he
 2. Score `pnl_health` (`0–100`, grade `Healthy`/`Watch`/`Critical`) from server margins, ELR, parts margin %, and net profit, plus `tomorrow_readiness` (`0–100`) from next-day bookings vs. stock, open POs, and technician availability. Never recompute taxes or alter server totals.
 3. Preview (`--dry-run`) `publish-score` for each health score (including Frappe P&L report `report_url`) and log concrete operational irregularities using `python -m tools.cli --dry-run create-action --dedup-key "<rule>:<target>" --source Agent ...` so all manager workstations sync cleanly after confirmation.
 
-## 4. Present Executive Briefing
+## 4. Periodic Operational Time Calibration
+
+When asked to calibrate service package durations or review FRT accuracy (weekly or on demand):
+
+1. Run `python -m tools.cli --json calibrate-times --output calibration_payload.json` (read-only; fetches completed RO time logs, runs local Bayesian + alternating ridge deconvolution using `rules/time_calibration.json`, and writes the apply payload).
+2. Present concise Markdown tables for:
+   - Proposed operational `calibrated_median_minutes` / `calibrated_sigma` updates vs. static billing FRT (`standard_labor_hours`, which calibration never modifies).
+   - Proposed same-corner `Service Overlap Group` factor updates (respecting any `manual_overlap_factor` overrides).
+   - `flagged_time_logs` skipped due to `needs_review=1`, `exclude_from_calibration=1`, or outlier ratios so the manager can fix timestamps or toggle flags directly on the `Repair Order Time Log`.
+   - `drift_alerts` where operational time deviates significantly from billing FRT.
+3. Preview writes via `python -m tools.cli --dry-run apply-calibration --payload-json @calibration_payload.json` (and optionally batch `--dry-run create-action --dedup-key "frt_drift:<PKG>" --source Agent --category Operations --title "FRT Drift Review: <PKG>" ...` for significant pricing drift so it surfaces on `/cockpit`).
+4. Execute the live write only after explicit manager confirmation.
+
+## 5. Present Executive Briefing
 
 1. Format the report as concise Markdown tables with total dollar values, bay occupancy ratio, and top bottlenecks.
 2. Highlight actionable next steps (for example: follow up on pending SMS approvals or expedite holds).

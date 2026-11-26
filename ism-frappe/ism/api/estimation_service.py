@@ -17,10 +17,9 @@ from ism.scheduling.estimation_light import (
 	estimate_total_duration,
 	get_sigma_for_item,
 )
-from ism.time_calibration.contracts import (
+from ism.scheduling.calibration_runtime import (
 	apply_overlap_discounts_to_operations,
 	derive_overlap_group_info,
-	get_calibration_settings,
 	is_diagnostic_service,
 	resolve_package_calibrated_params,
 )
@@ -457,19 +456,16 @@ def get_estimate(item_code: Optional[str] = None, **kwargs) -> Dict[str, Any]:
 	raw_pkg = kwargs.get("service_package")
 	pkg_name = raw_pkg.strip() if isinstance(raw_pkg, str) and raw_pkg.strip() else None
 	if pkg_name:
-		cal_settings = get_calibration_settings(settings)
-		if cal_settings.is_active:
-			pkg_meta = _prefetch_packages_meta([pkg_name]).get(pkg_name)
-			if pkg_meta and not is_diagnostic_service(kwargs, pkg_meta):
-				cal_params = resolve_package_calibrated_params(
-					pkg_meta,
-					default_sigma=sigma,
-					settings=cal_settings,
-				)
-				if cal_params["is_calibrated"]:
-					frt = cal_params["median_minutes"]
-					if opts["sigma_override"] is None:
-						sigma = cal_params["sigma"]
+		pkg_meta = _prefetch_packages_meta([pkg_name]).get(pkg_name)
+		if pkg_meta and not is_diagnostic_service(kwargs, pkg_meta):
+			cal_params = resolve_package_calibrated_params(
+				pkg_meta,
+				default_sigma=sigma,
+			)
+			if cal_params["is_calibrated"]:
+				frt = cal_params["median_minutes"]
+				if opts["sigma_override"] is None:
+					sigma = cal_params["sigma"]
 
 	if frt is None or frt <= 0:
 		res = {
@@ -723,7 +719,6 @@ def estimate_repair_order(repair_order: Optional[str] = None, **kwargs) -> Dict[
 		if flt(meta.get("standard_labor_hours")) > 0
 	}
 	items_meta = _prefetch_items_meta(item_codes)
-	cal_settings = get_calibration_settings(settings)
 
 	operations: List[Dict[str, Any]] = []
 	empirical_sample_counts: Dict[str, int] = {}
@@ -753,57 +748,50 @@ def estimate_repair_order(repair_order: Optional[str] = None, **kwargs) -> Dict[
 		pkg_name = getattr(s, "service_package", None)
 		pkg_meta = packages_meta.get(pkg_name) if pkg_name else None
 
-		if cal_settings.is_active:
-			diag = is_diagnostic_service(s, pkg_meta)
-			op_entry: Optional[Dict[str, Any]] = None
-			if pkg_meta and not diag:
-				cal_params = resolve_package_calibrated_params(
-					pkg_meta,
-					default_sigma=sig,
-					settings=cal_settings,
-				)
-				if cal_params["is_calibrated"]:
-					op_entry = {
-						"flat_rate_minutes": float(cal_params["median_minutes"]),
-						"sigma": float(cal_params["sigma"]),
-						"service_package": pkg_name,
-						"overlap_group": cal_params["overlap_group"],
-						"correction_code": getattr(s, "correction_code", None) or pkg_meta.get("correction_code"),
-					}
+		diag = is_diagnostic_service(s, pkg_meta)
+		op_entry: Optional[Dict[str, Any]] = None
+		if pkg_meta and not diag:
+			cal_params = resolve_package_calibrated_params(
+				pkg_meta,
+				default_sigma=sig,
+			)
+			if cal_params["is_calibrated"]:
+				op_entry = {
+					"flat_rate_minutes": float(cal_params["median_minutes"]),
+					"sigma": float(cal_params["sigma"]),
+					"service_package": pkg_name,
+					"overlap_group": cal_params["overlap_group"],
+					"correction_code": getattr(s, "correction_code", None) or pkg_meta.get("correction_code"),
+				}
 
-			if op_entry is None:
-				frt_min = _resolve_service_frt_minutes(s, package_hours=package_hours, items_meta=items_meta)
-				if frt_min is not None and frt_min > 0:
-					op_entry = {
-						"flat_rate_minutes": float(frt_min),
-						"sigma": float(sig),
-					}
-					if not diag:
-						corr_code = getattr(s, "correction_code", None) or (
-							pkg_meta.get("correction_code") if pkg_meta else None
-						)
-						explicit_grp = pkg_meta.get("overlap_group") if pkg_meta else None
-						grp_code, _grp_label, _is_auto = derive_overlap_group_info(corr_code, explicit_grp)
-						op_entry["overlap_group"] = grp_code
-						op_entry["correction_code"] = corr_code
-
-			if op_entry is not None:
+		if op_entry is None:
+			frt_min = _resolve_service_frt_minutes(s, package_hours=package_hours, items_meta=items_meta)
+			if frt_min is not None and frt_min > 0:
+				op_entry = {
+					"flat_rate_minutes": float(frt_min),
+					"sigma": float(sig),
+				}
 				if not diag:
-					raw_pos = str(getattr(s, "service_position", None) or "").strip()
-					if raw_pos in ("LH", "RH", "None"):
-						pos = raw_pos
-					else:
-						pos = detect_service_side(
-							getattr(s, "service_title", "") or "",
-							op_entry.get("correction_code"),
-						)
-					op_entry["service_position"] = pos
-				operations.append(op_entry)
-			continue
+					corr_code = getattr(s, "correction_code", None) or (
+						pkg_meta.get("correction_code") if pkg_meta else None
+					)
+					explicit_grp = pkg_meta.get("overlap_group") if pkg_meta else None
+					grp_code, _grp_label, _is_auto = derive_overlap_group_info(corr_code, explicit_grp)
+					op_entry["overlap_group"] = grp_code
+					op_entry["correction_code"] = corr_code
 
-		frt_min = _resolve_service_frt_minutes(s, package_hours=package_hours, items_meta=items_meta)
-		if frt_min is not None and frt_min > 0:
-			operations.append({"flat_rate_minutes": float(frt_min), "sigma": float(sig)})
+		if op_entry is not None:
+			if not diag:
+				raw_pos = str(getattr(s, "service_position", None) or "").strip()
+				if raw_pos in ("LH", "RH", "None"):
+					pos = raw_pos
+				else:
+					pos = detect_service_side(
+						getattr(s, "service_title", "") or "",
+						op_entry.get("correction_code"),
+					)
+				op_entry["service_position"] = pos
+			operations.append(op_entry)
 
 	if not operations:
 		diag_duration = opts["fallback_frt"] if opts["fallback_frt"] is not None else opts["default_diagnostic"]
@@ -813,7 +801,7 @@ def estimate_repair_order(repair_order: Optional[str] = None, **kwargs) -> Dict[
 				"flat_rate_minutes": float(diag_duration),
 				"sigma": float(diag_sigma),
 			})
-	elif cal_settings.is_active:
+	else:
 		operations = apply_overlap_discounts_to_operations(operations)
 
 	if opts["empirical"] and len(operations) == 1 and single_emp_p_pure is not None and len(empirical_sample_counts) == 1:
