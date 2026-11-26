@@ -68,6 +68,38 @@ class TestPartsPricing(unittest.TestCase):
 		self.assertEqual(res["sell_price"], 100.0)
 		self.assertEqual(res["rule_applied"], "condition_override")
 
+		lower_res = calculate_part_price(tesla_oem_price=200.0, cost=30.0, part_condition="used", config=cfg)
+		self.assertEqual(lower_res["sell_price"], 100.0)
+		self.assertEqual(lower_res["rule_applied"], "condition_override")
+
+		upper_res = calculate_part_price(tesla_oem_price=200.0, cost=30.0, part_condition="RECONDITIONED", config=cfg)
+		self.assertEqual(upper_res["sell_price"], 120.0)
+		self.assertEqual(upper_res["rule_applied"], "condition_override")
+
+	def test_non_finite_inputs_and_config_raise_value_error(self) -> None:
+		for bad_val in (float("nan"), float("inf"), float("-inf")):
+			with self.assertRaises(ValueError):
+				calculate_part_price(tesla_oem_price=bad_val, cost=20.0)
+			with self.assertRaises(ValueError):
+				calculate_part_price(tesla_oem_price=100.0, cost=bad_val)
+			with self.assertRaises(ValueError):
+				calculate_part_price(tesla_oem_price=100.0, cost=20.0, override_rate=bad_val)
+
+			for field_name in (
+				"baseline_discount_pct",
+				"small_ticket_discount_pct",
+				"small_ticket_max_tesla_price",
+				"min_sell_price",
+				"min_cost_markup_pct",
+				"min_cost_margin_dollars",
+				"fallback_cost_markup_pct",
+				"rounding_increment",
+			):
+				with self.assertRaises(ValueError):
+					PricingConfig(**{field_name: bad_val}).validate()
+			with self.assertRaises(ValueError):
+				PricingConfig(condition_discount_overrides={"Used": bad_val}).validate()
+
 	def test_fallbacks_and_missing_both_error(self) -> None:
 		no_tesla = calculate_part_price(tesla_oem_price=None, cost=25.0)
 		self.assertEqual(no_tesla["sell_price"], 35.0)

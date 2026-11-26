@@ -555,13 +555,48 @@ def _dict_args_to_argv(cmd: str, kwargs: dict[str, Any]) -> list[str]:
 	return argv
 
 
+def _escape_batch_cmd_backslashes(cmd_str: str) -> str:
+	"""Escape literal backslashes for shlex.split while preserving single-quoted spans verbatim."""
+	out: list[str] = []
+	in_single = False
+	in_double = False
+	i = 0
+	n = len(cmd_str)
+	while i < n:
+		ch = cmd_str[i]
+		if in_single:
+			out.append(ch)
+			if ch == "'":
+				in_single = False
+			i += 1
+		elif ch == "'" and not in_double:
+			in_single = True
+			out.append(ch)
+			i += 1
+		elif ch == '"':
+			in_double = not in_double
+			out.append(ch)
+			i += 1
+		elif ch == "\\":
+			nxt = cmd_str[i + 1] if i + 1 < n else None
+			if nxt in ("\\", '"', "'"):
+				out.append("\\" + nxt)
+				i += 2
+			else:
+				out.append("\\\\")
+				i += 1
+		else:
+			out.append(ch)
+			i += 1
+	return "".join(out)
+
+
 def _batch_item_to_argv(item: Any) -> list[str]:
 	"""Normalize a list, string, or dict batch entry into CLI argv tokens."""
 	if isinstance(item, list):
 		argv = [json.dumps(x) if isinstance(x, (dict, list)) else str(x) for x in item]
 	elif isinstance(item, str):
-		escaped = re.sub(r'\\(?![\\"\'])', r'\\\\', item)
-		argv = shlex.split(escaped)
+		argv = shlex.split(_escape_batch_cmd_backslashes(item))
 	elif isinstance(item, dict):
 		cmd = item.get("command") or item.get("cmd")
 		if not cmd or not str(cmd).strip():
