@@ -167,6 +167,11 @@ def get_public_quote_approval(token: str) -> dict:
 		return {"valid": False, "error": _("The requested repair estimate could not be found.")}
 
 	doc = frappe.get_doc("Repair Order", ro_name)
+	if doc.status == "Cancelled":
+		return {
+			"valid": False,
+			"error": _("This repair order has been cancelled and is no longer available for approval."),
+		}
 	if doc.approval_token_expiry and now_datetime() > get_datetime(doc.approval_token_expiry):
 		return {
 			"valid": False,

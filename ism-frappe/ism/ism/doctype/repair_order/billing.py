@@ -1385,8 +1385,8 @@ def process_ro_payment_and_release(
 			update_modified=False,
 		)
 
-	complete_linked_schedule_entries(ro.name)
 	ro.save()
+	complete_linked_schedule_entries(ro.name, ignore_permissions=True)
 
 	if abs(flt(ro.outstanding_amount) - computed_outstanding) > 0.005:
 		ro.outstanding_amount = computed_outstanding

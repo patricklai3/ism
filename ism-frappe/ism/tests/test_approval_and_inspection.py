@@ -1111,3 +1111,64 @@ class TestApprovalAndInspection(ISMTestCase):
 			with self.assertRaises(frappe.TooManyRequestsError):
 				_increment_rate_limit_key("ism:portal_rl:read:ip:5.6.7.8", limit=2, window_sec=60)
 		self.assertEqual(fake_fallback.store["ism:portal_rl:read:ip:5.6.7.8"], 3)
+
+	def test_cancelled_ro_rejected_on_public_approval_portal(self):
+		"""CH-917: Cancelled ROs return valid=False on guest portal and cannot be approved."""
+		_cust, _veh, ro = self._make_ro_with_services()
+		token, _url = get_or_create_approval_token(ro.name)
+		ro.reload()
+		row0 = ro.services[0].name
+
+		ro.db_set("status", "Cancelled")
+
+		portal = get_public_quote_approval(token)
+		self.assertFalse(portal["valid"])
+		self.assertIn("cancelled", portal["error"].lower())
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_public_quote_approval(
+				token=token,
+				approvals=[{"job_id": row0, "status": "Approved"}],
+				signer_name="Cancelled Signer",
+				signature_data=TINY_PNG_DATA_URI,
+			)
+
+	def test_terminal_ro_blocks_check_in_inspection_mutations_and_uploads(self):
+		"""CH-918: Terminal ROs reject apply_inspection_template and record_check_in_inspection before file uploads."""
+		tpl_name = f"{TEST_PREFIX}TerminalGuardWalkaround"
+		if frappe.db.exists("Inspection Template", tpl_name):
+			frappe.delete_doc("Inspection Template", tpl_name, force=True, ignore_permissions=True)
+		tpl = frappe.get_doc({
+			"doctype": "Inspection Template",
+			"template_name": tpl_name,
+			"is_active": 1,
+			"items": [{"inspection_description": "Front Bumper", "category": "Exterior"}],
+		}).insert(ignore_permissions=True)
+		self.track(tpl)
+
+		_cust, _veh, ro = self._make_ro_with_services(status="Checked In", odometer_in=42000)
+
+		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
+			ro.db_set("status", terminal_status)
+			with self.assertRaises(frappe.ValidationError):
+				apply_inspection_template(ro.name, template_name=tpl.name)
+			with self.assertRaises(frappe.ValidationError):
+				record_check_in_inspection(
+					repair_order=ro.name,
+					odometer_in=99999,
+					items=[{
+						"inspection_description": "Front Bumper",
+						"status": "fail",
+						"photos": [TINY_PNG_DATA_URI],
+					}],
+				)
+
+		ro.reload()
+		self.assertEqual(ro.odometer_in, 42000)
+		self.assertEqual(len(ro.inspection_items), 0)
+		attached_files = frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": "Repair Order", "attached_to_name": ro.name},
+			pluck="name",
+		)
+		self.assertEqual(attached_files, [])

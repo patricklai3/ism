@@ -2,6 +2,8 @@
 # For license information, please see license.txt
 
 import json
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import cint, flt, today
 
@@ -2468,6 +2470,89 @@ class TestRepairOrder(ISMTestCase):
 		self.assertTrue(ro.sales_invoice)
 		ro.status, ro.vehicle_released = "Work Completed", 0
 		assert_all_blocked(ro)
+
+	def test_terminal_ro_blocks_approval_and_service_completion(self):
+		"""CH-917: Terminal ROs block approval token issuance, job authorization, and service completion."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 58000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"vehicle_location": "In Bay / Being Serviced",
+			"services": [{
+				"service_title": "Brake Fluid Service",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 120.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		def assert_blocked(doc):
+			row_id = doc.services[0].name
+			for fn in (
+				lambda: doc.generate_approval_token(),
+				lambda: doc.authorize_jobs(approvals={row_id: "Approved"}, signer_name="Tester"),
+				lambda: doc.toggle_service_completion(service_row_id=row_id, is_completed=1),
+			):
+				with self.assertRaises(frappe.ValidationError):
+					fn()
+
+		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
+			ro.status, ro.vehicle_released, ro.sales_invoice = terminal_status, 0, None
+			assert_blocked(ro)
+
+		ro.status, ro.vehicle_released, ro.sales_invoice = "Work Completed", 1, None
+		assert_blocked(ro)
+
+		ro.status, ro.vehicle_released = "Work Completed", 0
+		self.assertEqual(ro.process_payment_and_release(payment_method="Cash", odometer_out=58010).get("status"), "success")
+		ro.reload()
+		self.assertTrue(ro.sales_invoice)
+		ro.status, ro.vehicle_released, ro.vehicle_location = "Work Completed", 0, "In Bay / Being Serviced"
+		assert_blocked(ro)
+
+	def test_checkout_completes_schedule_entries_after_save_with_ignore_permissions(self):
+		"""CH-919: Checkout calls complete_linked_schedule_entries with ignore_permissions=True after ro.save()."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 59000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_title": "Cabin Filter Replacement",
+				"status": "Approved",
+				"labor_hours": 0.5,
+				"labor_rate": 120.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		observed = []
+
+		def _capture(ro_name, ignore_permissions=False):
+			observed.append({
+				"ro_name": ro_name,
+				"ignore_permissions": ignore_permissions,
+				"db_status": frappe.db.get_value("Repair Order", ro_name, "status"),
+			})
+			return []
+
+		with patch(
+			"ism.ism.doctype.repair_order.billing.complete_linked_schedule_entries",
+			side_effect=_capture,
+		):
+			res = ro.process_payment_and_release(payment_method="Cash", odometer_out=59005)
+
+		self.assertEqual(res.get("status"), "success")
+		self.assertEqual(len(observed), 1)
+		self.assertEqual(observed[0]["ro_name"], ro.name)
+		self.assertTrue(observed[0]["ignore_permissions"])
+		self.assertEqual(observed[0]["db_status"], "Closed / Released")
 
 
 

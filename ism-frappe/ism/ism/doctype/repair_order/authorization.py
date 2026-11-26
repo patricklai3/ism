@@ -13,6 +13,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, now_datetime
 
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
+
 _RASTER_SIGNATURE_RE = re.compile(
 	r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=_\s-]+)$",
 	re.IGNORECASE,
@@ -338,6 +340,7 @@ def _derive_approval_status(services) -> str:
 def issue_approval_token(ro) -> Dict[str, Any]:
 	"""Generate token for remote customer signature portal and save atomically via ro.save()."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("issue approval token"))
 	ro.approval_token = secrets.token_urlsafe(32)
 	ro.approval_token_expiry = add_to_date(now_datetime(), hours=_get_token_expiry_hours())
 
@@ -363,6 +366,7 @@ def authorize_repair_order_jobs(
 	is_public_portal = is_public_approval_portal_request()
 	if not getattr(ro.flags, "ignore_permissions", False) and not is_public_portal:
 		ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("authorize services"))
 
 	confirm_all = cint(kwargs.get("confirm_all", 0))
 	if isinstance(approvals, dict) and (

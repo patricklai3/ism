@@ -698,6 +698,7 @@ def validate_service_completion_bay_guard(ro) -> None:
 def toggle_ro_service_completion(ro, service_row_id=None, is_completed=None, **kwargs) -> Dict[str, Any]:
 	"""Toggle individual service completion with timestamping."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("modify service completion"))
 	prev_status = ro.status
 	if isinstance(service_row_id, dict):
 		is_completed = service_row_id.get("is_completed", is_completed)
