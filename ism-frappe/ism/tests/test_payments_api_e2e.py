@@ -901,3 +901,222 @@ class TestPaymentsApiE2E(ISMTestCase):
 			ignore_permissions=True,
 		):
 			self.track("Shop Action Item", alert_name)
+
+	def test_11_step2_error_handlers_preserve_webhook_settled_tx_and_out_of_order_webhook_status(self):
+		"""CH-929: Step 2 errors never regress webhook-settled tx; out-of-order webhooks never clobber square_status."""
+		import requests as py_requests
+
+		from ism.payments.erpnext_bridge import (
+			execute_tokenized_payment,
+			reconcile_and_post_square_payment,
+		)
+		from ism.payments.square_client import SquareApiError
+
+		def _run_race_case(exc_factory, sq_id: str):
+			ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+			payments_api.request_ro_deposit(ro.name, 100.0, note="CH-929 race test")
+
+			class _RacingClient:
+				def create_payment(self, *, reference_id, **kwargs):
+					frappe.db.set_value(
+						"ISM Payment Transaction",
+						reference_id,
+						{
+							"status": TX_STATUS_RECONCILIATION_ERROR,
+							"square_payment_id": sq_id,
+							"square_status": "COMPLETED",
+							"erpnext_sync_status": "Manual Review Required",
+						},
+					)
+					frappe.db.commit()  # nosemgrep
+					raise exc_factory()
+
+			res = execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_ok",
+				idempotency_key=f"ch929-{uuid.uuid4().hex[:14]}",
+				expected_amount_cents=10000,
+				square_client=_RacingClient(),
+			)
+			self.track("ISM Payment Transaction", res["transaction"])
+			tx = frappe.get_doc("ISM Payment Transaction", res["transaction"])
+			self.assertEqual(res["status"], TX_STATUS_RECONCILIATION_ERROR)
+			self.assertEqual(tx.status, TX_STATUS_RECONCILIATION_ERROR)
+			self.assertEqual(tx.square_payment_id, sq_id)
+			self.assertEqual(tx.square_status, "COMPLETED")
+			return tx
+
+		# 1. RequestException after webhook settled tx to Reconciliation Error
+		tx_timeout = _run_race_case(lambda: py_requests.Timeout("read timed out"), "sq_ch929_timeout")
+
+		# 2. SquareApiError after webhook settled tx to Reconciliation Error
+		_run_race_case(lambda: SquareApiError("Transient gateway error"), "sq_ch929_apierr")
+
+		# 3. Out-of-order PENDING & APPROVED webhooks must NOT clobber square_status
+		for stale_status in ("PENDING", "APPROVED"):
+			stale_res = reconcile_and_post_square_payment(
+				tx_timeout.name,
+				{
+					"id": tx_timeout.square_payment_id,
+					"status": stale_status,
+					"amount_money": {"amount": 10000, "currency": SQUARE_CURRENCY},
+				},
+				source="webhook",
+				webhook_event_id=f"evt-stale-{stale_status.lower()}-{uuid.uuid4().hex[:8]}",
+				webhook_event_type="payment.updated",
+			)
+			self.assertTrue(stale_res["idempotent_replay"])
+			tx_timeout.reload()
+			self.assertEqual(tx_timeout.status, TX_STATUS_RECONCILIATION_ERROR)
+			self.assertEqual(tx_timeout.square_status, "COMPLETED")
+
+	def test_12_exact_cent_deposit_balance_and_one_cent_overpayment_review(self):
+		"""CH-474: Exact integer-cent checks reject $0.01 over-deposit/paid-RO deposit and flag $0.01 overpayment."""
+		from ism.ism.doctype.repair_order.billing import _resolve_paid_to_account
+		from ism.payments.erpnext_bridge import reconcile_and_post_square_payment
+
+		# Part A: Deposit request exact cent comparison
+		ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)  # grand_total = $200.00
+		with self.assertRaises(frappe.ValidationError):
+			payments_api.request_ro_deposit(ro.name, 200.01, note="One cent over")
+
+		ok_req = payments_api.request_ro_deposit(ro.name, 200.00, note="Exact remaining balance")
+		self.assertEqual(flt(ok_req["deposit_request"]["amount"], 2), 200.0)
+
+		# Pay full $200.00 so remaining balance is $0.00 -> $0.01 deposit request must be rejected
+		dep_pe = ro.record_deposit(amount=200.0, payment_method="Cash")
+		self.track("Payment Entry", dep_pe["payment_entry"])
+		frappe.db.commit()  # nosemgrep
+		with self.assertRaises(frappe.ValidationError):
+			payments_api.request_ro_deposit(ro.name, 0.01, note="Paid RO one cent deposit")
+
+		# Part B: $0.01 overpayment on Invoice Balance triggers Manual Review Required + alert
+		ro_inv = self._create_ro(status="Work Completed", labor_hours=1.0)
+		chk = ro_inv.process_payment_and_release(paid_amount=0, odometer_out=42050)
+		si_name = chk["sales_invoice"]
+		self.track("Sales Invoice", si_name)
+
+		si = frappe.get_doc("Sales Invoice", si_name)
+		paid_to = _resolve_paid_to_account(ro_inv.company, "Cash")
+		pe_cent = frappe.get_doc(
+			{
+				"doctype": "Payment Entry",
+				"payment_type": "Receive",
+				"party_type": "Customer",
+				"party": ro_inv.customer,
+				"company": ro_inv.company,
+				"posting_date": frappe.utils.nowdate(),
+				"mode_of_payment": "Cash",
+				"paid_to": paid_to,
+				"paid_amount": 0.01,
+				"received_amount": 0.01,
+				"references": [
+					{
+						"reference_doctype": "Sales Invoice",
+						"reference_name": si.name,
+						"total_amount": si.grand_total,
+						"outstanding_amount": si.outstanding_amount,
+						"allocated_amount": 0.01,
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+		pe_cent.submit()
+		self.track(pe_cent)
+
+		tx = frappe.get_doc(
+			{
+				"doctype": "ISM Payment Transaction",
+				"repair_order": ro_inv.name,
+				"sales_invoice": si.name,
+				"customer": ro_inv.customer,
+				"company": ro_inv.company,
+				"payment_intent": INTENT_INVOICE_BALANCE,
+				"status": TX_STATUS_PENDING,
+				"erpnext_sync_status": "Not Posted",
+				"amount": 113.00,
+				"amount_cents": 11300,
+				"currency": SQUARE_CURRENCY,
+				"idempotency_key": f"ch474-ovp-{uuid.uuid4().hex[:14]}",
+				"initiated_by": "Customer Portal",
+			}
+		).insert(ignore_permissions=True)
+		self.track(tx)
+		frappe.db.commit()  # nosemgrep
+
+		res = reconcile_and_post_square_payment(
+			tx.name,
+			{
+				"id": f"sq_ovp_{uuid.uuid4().hex[:10]}",
+				"status": "COMPLETED",
+				"amount_money": {"amount": 11300, "currency": SQUARE_CURRENCY},
+			},
+			source="webhook",
+			webhook_event_id=f"evt-ovp-{uuid.uuid4().hex[:10]}",
+			webhook_event_type="payment.updated",
+		)
+		self.track("Payment Entry", res["payment_entry"])
+		self.assertEqual(res["status"], TX_STATUS_POSTED)
+		self.assertEqual(res["erpnext_sync_status"], "Manual Review Required")
+		tx.reload()
+		self.assertIn("0.01", tx.error_message or "")
+		for alert_name in frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro_inv.name},
+			pluck="name",
+			ignore_permissions=True,
+		):
+			self.track("Shop Action Item", alert_name)
+
+	def test_13_atomic_rate_limiter_and_square_webhook_per_ip_429(self):
+		"""CH-475: Rate limiter uses atomic INCR+EXPIRE and square_webhook enforces per-IP 429 limit."""
+
+		class _FakeAtomicCache:
+			def __init__(self) -> None:
+				self.counts: dict[str, int] = {}
+				self.expire_calls: list[tuple[str, int]] = []
+
+			def make_key(self, key: str) -> str:
+				return f"site|{key}"
+
+			def incr(self, full_key: str) -> int:
+				self.counts[full_key] = self.counts.get(full_key, 0) + 1
+				return self.counts[full_key]
+
+			def expire(self, full_key: str, seconds: int) -> None:
+				self.expire_calls.append((full_key, seconds))
+
+		fake_cache = _FakeAtomicCache()
+		with patch.object(frappe, "cache", return_value=fake_cache):
+			payments_api._increment_rate_limit_key("ism:payment_portal:rl:unit:ip:1.2.3.4", limit=2, window_sec=60)
+			payments_api._increment_rate_limit_key("ism:payment_portal:rl:unit:ip:1.2.3.4", limit=2, window_sec=60)
+			with self.assertRaises(frappe.TooManyRequestsError):
+				payments_api._increment_rate_limit_key(
+					"ism:payment_portal:rl:unit:ip:1.2.3.4", limit=2, window_sec=60
+				)
+
+		self.assertEqual(fake_cache.counts["site|ism:payment_portal:rl:unit:ip:1.2.3.4"], 3)
+		self.assertEqual(fake_cache.expire_calls, [("site|ism:payment_portal:rl:unit:ip:1.2.3.4", 60)])
+
+		# square_webhook per-IP rate limit -> HTTP 429 on excess, isolated per IP
+		payments_api.clear_payment_rate_limits()
+		with patch.object(payments_api, "_WEBHOOK_RATE_LIMIT_PER_MIN", 2):
+			for _ in range(2):
+				code, _body = self._invoke_webhook(b"{}", signature=None)
+				self.assertEqual(code, 401)
+			code, body = self._invoke_webhook(b"{}", signature=None)
+			self.assertEqual(code, 429)
+			self.assertEqual(body, {"status": "rate_limited"})
+
+			# Different IP is not throttled by the first IP's counter
+			frappe.local.request = _FakeWebhookRequest(raw_body=b"{}", headers={}, remote_addr="198.51.100.99")
+			frappe.local.response = frappe._dict()
+			frappe.set_user("Guest")
+			try:
+				payments_api.square_webhook()
+				other_ip_code = frappe.local.response.get("http_status_code")
+			finally:
+				frappe.set_user("Administrator")
+				self._restore_request_attr()
+			self.assertEqual(other_ip_code, 401)

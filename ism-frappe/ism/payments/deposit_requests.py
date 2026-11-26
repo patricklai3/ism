@@ -156,13 +156,16 @@ def create_deposit_request(
 	amount_cents = cad_to_cents(amount)
 	clean_amount = cents_to_cad(amount_cents)
 
-	grand_total = flt(ro.get("grand_total"))
+	grand_total = flt(ro.get("grand_total"), 2)
 	if grand_total > 0:
-		remaining = max(0.0, grand_total - flt(ro.get("paid_amount")))
-		if flt(clean_amount) > remaining + 0.01:
+		grand_total_cents = cad_to_cents(grand_total)
+		paid_amount = flt(ro.get("paid_amount"), 2)
+		paid_cents = cad_to_cents(paid_amount) if paid_amount > 0 else 0
+		remaining_cents = max(0, grand_total_cents - paid_cents)
+		if remaining_cents == 0 or amount_cents > remaining_cents:
 			frappe.throw(
 				_("Requested deposit ({0} CAD) exceeds remaining Repair Order balance ({1} CAD).").format(
-					clean_amount, flt(remaining, 2)
+					clean_amount, cents_to_cad(remaining_cents)
 				),
 				frappe.ValidationError,
 			)
