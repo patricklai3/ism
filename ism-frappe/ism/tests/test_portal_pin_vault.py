@@ -732,6 +732,9 @@ class TestPortalPinVault(ISMTestCase):
 
 		self.assertEqual(self._count_se_auth_rows(se.name), 0)
 		self.assertEqual(self._count_auth_rows(ro_name), 1)
+		se.reload()
+		self.assertEqual(se.pin_to_drive_status, PIN_STATUS_PURGED)
+		self.assertTrue(se.pin_to_drive_purged_at)
 
 		ro_reveal = pin_vault.get_ro_pin_for_staff(ro_name, channel="Board")
 		self.assertTrue(ro_reveal["available"])

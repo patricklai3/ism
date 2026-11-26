@@ -1299,29 +1299,55 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		self.assertEqual(pill["vehicle_info"]["license_plate"], "PRT 900")
 
 	def test_portal_get_endpoints_set_private_no_store_and_vary_cookie_headers(self):
-		"""CH-914: Portal GET endpoints set Cache-Control: private, no-store, max-age=0, Pragma, and Vary: Cookie."""
+		"""CH-914 / CH-931: Portal GET endpoints emit real HTTP no-store + Vary: Cookie headers without polluting JSON body."""
+		from frappe import app as frappe_app
+		from frappe.utils.response import build_response
+		from werkzeug.datastructures import Headers
+
 		cust = self.create_test_customer(mobile_no="+14165550298")
 		veh = self.create_test_vehicle(customer=cust.name, license_plate="HDR298")
 		ro = self._create_ro(customer=cust.name, vehicle=veh.name)
 		se = self._create_schedule_entry(customer=cust.name, vehicle=veh.name)
 
-		def _assert_no_store_headers() -> None:
-			headers = (getattr(frappe.local, "response", None) or {}).get("headers") or {}
-			self.assertEqual(headers.get("Cache-Control"), "private, no-store, max-age=0")
-			self.assertEqual(headers.get("Pragma"), "no-cache")
-			vary_tokens = {tok.strip().lower() for tok in (headers.get("Vary") or "").split(",") if tok.strip()}
-			self.assertIn("cookie", vary_tokens)
+		had_response_headers = hasattr(frappe.local, "response_headers")
+		prev_response_headers = getattr(frappe.local, "response_headers", None)
+		had_cm = hasattr(frappe.local, "cookie_manager")
+		prev_cm = getattr(frappe.local, "cookie_manager", None)
+		frappe.local.cookie_manager = CookieManager()
 
-		# 1. Unauthenticated get_portal_bootstrap
+		def _assert_real_http_no_store_headers(payload: dict, *, expect_vary_token: str | None = None) -> None:
+			self.assertNotIn("headers", getattr(frappe.local, "response", None) or {})
+			frappe.local.response = frappe._dict({"message": payload})
+			resp = build_response("json")
+			frappe_app.process_response(resp)
+
+			self.assertEqual(resp.headers.get("Cache-Control"), "private, no-store, max-age=0")
+			self.assertEqual(resp.headers.get("Pragma"), "no-cache")
+			vary_tokens = {
+				tok.strip().lower()
+				for val in resp.headers.getlist("Vary")
+				for tok in val.split(",")
+				if tok.strip()
+			}
+			self.assertIn("cookie", vary_tokens)
+			if expect_vary_token:
+				self.assertIn(expect_vary_token.lower(), vary_tokens)
+
+			body = json.loads(resp.get_data(as_text=True))
+			self.assertNotIn("headers", body)
+
+		# 1. Unauthenticated get_portal_bootstrap (unset response_headers -> initialized cleanly)
 		frappe.local.response = frappe._dict()
+		if hasattr(frappe.local, "response_headers"):
+			delattr(frappe.local, "response_headers")
 		self._attach_request(cookie_value=None)
 		frappe.set_user("Guest")
 		try:
 			boot_unauth = portal_api.get_portal_bootstrap()
 			self.assertFalse(boot_unauth["authenticated"])
-			_assert_no_store_headers()
+			_assert_real_http_no_store_headers(boot_unauth)
 
-			# 2. Authenticated get_portal_bootstrap, get_portal_hub, and get_reschedule_options
+			# 2. Authenticated get_portal_bootstrap with pre-existing lowercase vary in Werkzeug Headers
 			sess = issue_portal_session(
 				auth_method="sms_otp",
 				scope_type="customer",
@@ -1331,21 +1357,33 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			)
 			self._attach_request(cookie_value=sess.cookie_value)
 
-			frappe.local.response = frappe._dict({"headers": {"Vary": "Accept-Encoding"}})
+			frappe.local.response = frappe._dict()
+			frappe.local.response_headers = Headers([("vary", "Accept-Encoding")])
 			boot_auth = portal_api.get_portal_bootstrap(active_ro=ro.name)
 			self.assertTrue(boot_auth["authenticated"])
-			_assert_no_store_headers()
-			self.assertIn("Accept-Encoding", frappe.local.response["headers"]["Vary"])
+			_assert_real_http_no_store_headers(boot_auth, expect_vary_token="Accept-Encoding")
 
+			# 3. Authenticated get_portal_hub with pre-existing lowercase vary in plain dict
 			frappe.local.response = frappe._dict()
+			frappe.local.response_headers = {"vary": "Accept-Encoding"}
 			hub = portal_api.get_portal_hub(active_ro=ro.name)
 			self.assertEqual(hub["active_visit"]["repair_order"], ro.name)
-			_assert_no_store_headers()
+			_assert_real_http_no_store_headers(hub, expect_vary_token="Accept-Encoding")
 
+			# 4. Authenticated get_reschedule_options
 			frappe.local.response = frappe._dict()
+			frappe.local.response_headers = Headers()
 			resched = portal_api.get_reschedule_options(schedule_entry=se.name)
 			self.assertEqual(resched["schedule_entry"], se.name)
-			_assert_no_store_headers()
+			_assert_real_http_no_store_headers(resched)
 		finally:
 			frappe.set_user("Administrator")
+			if had_response_headers:
+				frappe.local.response_headers = prev_response_headers
+			elif hasattr(frappe.local, "response_headers"):
+				delattr(frappe.local, "response_headers")
+			if had_cm:
+				frappe.local.cookie_manager = prev_cm
+			elif hasattr(frappe.local, "cookie_manager"):
+				delattr(frappe.local, "cookie_manager")
 			self._track_session_artifacts(phone_e164="+14165550298", ro_name=ro.name)

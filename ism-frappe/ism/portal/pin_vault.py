@@ -1043,11 +1043,14 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 
 	if ro_pin_status in (PIN_STATUS_PROVIDED, PIN_STATUS_OPTED_OUT, PIN_STATUS_PURGED):
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PIN_FIELDNAME)
+		se_update: dict[str, Any] = {"pin_to_drive_encrypted": None}
+		if se_pin_status == PIN_STATUS_PROVIDED:
+			se_update["pin_to_drive_status"] = PIN_STATUS_PURGED
+			se_update["pin_to_drive_purged_at"] = now_datetime()
 		frappe.db.set_value(
 			"Schedule Entry",
 			se.name,
-			"pin_to_drive_encrypted",
-			None,
+			se_update,
 			update_modified=False,
 		)
 		return False
@@ -1113,8 +1116,11 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 		frappe.db.set_value(
 			"Schedule Entry",
 			se.name,
-			"pin_to_drive_encrypted",
-			None,
+			{
+				"pin_to_drive_status": PIN_STATUS_PURGED,
+				"pin_to_drive_encrypted": None,
+				"pin_to_drive_purged_at": now_ts,
+			},
 			update_modified=False,
 		)
 

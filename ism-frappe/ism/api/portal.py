@@ -20,6 +20,7 @@ from typing import Any
 import frappe
 from frappe import _
 from frappe.utils import cint
+from werkzeug.datastructures import Headers
 from werkzeug.wrappers import Response
 
 from ism.api.approval import authorize_ro_for_portal
@@ -155,22 +156,37 @@ def _reject_pci_and_amount_overrides(kwargs: dict[str, Any]) -> None:
 
 
 def _set_portal_no_store_headers() -> None:
-	"""Attach private non-cacheable headers to portal GET endpoints."""
-	if not hasattr(frappe.local, "response") or frappe.local.response is None:
-		frappe.local.response = frappe._dict()
-	existing = frappe.local.response.get("headers")
-	headers: dict[str, str] = dict(existing) if isinstance(existing, dict) else {}
+	"""Attach private non-cacheable HTTP headers to portal GET endpoints via frappe.local.response_headers."""
+	headers = getattr(frappe.local, "response_headers", None)
+	if headers is None:
+		headers = Headers()
+		frappe.local.response_headers = headers
+
 	headers["Cache-Control"] = "private, no-store, max-age=0"
 	headers["Pragma"] = "no-cache"
-	existing_vary = headers.get("Vary")
-	if existing_vary:
-		vary_tokens = [tok.strip() for tok in existing_vary.split(",") if tok.strip()]
-		if "cookie" not in {tok.lower() for tok in vary_tokens}:
-			vary_tokens.append("Cookie")
-		headers["Vary"] = ", ".join(vary_tokens)
+
+	existing_vary_values: list[str] = []
+	if isinstance(headers, Headers):
+		existing_vary_values = headers.getlist("Vary")
 	else:
-		headers["Vary"] = "Cookie"
-	frappe.local.response["headers"] = headers
+		for key in list(headers.keys()):
+			if str(key).lower() == "vary":
+				val = headers.pop(key)
+				if isinstance(val, str):
+					existing_vary_values.append(val)
+
+	vary_tokens: list[str] = []
+	seen_lower: set[str] = set()
+	for raw_val in existing_vary_values:
+		for tok in raw_val.split(","):
+			clean = tok.strip()
+			if clean and clean.lower() not in seen_lower:
+				vary_tokens.append(clean)
+				seen_lower.add(clean.lower())
+	if "cookie" not in seen_lower:
+		vary_tokens.append("Cookie")
+
+	headers["Vary"] = ", ".join(vary_tokens)
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET"])

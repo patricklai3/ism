@@ -991,11 +991,14 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 		PHONE_KEY_STATUS_PURGED,
 	):
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PHONE_KEY_FIELDNAME)
+		se_update: dict[str, Any] = {"tesla_phone_key_encrypted": None}
+		if se_pk_status == PHONE_KEY_STATUS_PROVIDED:
+			se_update["tesla_phone_key_status"] = PHONE_KEY_STATUS_PURGED
+			se_update["tesla_phone_key_purged_at"] = now_datetime()
 		frappe.db.set_value(
 			"Schedule Entry",
 			se.name,
-			"tesla_phone_key_encrypted",
-			None,
+			se_update,
 			update_modified=False,
 		)
 		return False
@@ -1064,8 +1067,11 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
-		"tesla_phone_key_encrypted",
-		None,
+		{
+			"tesla_phone_key_status": PHONE_KEY_STATUS_PURGED,
+			"tesla_phone_key_encrypted": None,
+			"tesla_phone_key_purged_at": now_ts,
+		},
 		update_modified=False,
 	)
 
