@@ -111,6 +111,46 @@ def _clean_str(value: Any) -> str | None:
 	return text or None
 
 
+def _rollback_savepoint_safe(savepoint_name: str) -> None:
+	try:
+		frappe.db.rollback(save_point=savepoint_name)
+	except Exception:
+		pass
+
+
+def _release_savepoint_safe(savepoint_name: str) -> None:
+	if hasattr(frappe.db, "release_savepoint"):
+		try:
+			frappe.db.release_savepoint(savepoint_name)
+		except Exception:
+			pass
+
+
+def _find_blocking_payment_tx(ro_name: str, payment_intent: str | None = None) -> str | None:
+	"""Return name of an in-flight or unresolved settled Reconciliation Error tx blocking new charges."""
+	base: dict[str, Any] = {"repair_order": ro_name}
+	if payment_intent:
+		base["payment_intent"] = payment_intent
+	in_flight = frappe.db.get_value(
+		"ISM Payment Transaction",
+		{**base, "status": ["in", list(IN_FLIGHT_TX_STATUSES)]},
+		"name",
+	)
+	if in_flight:
+		return in_flight
+	return frappe.db.get_value(
+		"ISM Payment Transaction",
+		{
+			**base,
+			"status": TX_STATUS_RECONCILIATION_ERROR,
+			"square_payment_id": ["is", "set"],
+			"payment_entry": ["is", "not set"],
+			"erpnext_sync_status": _SYNC_STATUS_MANUAL_REVIEW,
+		},
+		"name",
+	)
+
+
 def _sanitize_error_message(message: Any, max_len: int = 400) -> str:
 	raw = "" if message is None else str(message)
 	scrubbed = raw
@@ -660,22 +700,14 @@ def execute_tokenized_payment(
 			frappe.ValidationError,
 		)
 
-	# Reject concurrent duplicate charge attempt for same (repair_order, payment_intent)
-	in_flight = frappe.db.get_value(
-		"ISM Payment Transaction",
-		{
-			"repair_order": ro_name,
-			"payment_intent": intent,
-			"status": ["in", list(IN_FLIGHT_TX_STATUSES)],
-		},
-		"name",
-	)
-	if in_flight:
+	# Reject concurrent or unreconciled settled duplicate charge attempt for same (repair_order, payment_intent)
+	blocking_tx = _find_blocking_payment_tx(ro_name, intent)
+	if blocking_tx:
 		frappe.throw(
 			_(
-				"A payment ({0}) is already in progress for Repair Order {1}. "
+				"A payment ({0}) is already in progress or pending reconciliation for Repair Order {1}. "
 				"Please wait for it to finish before submitting another payment."
-			).format(in_flight, ro_name),
+			).format(blocking_tx, ro_name),
 			frappe.ValidationError,
 		)
 
@@ -785,6 +817,29 @@ def execute_tokenized_payment(
 	# Step 3: Row-locked reconciliation and immediate ERPNext Bank Account posting
 	payment_payload = _unwrap_square_payment(raw_response)
 	return reconcile_and_post_square_payment(tx.name, payment_payload, source="sync_api")
+
+
+def retry_square_payment_posting(tx_name: str) -> SquareChargeResult:
+	"""Re-attempt ERPNext Payment Entry posting for a settled Reconciliation Error transaction."""
+	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	if tx.payment_entry or tx.status == TX_STATUS_POSTED:
+		return _build_charge_result(tx, idempotent_replay=True)
+	if tx.status != TX_STATUS_RECONCILIATION_ERROR or not tx.square_payment_id:
+		frappe.throw(
+			_("Transaction {0} is not eligible for ERPNext posting retry.").format(tx.name),
+			frappe.ValidationError,
+		)
+	return reconcile_and_post_square_payment(
+		tx.name,
+		{
+			"id": tx.square_payment_id,
+			"status": tx.square_status or "COMPLETED",
+			"amount_money": {"amount": int(tx.amount_cents), "currency": tx.currency or SQUARE_CURRENCY},
+			"receipt_url": tx.square_receipt_url,
+			"receipt_number": tx.square_receipt_number,
+		},
+		source="manual_retry",
+	)
 
 
 def reconcile_and_post_square_payment(
@@ -929,7 +984,6 @@ def reconcile_and_post_square_payment(
 			return _build_charge_result(tx)
 
 		company = tx.company or _clean_str(ro_row.get("company"))
-		acct_cfg = resolve_square_accounting_config(company)
 		amount = cents_to_cad(int(tx.amount_cents))
 
 		manual_review_needed = False
@@ -1004,6 +1058,56 @@ def reconcile_and_post_square_payment(
 				frappe.db.commit()
 				return _build_charge_result(tx)
 
+		# Resolve accounting config and build/submit ERPNext Payment Entry inside a savepoint
+		# so posting failures never roll back settled Square metadata or strand the tx in Initiated.
+		pe_savepoint = "ism_sq_pe_post"
+		msg_log_len = len(getattr(frappe.local, "message_log", None) or [])
+		frappe.db.savepoint(pe_savepoint)
+
+		def _handle_pe_posting_error(exc: Exception) -> SquareChargeResult:
+			_rollback_savepoint_safe(pe_savepoint)
+			msg_log = getattr(frappe.local, "message_log", None)
+			if isinstance(msg_log, list) and len(msg_log) > msg_log_len:
+				del msg_log[msg_log_len:]
+			frappe.log_error(title=f"Square ERPNext Posting Failed: {tx.name}", message=frappe.get_traceback())
+			err_msg = _sanitize_error_message(
+				f"Square payment {effective_sq_id} ({amount:.2f} {SQUARE_CURRENCY}) settled, "
+				f"but ERPNext Payment Entry posting failed: {exc}"
+			)
+			tx.status = TX_STATUS_RECONCILIATION_ERROR
+			tx.erpnext_sync_status = _SYNC_STATUS_MANUAL_REVIEW
+			tx.error_message = err_msg
+			tx.append_audit_entry(
+				source=source,
+				event_type=webhook_event_type or "payment.erpnext_posting_failed",
+				summary=err_msg,
+				event_id=webhook_event_id,
+				status_before=status_before,
+				status_after=TX_STATUS_RECONCILIATION_ERROR,
+			)
+			tx.save(ignore_permissions=True)
+			_emit_payment_alert(
+				ro_name=tx.repair_order,
+				tx_name=tx.name,
+				square_payment_id=tx.square_payment_id,
+				kind="erpnext_posting_error",
+				title=f"Square Payment ERPNext Posting Failed ({tx.repair_order})",
+				priority="Critical",
+				details=err_msg,
+				payment_intent=tx.payment_intent,
+				tx_status=tx.status,
+				amount=tx.amount,
+				payment_entry=None,
+			)
+			# Persist settled Square metadata and Reconciliation Error alert after PE savepoint rollback.
+			frappe.db.commit()  # nosemgrep
+			return _build_charge_result(tx)
+
+		try:
+			acct_cfg = resolve_square_accounting_config(company)
+		except Exception as exc:
+			return _handle_pe_posting_error(exc)
+
 		# Build & submit ERPNext Payment Entry (Guest-safe)
 		pe = frappe.new_doc("Payment Entry")
 		pe.flags.ignore_permissions = True
@@ -1047,9 +1151,13 @@ def reconcile_and_post_square_payment(
 					f"leaving {excess:.2f} {SQUARE_CURRENCY} unallocated. Manager refund review required."
 				)
 
-		with _posting_user_context():
-			pe.insert(ignore_permissions=True)
-			pe.submit()
+		try:
+			with _posting_user_context():
+				pe.insert(ignore_permissions=True)
+				pe.submit()
+			_release_savepoint_safe(pe_savepoint)
+		except Exception as exc:
+			return _handle_pe_posting_error(exc)
 
 		tx.payment_entry = pe.name
 		tx.paid_to_account = acct_cfg["bank_account"]

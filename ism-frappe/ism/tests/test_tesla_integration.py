@@ -895,5 +895,24 @@ Parts: 1107681-00-A
 		self.assertIn(pkg2.name, names_for_new)
 		self.assertNotIn(pkg1.name, names_for_new)
 
+	def test_search_vehicles_respects_limit_above_20(self):
+		"""CH-778: search_vehicles passes explicit limit_page_length so >20 results are not truncated."""
+		cust = self.create_test_customer(f"{TEST_PREFIX}CH778Owner")
+		created_names: set[str] = set()
+		for idx in range(23):
+			veh = self.create_test_vehicle(
+				vin=f"5YJ3E1EA1RF778{idx:03d}",
+				customer=cust.name,
+				license_plate=f"CH778-{idx:02d}",
+				model="Model 3",
+				model_year="2024",
+			)
+			created_names.add(veh.name)
+
+		matches = search_vehicles(query="CH778-", customer=cust.name, limit=25)
+		matched_names = {row["name"] for row in matches}
+		self.assertEqual(len(matched_names), 23)
+		self.assertEqual(matched_names, created_names)
+
 
 

@@ -26,6 +26,7 @@ from ism.payments.contracts import (
 	SQUARE_ENV_SANDBOX,
 	TX_STATUS_PENDING,
 	TX_STATUS_POSTED,
+	TX_STATUS_RECONCILIATION_ERROR,
 	TX_STATUS_REFUNDED,
 )
 from ism.payments.erpnext_bridge import resolve_square_accounting_config
@@ -689,3 +690,103 @@ class TestPaymentsApiE2E(ISMTestCase):
 		for symbol in expected_symbols:
 			self.assertIn(symbol, payments_pkg.__all__, f"{symbol} missing from ism.payments.__all__")
 			self.assertTrue(hasattr(payments_pkg, symbol), f"{symbol} missing from ism.payments")
+
+	def test_08_posting_failure_preserves_square_metadata_and_alerts_reconciliation_error(self):
+		"""CH-467 Option A: PE posting failure rolls back savepoint, blocks double-charge, and retries cleanly."""
+		from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
+
+		from ism.payments.erpnext_bridge import retry_square_payment_posting
+
+		# Case A: resolve_square_accounting_config fails post-settlement -> blocks double-charge -> manual retry recovers
+		ro_cfg = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+		payments_api.request_ro_deposit(ro_cfg.name, 125.0, note="CH-467 config failure")
+		valid_cfg = resolve_square_accounting_config(ro_cfg.company)
+		msg_before = len(getattr(frappe.local, "message_log", None) or [])
+
+		with patch(
+			"ism.payments.erpnext_bridge.resolve_square_accounting_config",
+			side_effect=[valid_cfg, frappe.ValidationError("Bank missing access_token=sq0atp-secret123456")],
+		):
+			frappe.set_user("Guest")
+			try:
+				res_cfg = payments_api.submit_square_payment(
+					repair_order=ro_cfg.name, payment_intent=INTENT_MANUAL_DEPOSIT,
+					source_id="mock_tok_ok", idempotency_key=f"ch467-cfg-{uuid.uuid4().hex[:14]}",
+					expected_amount_cents=12500, approval_token=ro_cfg.approval_token,
+				)
+			finally:
+				frappe.set_user("Administrator")
+
+		self.track("ISM Payment Transaction", res_cfg["transaction"])
+		self.assertEqual(len(getattr(frappe.local, "message_log", None) or []), msg_before)
+		self.assertEqual(res_cfg["status"], TX_STATUS_RECONCILIATION_ERROR)
+		self.assertEqual(res_cfg["erpnext_sync_status"], "Manual Review Required")
+		self.assertIsNone(res_cfg["payment_entry"])
+
+		tx_cfg = frappe.get_doc("ISM Payment Transaction", res_cfg["transaction"])
+		self.assertEqual(tx_cfg.square_payment_id, res_cfg["square_payment_id"])
+		self.assertTrue(tx_cfg.square_receipt_url)
+		self.assertNotIn("sq0atp-secret123456", tx_cfg.error_message or "")
+		self.assertTrue(
+			any(
+				r.get("event_type") == "payment.erpnext_posting_failed"
+				and r.get("status_after") == TX_STATUS_RECONCILIATION_ERROR
+				for r in json.loads(tx_cfg.webhook_audit_trace or "[]")
+			)
+		)
+		alerts_cfg = frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro_cfg.name, "priority": "Critical"},
+			fields=["name", "dedup_key"], ignore_permissions=True,
+		)
+		for a in alerts_cfg:
+			self.track("Shop Action Item", a["name"])
+		self.assertTrue(any("erpnext_posting_error" in (a.get("dedup_key") or "") for a in alerts_cfg))
+
+		# Double-charge guard: portal state reports in-flight, duplicate charge & deposit cancel rejected
+		state = payments_pkg.get_ro_payment_state(ro_cfg.name)
+		self.assertTrue(state["has_in_flight_payment"])
+		with self.assertRaises(frappe.ValidationError):
+			payments_api.cancel_ro_deposit_request(ro_cfg.name)
+		frappe.set_user("Guest")
+		try:
+			with self.assertRaises(frappe.ValidationError):
+				payments_api.submit_square_payment(
+					repair_order=ro_cfg.name, payment_intent=INTENT_MANUAL_DEPOSIT,
+					source_id="mock_tok_ok", idempotency_key=f"ch467-dup-{uuid.uuid4().hex[:14]}",
+					expected_amount_cents=12500, approval_token=ro_cfg.approval_token,
+				)
+		finally:
+			frappe.set_user("Administrator")
+
+		# Recovery helper posts PE and transitions tx to Posted + RO deposit Paid
+		recovered = retry_square_payment_posting(tx_cfg.name)
+		self.track("Payment Entry", recovered["payment_entry"])
+		self.assertEqual(recovered["status"], TX_STATUS_POSTED)
+		self.assertEqual(recovered["erpnext_sync_status"], "Posted")
+		ro_cfg.reload()
+		self.assertEqual(ro_cfg.deposit_request_status, DEPOSIT_REQ_PAID)
+
+		# Case B: PaymentEntry.submit fails mid-posting — savepoint rolls back draft PE only
+		ro_sub = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+		payments_api.request_ro_deposit(ro_sub.name, 140.0, note="CH-467 submit failure")
+		with patch.object(PaymentEntry, "submit", side_effect=frappe.ValidationError("Accounting period closed")):
+			frappe.set_user("Guest")
+			try:
+				res_sub = payments_api.submit_square_payment(
+					repair_order=ro_sub.name, payment_intent=INTENT_MANUAL_DEPOSIT,
+					source_id="mock_tok_ok", idempotency_key=f"ch467-sub-{uuid.uuid4().hex[:14]}",
+					expected_amount_cents=14000, approval_token=ro_sub.approval_token,
+				)
+			finally:
+				frappe.set_user("Administrator")
+
+		self.track("ISM Payment Transaction", res_sub["transaction"])
+		self.assertEqual(res_sub["status"], TX_STATUS_RECONCILIATION_ERROR)
+		self.assertIsNone(res_sub["payment_entry"])
+		self.assertEqual(
+			frappe.get_all("Payment Entry", filters={"reference_no": res_sub["square_payment_id"]}, pluck="name", ignore_permissions=True),
+			[],
+		)
+		for alert_name in frappe.get_all("Shop Action Item", filters={"reference_doctype": "Repair Order", "reference_name": ro_sub.name}, pluck="name", ignore_permissions=True):
+			self.track("Shop Action Item", alert_name)

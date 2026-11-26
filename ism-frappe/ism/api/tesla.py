@@ -447,6 +447,7 @@ def search_vehicles(
 			"Repair Vehicle",
 			filters={"name": ["in", candidate_names]},
 			pluck="name",
+			limit_page_length=len(candidate_names),
 		)
 	)
 	return [row for row in results if row.get("name") in permitted_names]

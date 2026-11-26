@@ -718,3 +718,63 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			self.assertEqual(r["action"], "opted_out")
 			self.assertEqual(r["keyword"], expected_kw)
 			self.assertTrue(is_phone_opted_out(p))
+
+	def test_upsert_sms_opt_out_handles_concurrent_duplicate_insert_and_deadlock(self):
+		"""CH-473: concurrent first-time STOP insert collision and MariaDB 1213 deadlock recover idempotently."""
+		race_phone = "+14165550188"
+		first_name = upsert_sms_opt_out(
+			race_phone, is_opted_out=True, source="Telnyx STOP Keyword",
+			last_keyword="STOP", event_id="evt_ch473_first", notes="First concurrent STOP",
+		)
+		self.track("SMS Opt Out", first_name)
+
+		real_sql, select_calls = frappe.db.sql, 0
+
+		def _stale_first_select(*args, **kwargs):
+			nonlocal select_calls
+			query = args[0] if args else kwargs.get("query")
+			if isinstance(query, str) and "FROM `tabSMS Opt Out`" in query and "FOR UPDATE" in query:
+				select_calls += 1
+				if select_calls == 1:
+					return []
+			return real_sql(*args, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=_stale_first_select):
+			second_name = upsert_sms_opt_out(
+				race_phone, is_opted_out=True, source="Telnyx STOP Keyword",
+				last_keyword="STOPALL", event_id="evt_ch473_second", notes="Second concurrent STOP",
+			)
+		self.assertEqual(second_name, first_name)
+		self.assertGreaterEqual(select_calls, 2)
+		doc = frappe.get_doc("SMS Opt Out", first_name)
+		self.assertEqual((doc.is_opted_out, doc.last_keyword, doc.last_event_id), (1, "STOPALL", "evt_ch473_second"))
+
+		deadlock_phone = "+14165550189"
+		real_get_doc, insert_attempts = frappe.get_doc, 0
+
+		class _DeadlockError(Exception):
+			pass
+
+		def _flaky_get_doc(*args, **kwargs):
+			doc_obj = real_get_doc(*args, **kwargs)
+			if args and isinstance(args[0], dict) and args[0].get("doctype") == "SMS Opt Out":
+				orig_insert = doc_obj.insert
+
+				def _insert_with_deadlock(*i_args, **i_kwargs):
+					nonlocal insert_attempts
+					insert_attempts += 1
+					if insert_attempts == 1:
+						raise _DeadlockError(1213, "Deadlock found when trying to get lock")
+					return orig_insert(*i_args, **i_kwargs)
+
+				doc_obj.insert = _insert_with_deadlock
+			return doc_obj
+
+		with patch("ism.comms.providers.frappe.get_doc", side_effect=_flaky_get_doc):
+			dl_name = upsert_sms_opt_out(
+				deadlock_phone, is_opted_out=True, source="Telnyx STOP Keyword",
+				last_keyword="STOP", event_id="evt_ch473_deadlock",
+			)
+		self.track("SMS Opt Out", dl_name)
+		self.assertEqual(insert_attempts, 2)
+		self.assertTrue(is_phone_opted_out(deadlock_phone))
