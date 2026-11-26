@@ -843,6 +843,12 @@ class TestPaymentsApiE2E(ISMTestCase):
 				)
 		finally:
 			frappe.set_user("Administrator")
+			if frappe.db.exists("Repair Order", ro.name):
+				frappe.delete_doc("Repair Order", ro.name, force=1, ignore_permissions=True)
+			if frappe.db.exists("Employee", tech_emp.name):
+				frappe.delete_doc("Employee", tech_emp.name, force=1, ignore_permissions=True)
+			# Persist test Employee cleanup so later modules do not see PayTech
+			frappe.db.commit()  # nosemgrep
 
 	def test_10_retry_square_payment_posting_fetches_authoritative_gateway_and_blocks_mismatch(self):
 		"""CH-926: retry_square_payment_posting re-verifies with Square and refuses amount_mismatch rows."""

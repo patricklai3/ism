@@ -1318,8 +1318,13 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		def _assert_real_http_no_store_headers(payload: dict, *, expect_vary_token: str | None = None) -> None:
 			self.assertNotIn("headers", getattr(frappe.local, "response", None) or {})
 			frappe.local.response = frappe._dict({"message": payload})
-			resp = build_response("json")
-			frappe_app.process_response(resp)
+			prev_msg_log = getattr(frappe.local, "message_log", None)
+			frappe.local.message_log = []
+			try:
+				resp = build_response("json")
+				frappe_app.process_response(resp)
+			finally:
+				frappe.local.message_log = prev_msg_log if prev_msg_log is not None else []
 
 			self.assertEqual(resp.headers.get("Cache-Control"), "private, no-store, max-age=0")
 			self.assertEqual(resp.headers.get("Pragma"), "no-cache")

@@ -661,7 +661,7 @@ class TestApprovalAndInspection(ISMTestCase):
 		submit_ip_limit = _PORTAL_RATE_LIMITS["submit"]["ip"]
 
 		# 1. Read endpoint: per-token limit
-		with patch.object(frappe.local, "request_ip", "198.51.100.10"):
+		with patch.object(frappe.local, "request_ip", "198.51.100.10", create=True):
 			for _idx in range(read_token_limit):
 				res = get_public_quote_approval("nonexistent-token-1")
 				self.assertFalse(res["valid"])
@@ -670,7 +670,7 @@ class TestApprovalAndInspection(ISMTestCase):
 
 		# 2. Read endpoint: per-IP limit across distinct tokens
 		clear_portal_rate_limits()
-		with patch.object(frappe.local, "request_ip", "198.51.100.11"):
+		with patch.object(frappe.local, "request_ip", "198.51.100.11", create=True):
 			for idx in range(read_ip_limit):
 				res = get_public_quote_approval(f"nonexistent-token-{idx}")
 				self.assertFalse(res["valid"])
