@@ -8,11 +8,11 @@ This workspace operates an automotive repair facility on Frappe with ISM via Ski
 - `skills/ism-shop-dispatcher/SKILL.md` — `status`, `tech-overview`, `slots`, `intake-slots`, `book`, `reschedule`, `unscheduled`
 - `skills/ism-floor-technician/SKILL.md` — `job-status`, `toggle-service`, inspections, `add-supplement`, `checkout`, `action-cards`, `board-post`
 - `skills/ism-parts-specialist/SKILL.md` — `check-stock`, `bins`, `create-bin`, `assign-bin`, `move-stock`, `adjust-stock`, `alternates`, `price-part`, `procure`, `pay-purchase`, `purchase-invoice`, `receive-po`, Tesla & catalog ingestion
-- `skills/ism-shop-executive/SKILL.md` — `cockpit`, `pnl-digest`, `publish-score`, `sync-action`, `list-docs`, `action-items`, `action-cards`, `board-threads`
+- `skills/ism-shop-executive/SKILL.md` — `cockpit`, `pnl-digest`, `publish-score`, `calibrate-times`, `apply-calibration`, `sync-action`, `list-docs`, `action-items`, `action-cards`, `board-threads`
 
 ## Operational Invariants
 
-1. **Pre-Dispatch Summary (`--dry-run`) for ALL domain writes**: Before ANY domain write CLI command (`quote`, `intake-slots`, `create-ro-from-entry`, `amend-quote`, `send-approval`, `book`, `reschedule`, `appointment-status`, `job-status`, `deposit`, `checkout`, `toggle-service`, `add-supplement`, `duplicate-side`, `add-deferred`, `create-action`, `sync-action`, `publish-score`, `apply-inspection`, `record-inspection`, `procure`, `pay-purchase`, `purchase-invoice`, `receive-po`, `create-bin`, `assign-bin`, `move-stock`, `adjust-stock`, `ingest-parts`, `import-tesla`, `ingest-tesla`, `link-vehicle-customer`, `board-post`, `create-doc`, `update-doc`, `call-method`, or any `batch` containing domain writes):
+1. **Pre-Dispatch Summary (`--dry-run`) for ALL domain writes**: Before ANY domain write CLI command (`quote`, `intake-slots`, `create-ro-from-entry`, `amend-quote`, `send-approval`, `book`, `reschedule`, `appointment-status`, `job-status`, `deposit`, `checkout`, `toggle-service`, `add-supplement`, `duplicate-side`, `add-deferred`, `create-action`, `sync-action`, `publish-score`, `apply-calibration`, `apply-inspection`, `record-inspection`, `procure`, `pay-purchase`, `purchase-invoice`, `receive-po`, `create-bin`, `assign-bin`, `move-stock`, `adjust-stock`, `ingest-parts`, `import-tesla`, `ingest-tesla`, `link-vehicle-customer`, `board-post`, `create-doc`, `update-doc`, `call-method`, or any `batch` containing domain writes):
    - NEVER fabricate, guess, or substitute missing required fields (e.g. never invent `odometer_in=10000` or default `payment_method`).
    - **Direct housekeeping (`resolve-action`)**: `resolve-action --action-item <ACT-ID> [--notes <TEXT>]` is directly executable without a separate human confirmation click (still validates `--action-item`) and is safe/idempotent if Frappe clearing conditions already cleared the card.
    - **Required Pre-Dispatch Callback (`--dry-run`)**: Run `python -m tools.cli --dry-run <subcmd ...>` (or `--dry-run batch --cmd "..." --cmd "..."`), output `### ISM Pre-Dispatch Summary` (marking any missing required fields `[MISSING — REQUIRED]`), and wait for explicit user confirmation before executing the live write command.
@@ -45,6 +45,8 @@ This workspace operates an automotive repair facility on Frappe with ISM via Ski
 - `resolve-action --action-item <ACT-ID> [--notes <TEXT>]` (direct housekeeping — no separate human confirmation click; idempotent if auto-cleared)
 - `pnl-digest [--from-date <YYYY-MM-DD>] [--to-date <YYYY-MM-DD>] [--company <CO>]`
 - `publish-score --metric <KEY> --score <0-100> --verdict <TEXT> [--grade <Healthy|Watch|Critical>] [--period-date <YYYY-MM-DD>] [--report-url <URL>]`
+- `calibrate-times [--since-date <YYYY-MM-DD>] [--lookback-days <N>] [--config <PATH>] [--output <PATH>] [--only-changed]`
+- `apply-calibration (--payload-json <@file|JSON> | --packages-json <@file|JSON> | --overlap-groups-json <@file|JSON>)`
 - `sync-action --dedup-key <KEY> --action <snooze|dismiss|reopen> [--snooze-minutes N] [--notes <TEXT>]`
 - `tech-overview [--date <YYYY-MM-DD>]`
 - `slots [--repair-order <RO>] [--duration <MIN>] [--date <YYYY-MM-DD>] [--days N] [--tags <Lift|Alignment Rack|HV Diagnostic>] [--bay <BAY>] [--technician <TECH>] [--min-time HH:MM[:SS]]`

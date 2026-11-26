@@ -16,6 +16,7 @@
   "deducted_overlap_hours",
   "spans_overnight",
   "needs_review",
+  "exclude_from_calibration",
   "flag_reason",
   "notes"
  ],
@@ -113,8 +114,15 @@
    "default": "0",
    "fieldname": "needs_review",
    "fieldtype": "Check",
-   "label": "Needs Review",
-   "read_only": 1
+   "label": "Needs Review"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "description": "Exclude this session from Agent OS operational time calibration.",
+   "fieldname": "exclude_from_calibration",
+   "fieldtype": "Check",
+   "label": "Exclude from Calibration"
   },
   {
    "allow_on_submit": 1,

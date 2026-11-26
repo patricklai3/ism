@@ -33,6 +33,7 @@ READ_ONLY_COMMANDS = frozenset({
 	"action-items",
 	"cockpit",
 	"pnl-digest",
+	"calibrate-times",
 	"list-docs",
 	"get-doc",
 	"action-cards",
@@ -70,6 +71,9 @@ _AT_FILE_JSON_ATTRS = (
 	"operations_json",
 	"args_json",
 	"bin_allocations_json",
+	"payload_json",
+	"packages_json",
+	"overlap_groups_json",
 )
 
 
@@ -474,6 +478,16 @@ WRITE_COMMAND_META: dict[str, dict[str, Any]] = {
 		"fields": ("metric", "score", "grade", "verdict", "period_date", "report_url", "details_json"),
 		"required": (("metric", "--metric"), ("score", "--score"), ("verdict", "--verdict")),
 		"custom": _validate_publish_score,
+	},
+	"apply-calibration": {
+		"target": "ism.api.agent.apply_time_calibration -> Service Package / Service Overlap Group",
+		"fields": ("payload_json", "packages_json", "overlap_groups_json"),
+		"any_of": (
+			(
+				("payload_json", "packages_json", "overlap_groups_json"),
+				"--payload-json, --packages-json, or --overlap-groups-json",
+			),
+		),
 	},
 	"apply-inspection": {
 		"target": "ism.api.agent.apply_inspection_template -> Repair Order Inspection",

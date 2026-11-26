@@ -31,6 +31,7 @@ from .cli_validation import (
 from .client import IsmAgentClient, IsmApiError
 from .monitoring import build_cockpit_view
 from .pricing import calculate_part_price, load_pricing_config
+from .time_calibration import load_time_calibration_config, run_time_calibration_analysis
 
 try:
 	from .ingestion.supplier_catalog import SupplierCatalogSanitizer
@@ -220,6 +221,48 @@ def _cmd_inspection_templates(a: argparse.Namespace, c: IsmAgentClient, s: bool)
 	if a.template:
 		return c.get_inspection_template(template_name=a.template, include_summary=s)
 	return c.list_inspection_templates(include_inactive=bool(a.include_inactive), include_summary=s)
+
+
+def _cmd_calibrate_times(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
+	cfg = load_time_calibration_config(getattr(a, "config", None))
+	lookback = a.lookback_days if getattr(a, "lookback_days", None) is not None else cfg.lookback_days
+	dataset = c.get_time_calibration_inputs(
+		since_date=getattr(a, "since_date", None),
+		lookback_days=lookback,
+		include_summary=s,
+	)
+	report = run_time_calibration_analysis(
+		dataset,
+		config=cfg,
+		only_changed=bool(getattr(a, "only_changed", False)),
+	)
+	output_path = getattr(a, "output", None)
+	if output_path:
+		dest = Path(output_path)
+		dest.parent.mkdir(parents=True, exist_ok=True)
+		dest.write_text(json.dumps(report["apply_payload"], indent=2), encoding="utf-8")
+		report["apply_payload_file"] = str(dest)
+	return report
+
+
+def _cmd_apply_calibration(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
+	payload = _parse_json_opt(getattr(a, "payload_json", None), expected_type=dict)
+	if isinstance(payload, dict) and isinstance(payload.get("apply_payload"), dict):
+		payload = payload["apply_payload"]
+	packages = _parse_json_opt(getattr(a, "packages_json", None), expected_type=list)
+	overlap_groups = _parse_json_opt(getattr(a, "overlap_groups_json", None), expected_type=list)
+	if isinstance(payload, dict):
+		if packages is None:
+			packages = payload.get("packages")
+		if overlap_groups is None:
+			overlap_groups = payload.get("overlap_groups")
+	if not packages and not overlap_groups:
+		raise ValueError("Provide --payload-json, --packages-json, or --overlap-groups-json with at least one update.")
+	return c.apply_time_calibration(
+		packages=packages,
+		overlap_groups=overlap_groups,
+		include_summary=s,
+	)
 
 
 def _cmd_toggle_service(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
@@ -899,6 +942,8 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 		include_summary=s,
 	),
 	"publish-score": _cmd_publish_score,
+	"calibrate-times": _cmd_calibrate_times,
+	"apply-calibration": _cmd_apply_calibration,
 	"ingest-parts": _cmd_ingest_parts,
 	"price-part": _cmd_price_part,
 	"alternates": lambda a, c, s: c.get_component_alternates(

@@ -8,15 +8,10 @@
  "field_order": [
   "group_code",
   "group_label",
-  "is_auto_derived",
   "cb_calibration",
   "calibrated_overlap_factor",
   "manual_overlap_factor",
-  "effective_overlap_factor",
-  "sb_stats",
-  "bundle_sample_count",
-  "effective_bundle_weight",
-  "last_calibrated_at"
+  "effective_overlap_factor"
  ],
  "fields": [
   {
@@ -34,13 +29,6 @@
    "in_list_view": 1,
    "label": "Group Label",
    "reqd": 1
-  },
-  {
-   "default": "1",
-   "fieldname": "is_auto_derived",
-   "fieldtype": "Check",
-   "label": "Is Auto-Derived",
-   "read_only": 1
   },
   {
    "fieldname": "cb_calibration",
@@ -71,33 +59,6 @@
    "in_list_view": 1,
    "label": "Effective Overlap Factor",
    "precision": "3",
-   "read_only": 1
-  },
-  {
-   "fieldname": "sb_stats",
-   "fieldtype": "Section Break",
-   "label": "Calibration Statistics"
-  },
-  {
-   "default": "0",
-   "fieldname": "bundle_sample_count",
-   "fieldtype": "Int",
-   "in_list_view": 1,
-   "label": "Bundle Sample Count",
-   "read_only": 1
-  },
-  {
-   "default": "0.0",
-   "fieldname": "effective_bundle_weight",
-   "fieldtype": "Float",
-   "label": "Effective Bundle Weight",
-   "precision": "2",
-   "read_only": 1
-  },
-  {
-   "fieldname": "last_calibrated_at",
-   "fieldtype": "Datetime",
-   "label": "Last Calibrated At",
    "read_only": 1
   }
  ],

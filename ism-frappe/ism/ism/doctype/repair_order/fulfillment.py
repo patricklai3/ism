@@ -16,10 +16,11 @@ from ism.api.parts import get_items_available_stock_batch
 from ism.api.sms import dispatch_sms
 from ism.permissions import get_employee_for_user
 from ism.scheduling.time_utils import calculate_net_working_session
-from ism.time_calibration.contracts import SESSION_CLOSED, SESSION_OPEN, get_calibration_settings
 from ism.utils.demo_mode import is_demo_mode
 
 IN_BAY_VEHICLE_LOCATION = "In Bay / Being Serviced"
+SESSION_OPEN = "Open"
+SESSION_CLOSED = "Closed"
 
 
 def link_ro_vehicle_to_customer(ro) -> None:
@@ -366,7 +367,6 @@ def _close_time_log_row(ro, row, end_dt: datetime) -> None:
 		row._time_log_computed = True
 		return
 
-	cal_settings = get_calibration_settings()
 	exclude_intervals = _get_overlapping_technician_intervals(
 		getattr(ro, "name", None),
 		row.technician,
@@ -376,7 +376,6 @@ def _close_time_log_row(ro, row, end_dt: datetime) -> None:
 	metrics = calculate_net_working_session(
 		start_val,
 		end_val,
-		max_single_session_hours=cal_settings.max_single_session_hours,
 		exclude_intervals=exclude_intervals,
 	)
 	row.raw_hours = flt(metrics["raw_hours"], 3)
