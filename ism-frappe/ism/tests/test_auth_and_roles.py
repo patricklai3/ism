@@ -100,8 +100,6 @@ class TestAuthAndRoles(ISMTestCase):
 			("shop_supplies_amount", "Currency", 0, 1),
 			("environmental_fee_amount", "Currency", 0, 1),
 			("deposit_amount", "Currency", 1, 0),
-			("tax_rate", "Percent", 0, 1),
-			("taxes_and_charges", "Link", 0, 1),
 			("approval_status", "Select", 0, 1),
 		):
 			field = ro_meta.get_field(fname)
@@ -379,8 +377,6 @@ class TestAuthAndRoles(ISMTestCase):
 			"discount_amount",
 			"shop_supplies_amount",
 			"environmental_fee_amount",
-			"tax_rate",
-			"taxes_and_charges",
 			"approval_status",
 		):
 			self.assertTrue(ro_tech.has_permlevel_access_to(fname, permission_type="read"))
@@ -393,7 +389,7 @@ class TestAuthAndRoles(ISMTestCase):
 
 		frappe.set_user(advisor)
 		ro_adv = frappe.get_doc("Repair Order", ro.name)
-		for fname in ("discount_amount", "tax_rate", "taxes_and_charges", "approval_status"):
+		for fname in ("discount_amount", "approval_status"):
 			self.assertTrue(ro_adv.has_permlevel_access_to(fname, permission_type="write"))
 		for fname in ("labor_rate", "labor_amount", "discount_amount"):
 			self.assertTrue(ro_adv.has_permlevel_access_to(fname, df=ro_adv.services[0].meta.get_field(fname), permission_type="write"))

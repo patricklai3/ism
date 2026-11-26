@@ -22,13 +22,6 @@ def _get_default_labor_rate() -> float:
 	return 140.0
 
 
-def get_or_create_default_tax_template(company=None):
-	"""Return the default 13% HST Sales Taxes and Charges Template for the company."""
-	from ism.setup import get_or_create_default_sales_tax_template
-
-	return get_or_create_default_sales_tax_template(company)
-
-
 def _extract_package_tags(pkg: Any) -> List[str]:
 	"""Extract sorted deduplicated Equipment Tag names from a Service Package document or dict."""
 	raw_rows = getattr(pkg, "equipment_tags", None)
@@ -353,8 +346,8 @@ def calculate_service_totals(ro) -> None:
 	ro.total_billed_hours = total_billed_hours
 
 
-def calculate_taxes_and_totals(ro) -> None:
-	"""Calculate Repair Order net, shop fees, discounts, tax, grand, and outstanding totals."""
+def calculate_totals(ro) -> None:
+	"""Calculate strictly pre-tax Repair Order totals and outstanding balance."""
 	has_approved = any(s.status == "Approved" for s in ro.services)
 	if has_approved:
 		services_subtotal = sum(flt(s.total_amount) for s in ro.services if s.status == "Approved")
@@ -384,31 +377,21 @@ def calculate_taxes_and_totals(ro) -> None:
 
 	net = max(0.0, flt(services_subtotal + shop_supplies + env_fee - order_discount, 2))
 	ro.net_total = net
+	ro.grand_total = net
 
-	explicit_tax = ro.tax_rate is not None and str(ro.tax_rate).strip() != ""
-	explicit_zero_tax = explicit_tax and flt(ro.tax_rate) == 0.0
-	if explicit_zero_tax:
-		ro.taxes_and_charges = None
-	elif not ro.taxes_and_charges:
-		ro.taxes_and_charges = get_or_create_default_tax_template(ro.company)
+	target_total = net
+	si_name = getattr(ro, "sales_invoice", None)
+	if si_name:
+		si_meta = frappe.db.get_value(
+			"Sales Invoice",
+			si_name,
+			["docstatus", "grand_total"],
+			as_dict=True,
+		)
+		if si_meta and cint(si_meta.get("docstatus")) == 1:
+			target_total = flt(si_meta.get("grand_total"), 2)
 
-	if not explicit_tax:
-		if ro.taxes_and_charges:
-			template_rate = frappe.db.get_value(
-				"Sales Taxes and Charges",
-				{"parent": ro.taxes_and_charges},
-				"rate",
-			)
-			tax_rate = flt(template_rate) if template_rate is not None else 13.0
-		else:
-			tax_rate = 13.0
-		ro.tax_rate = tax_rate
-	else:
-		tax_rate = flt(ro.tax_rate)
-
-	ro.total_taxes_and_charges = flt(net * (tax_rate / 100.0), 2)
-	ro.grand_total = flt(ro.net_total + ro.total_taxes_and_charges, 2)
-	ro.outstanding_amount = max(0.0, flt(ro.grand_total - flt(ro.paid_amount), 2))
+	ro.outstanding_amount = max(0.0, flt(target_total - flt(ro.paid_amount), 2))
 
 
 def _has_prior_authorization(ro) -> bool:

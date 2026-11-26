@@ -220,7 +220,7 @@ export function renderQuoteSection(container, { visit, onHubUpdated, notify }) {
 					<span>Total Authorized Amount</span>
 					<span id="portal-quote-grand-total">${formatCurrency(quote.net_total ?? quote.grand_total ?? 0)}</span>
 				</div>
-				<div class="portal-help">Plus applicable Ontario HST and shop fees upon final invoicing.</div>
+				<div class="portal-help">Plus applicable taxes upon final invoicing.</div>
 				${toleranceNotice}
 			</div>
 			${

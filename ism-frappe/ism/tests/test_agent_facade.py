@@ -87,7 +87,7 @@ class TestAgentFacade(ISMTestCase):
 		return ro_name
 
 	def test_create_quote_basic_flow(self):
-		"""Verify create_quote creates a Draft Estimate Repair Order with exact 13% tax math and summary card."""
+		"""Verify create_quote creates a Draft Estimate Repair Order with exact pre-tax math and summary card."""
 		res = create_quote(
 			customer_name=f"{TEST_PREFIX}Agent Cust 1",
 			vehicle_identifier="5YJ3E1EBXNF999001",
@@ -112,13 +112,11 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(ro.approval_status, "Estimating")
 		self.assertEqual(len(ro.services), 2)
 
-		# Verify deterministic financial calculations:
-		# Labor: (1.5 * 140) + (0.5 * 140) = 210 + 70 = 280.00
-		# Tax: 280 * 0.13 = 36.40
-		# Total: 316.40
+		# Verify deterministic pre-tax financial calculations:
+		# Labor: (1.5 * 140) + (0.5 * 140) = 210 + 70 = 280.00 (taxes deferred to ERPNext Sales Invoice)
 		self.assertAlmostEqual(ro.net_total, 280.0, places=2)
-		self.assertAlmostEqual(ro.total_taxes_and_charges, 36.4, places=2)
-		self.assertAlmostEqual(ro.grand_total, 316.4, places=2)
+		self.assertAlmostEqual(ro.grand_total, 280.0, places=2)
+		self.assertNotIn("total_taxes_and_charges", res["data"])
 
 		# Verify compact default response envelope
 		self.assertNotIn("summary_card", res)

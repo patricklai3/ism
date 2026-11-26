@@ -53,7 +53,6 @@ class TestPortalPinVault(ISMTestCase):
 			"odometer_in": 40000,
 			"status": status,
 			"approval_status": approval_status,
-			"tax_rate": 13.0,
 			"services": services
 			or [
 				{

@@ -174,7 +174,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		settings.save(ignore_permissions=True)
 		frappe.db.commit()
 
-	def _create_ro(self, *, status="Authorized - In Progress", labor_hours=2.0, tax_rate=13.0, **extra):
+	def _create_ro(self, *, status="Authorized - In Progress", labor_hours=2.0, **extra):
 		ro_dict = {
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -182,7 +182,6 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 			"odometer_in": 42000,
 			"approval_status": "Approved",
 			"status": status,
-			"tax_rate": tax_rate,
 			"services": [
 				{
 					"service_title": "Suspension Inspection & Repair",
@@ -219,9 +218,9 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 
 	def test_01_guest_manual_deposit_posts_square_bank_pe_and_reconciles_at_checkout(self):
 		"""Guest online Manual Deposit posts CAD Bank PE, syncs RO, and reconciles on SI.advances."""
-		ro = self._create_ro(status="Work Completed", labor_hours=2.0, tax_rate=13.0)
-		# $200 + 13% HST = $226.00
-		self.assertEqual(flt(ro.grand_total, 2), 226.0)
+		ro = self._create_ro(status="Work Completed", labor_hours=2.0)
+		# Repair Order is strictly pre-tax ($200.00); ERPNext adds 13% HST ($226.00) on Sales Invoice
+		self.assertEqual(flt(ro.grand_total, 2), 200.0)
 		self._set_deposit_request(ro, 100.0)
 
 		acct_cfg = resolve_square_accounting_config(ro.company)
@@ -275,7 +274,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		ro.reload()
 		self.assertEqual(flt(ro.deposit_amount, 2), 100.0)
 		self.assertEqual(flt(ro.paid_amount, 2), 100.0)
-		self.assertEqual(flt(ro.outstanding_amount, 2), 126.0)
+		self.assertEqual(flt(ro.outstanding_amount, 2), 100.0)
 		self.assertEqual(ro.payment_status, "Partially Paid")
 		self.assertEqual(ro.deposit_request_status, DEPOSIT_REQ_PAID)
 		self.assertEqual(ro.deposit_request_transaction, result["transaction"])
@@ -314,7 +313,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 
 	def test_02_guest_invoice_balance_settlement_zeroes_si_and_marks_ro_paid(self):
 		"""Guest online Invoice Balance allocates Payment Entry to SI and marks RO Paid."""
-		ro = self._create_ro(status="Work Completed", labor_hours=1.0, tax_rate=13.0)
+		ro = self._create_ro(status="Work Completed", labor_hours=1.0)
 		# Checkout unpaid so submitted CAD Sales Invoice has $113.00 outstanding
 		chk = ro.process_payment_and_release(paid_amount=0, odometer_out=42025)
 		si_name = chk["sales_invoice"]
@@ -761,7 +760,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(mis_alerts[0].priority, "Critical")
 
 		# (b) Settled Invoice Balance payment -> partial refund -> full refund -> post-post CANCELED -> dispute
-		ro = self._create_ro(status="Work Completed", labor_hours=1.0, tax_rate=13.0)
+		ro = self._create_ro(status="Work Completed", labor_hours=1.0)
 		chk = ro.process_payment_and_release(paid_amount=0, odometer_out=42100)
 		si_name = chk["sales_invoice"]
 		self.track("Sales Invoice", si_name)
@@ -887,13 +886,13 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 
 	def test_10_concurrent_counter_overpayment_race_flags_manual_review(self):
 		"""Concurrent counter payment shrinking SI outstanding triggers safe allocation + Critical alert."""
-		ro = self._create_ro(status="Work Completed", labor_hours=1.0, tax_rate=0.0)
+		ro = self._create_ro(status="Work Completed", labor_hours=1.0)
 		chk = ro.process_payment_and_release(paid_amount=0, odometer_out=42200)
 		si_name = chk["sales_invoice"]
 		self.track("Sales Invoice", si_name)
 		frappe.db.commit()
 
-		# Simulate Initiated online Invoice Balance tx for full $100.00
+		# Simulate Initiated online Invoice Balance tx for full $113.00 ($100 + 13% ERPNext HST)
 		tx = frappe.new_doc("ISM Payment Transaction")
 		tx.repair_order = ro.name
 		tx.sales_invoice = si_name
@@ -902,15 +901,15 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		tx.payment_intent = INTENT_INVOICE_BALANCE
 		tx.status = TX_STATUS_INITIATED
 		tx.currency = SQUARE_CURRENCY
-		tx.amount = 100.0
-		tx.amount_cents = 10000
+		tx.amount = 113.0
+		tx.amount_cents = 11300
 		tx.square_environment = SQUARE_ENV_MOCK
 		tx.idempotency_key = f"overpay-{uuid.uuid4().hex[:16]}"
 		tx.insert(ignore_permissions=True)
 		self.track(tx)
 		frappe.db.commit()
 
-		# Counter takes $60 Cash payment before Square settles -> only $40 remains outstanding
+		# Counter takes $60 Cash payment before Square settles -> only $53 remains outstanding
 		si = frappe.get_doc("Sales Invoice", si_name)
 		cash_acc = _resolve_paid_to_account(ro.company, "Cash")
 		pe_counter = frappe.get_doc({
@@ -946,7 +945,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 				{
 					"id": sq_id,
 					"status": "COMPLETED",
-					"amount_money": {"amount": 10000, "currency": SQUARE_CURRENCY},
+					"amount_money": {"amount": 11300, "currency": SQUARE_CURRENCY},
 				},
 				source="webhook",
 				webhook_event_id=f"evt_overpay_{uuid.uuid4().hex[:8]}",
@@ -960,7 +959,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(res["erpnext_sync_status"], "Manual Review Required")
 
 		pe_sq = frappe.get_doc("Payment Entry", res["payment_entry"])
-		self.assertEqual(flt(pe_sq.references[0].allocated_amount, 2), 40.0)
+		self.assertEqual(flt(pe_sq.references[0].allocated_amount, 2), 53.0)
 		self.assertEqual(flt(pe_sq.unallocated_amount, 2), 60.0)
 
 		si.reload()

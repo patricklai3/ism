@@ -13,7 +13,6 @@ import frappe
 
 from ism.ism.doctype.repair_vehicle.vin_decoder import compute_vin_check_digit, decode_tesla_vin
 from ism.setup_tasks import seed_schedule_entry_types, seed_technician_skills
-from ism.setup_tasks.taxes import _ensure_company_tax_template, _ensure_default_tax_rule, _get_generic_tax_rules
 from ism.testing.manifest import SimManifest
 
 CATALOG_SEED = 20260101
@@ -1302,6 +1301,76 @@ def _ensure_gl_and_global_defaults(comp: Any) -> tuple[str, str]:
 		{"buying_price_list": "Standard Buying", "supp_master_name": "Supplier Name", "po_required": "No", "pr_required": "No"},
 	)
 	return bank_acc, cash_acc
+
+
+def _get_generic_tax_rules(tax_type: str, company: str) -> list[dict[str, Any]]:
+	"""Test-only helper returning Tax Rules without party/item/category filters."""
+	all_rules = frappe.get_all(
+		"Tax Rule",
+		filters={"company": company, "tax_type": tax_type},
+		fields=[
+			"name",
+			"sales_tax_template",
+			"purchase_tax_template",
+			"customer",
+			"customer_group",
+			"supplier",
+			"supplier_group",
+			"item",
+			"item_group",
+			"tax_category",
+		],
+		order_by="priority desc, creation asc",
+	)
+	return [
+		r
+		for r in all_rules
+		if not r.get("customer")
+		and not r.get("customer_group")
+		and not r.get("supplier")
+		and not r.get("supplier_group")
+		and not r.get("item")
+		and not r.get("item_group")
+		and not r.get("tax_category")
+	]
+
+
+def _ensure_company_tax_template(
+	template_doctype: str,
+	company_name: str,
+	template_name: str,
+	tax_row: dict[str, Any],
+) -> None:
+	"""Test-only helper ensuring a canonical ERPNext tax template exists for Lightspeed EV."""
+	if not frappe.db.exists(template_doctype, template_name):
+		tmpl = frappe.get_doc({
+			"doctype": template_doctype,
+			"title": "13% HST",
+			"company": company_name,
+			"is_default": 1,
+			"disabled": 0,
+			"taxes": [tax_row],
+		})
+		tmpl.insert(ignore_permissions=True)
+	elif not frappe.db.exists(template_doctype, {"company": company_name, "is_default": 1, "disabled": 0}):
+		frappe.db.set_value(template_doctype, template_name, {"is_default": 1, "disabled": 0})
+
+
+def _ensure_default_tax_rule(tax_type: str, template_name: str, company: str) -> None:
+	"""Test-only helper ensuring a generic ERPNext Tax Rule exists for Lightspeed EV."""
+	if _get_generic_tax_rules(tax_type, company):
+		return
+	template_field = "sales_tax_template" if tax_type == "Sales" else "purchase_tax_template"
+	rule = frappe.get_doc({
+		"doctype": "Tax Rule",
+		"tax_type": tax_type,
+		"company": company,
+		template_field: template_name,
+		"priority": 1,
+		"from_date": "2020-01-01",
+		"use_for_shopping_cart": 0,
+	})
+	rule.insert(ignore_permissions=True)
 
 
 def _ensure_canonical_hst_taxes(comp: Any) -> tuple[str, str]:

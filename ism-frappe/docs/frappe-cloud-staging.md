@@ -64,7 +64,7 @@ Leave your live production site completely untouched during this entire phase.
    - Note: `ISM Settings.sms_gateway_provider` defaults to `Disabled` on install; verify it stays `Disabled` (or points only to a sandbox webhook) on staging.
 4. Install `ism` onto the **staging site only** via **Site Dashboard > Apps > Install App > `ism`**.
 5. Verify live accounting data safety on the staging site:
-   - Confirm your Company's existing **Sales Taxes and Charges Template**, **Purchase Taxes and Charges Template**, **Tax Rules**, **Chart of Accounts**, and **Accounts Settings** (`add_taxes_from_taxes_and_charges_template`) remained unchanged. (`ism` only seeds `13% HST - <abbr>` defaults when a company has no active Sales or Purchase tax templates.)
+   - Confirm your Company's existing **Sales Taxes and Charges Template**, **Purchase Taxes and Charges Template**, **Tax Rules**, **Chart of Accounts**, and **Accounts Settings** (`add_taxes_from_taxes_and_charges_template`) remained unchanged. (`ism` never creates or modifies ERPNext tax configuration; Sales Invoices, Purchase Orders, and Purchase Invoices use vanilla ERPNext tax resolution.)
    - Confirm `ISM` workspace / sidebar, `Repair Order`, `Service Package`, `Repair Vehicle`, and `ISM Settings` load cleanly.
    - Verify a test flow on staging (Repair Order -> Service -> Quote Approval -> Sales Invoice / Checkout -> Stock / Purchase Order) against your real Chart of Accounts and Warehouses.
 6. Generate API credentials for `ism-agent-os` on staging:

@@ -16,6 +16,7 @@ from ism.ism.doctype.repair_order.authorization import (
 	validate_authorization_guards,
 )
 from ism.ism.doctype.repair_order.billing import (
+	preview_ro_checkout_invoice,
 	process_ro_payment_and_release,
 	record_ro_deposit,
 )
@@ -45,10 +46,9 @@ from ism.ism.doctype.repair_order.pricing import (
 	add_supplement_to_ro,
 	build_service_package_row_fields,
 	calculate_service_totals,
-	calculate_taxes_and_totals,
+	calculate_totals,
 	duplicate_service_row_opposite_side,
 	fetch_service_package_details,
-	get_or_create_default_tax_template,
 	save_service_row_as_package,
 )
 from ism.ism.naming import generate_safe_series_name
@@ -82,10 +82,6 @@ class RepairOrder(Document):
 			)
 		if not self.check_in_date:
 			self.check_in_date = now_datetime()
-		if self.tax_rate is None:
-			self.tax_rate = 13.0
-		if not self.taxes_and_charges and frappe.utils.flt(self.tax_rate) != 0.0:
-			self.taxes_and_charges = get_or_create_default_tax_template(self.company)
 		if not self.approval_status or self.approval_status == "Draft":
 			self.approval_status = "Estimating"
 
@@ -96,7 +92,7 @@ class RepairOrder(Document):
 		self._validate_odometer()
 		self._calculate_service_totals()
 		self._populate_service_skills_from_packages()
-		self._calculate_taxes_and_totals()
+		self._calculate_totals()
 		self._update_progress_and_job_timing()
 		self._recalculate_time_logs()
 		self._validate_authorization_guards()
@@ -283,8 +279,8 @@ class RepairOrder(Document):
 	def _calculate_service_totals(self):
 		calculate_service_totals(self)
 
-	def _calculate_taxes_and_totals(self):
-		calculate_taxes_and_totals(self)
+	def _calculate_totals(self):
+		calculate_totals(self)
 
 	def _update_progress_and_job_timing(self):
 		approved_services = [s for s in self.services if s.status == "Approved"]
@@ -426,6 +422,11 @@ class RepairOrder(Document):
 			**kwargs,
 		)
 
+	@frappe.whitelist(methods=["GET", "POST"])
+	def get_checkout_preview(self) -> dict:
+		"""Return a read-only ERPNext Sales Invoice dry-run preview (subtotal, taxes, grand total, deposits, balance)."""
+		return preview_ro_checkout_invoice(self)
+
 	@frappe.whitelist()
 	def process_payment_and_release(
 		self,
@@ -492,7 +493,6 @@ __all__ = [
 	"complete_linked_schedule_entries",
 	"get_deferred_services_for_vehicle",
 	"get_filtered_vehicles",
-	"get_or_create_default_tax_template",
 	"get_service_package_details",
 	"get_vehicle_customers",
 	"on_stock_update_event",

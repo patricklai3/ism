@@ -19,7 +19,6 @@ from ism.api.parts_stock import (
 	get_items_bin_stock_batch,
 )
 from ism.ism.doctype.repair_order.fulfillment import complete_linked_schedule_entries
-from ism.ism.doctype.repair_order.pricing import get_or_create_default_tax_template
 from ism.utils.demo_mode import is_demo_mode
 
 _REOPEN_FROM_STATUSES = ("Billed / Paid", "Closed / Released")
@@ -139,13 +138,6 @@ def _resolve_billing_context(ro, approved_services: List[Any]) -> Dict[str, Any]
 		else set()
 	)
 
-	accounts = frappe.get_all(
-		"Account",
-		filters={"company": ro.company, "account_name": ["in", ["Duties and Taxes", "HST 13%", "HST"]]},
-		fields=["name", "account_name"],
-	)
-	accounts_by_name = {a.account_name: a.name for a in accounts}
-
 	bin_dim_meta = get_bin_dimension_meta()
 	bin_stock_by_wh: Dict[str, Dict[str, Any]] = {}
 	if bin_dim_meta.get("enabled") and stock_items:
@@ -177,8 +169,6 @@ def _resolve_billing_context(ro, approved_services: List[Any]) -> Dict[str, Any]
 		"stock_items": stock_items,
 		"valid_warehouses": valid_warehouses,
 		"parsed_parts_by_service": parsed_parts_by_service,
-		"duties_and_taxes": accounts_by_name.get("Duties and Taxes") or f"Duties and Taxes - {abbr}",
-		"hst_account": accounts_by_name.get("HST 13%") or accounts_by_name.get("HST"),
 		"bin_dim_meta": bin_dim_meta,
 		"bin_stock_by_wh": bin_stock_by_wh,
 	}
@@ -760,6 +750,346 @@ def record_ro_deposit(
 	}
 
 
+def _build_ro_sales_invoice(
+	ro,
+	approved_services: List[Any],
+	ctx: Dict[str, Any],
+	*,
+	demo_stock_bypassed: bool = False,
+	dry_run: bool = False,
+):
+	"""Build an in-memory ERPNext Sales Invoice for a Repair Order using vanilla ERPNext tax resolution."""
+	si = frappe.new_doc("Sales Invoice")
+	si.customer = ro.customer
+	si.company = ro.company
+	si.posting_date = today()
+	si.currency = ro.currency or "CAD"
+	si.update_stock = 0 if (demo_stock_bypassed or dry_run) else 1
+	if ctx["default_warehouse"] and frappe.db.exists(
+		"Warehouse",
+		{"name": ctx["default_warehouse"], "company": ro.company, "is_group": 0, "disabled": 0},
+	):
+		si.set_warehouse = ctx["default_warehouse"]
+	si.disable_rounded_total = 1
+	if hasattr(si, "repair_order") or frappe.db.has_column("Sales Invoice", "repair_order"):
+		si.repair_order = ro.name
+
+	existing_helper_items: set[str] = set()
+	if dry_run:
+		existing_helper_items = set(
+			frappe.get_all(
+				"Item",
+				filters={"name": ["in", ["LABOR-STANDARD", "CUST-SUPPLIED-PART", "SHOP-SUPPLIES", "ENV-DISPOSAL-FEE"]]},
+				pluck="name",
+			)
+		)
+
+	def _resolve_helper_item(item_code: str, item_name: str, uom: str) -> str | None:
+		if dry_run:
+			return item_code if item_code in existing_helper_items else None
+		return _ensure_non_stock_item(item_code, item_name, uom, ctx["existing_uoms"])
+
+	has_labor_lines = any(flt(s.labor_hours) > 0 or flt(s.labor_amount) > 0 for s in approved_services)
+	labor_item_code = (
+		_resolve_helper_item("LABOR-STANDARD", "Automotive Repair Labor", "Hour")
+		if has_labor_lines
+		else None
+	)
+	unit_uom = "Unit" if "Unit" in ctx["existing_uoms"] else "Nos"
+
+	gross_items_total = 0.0
+	row_discounts_total = 0.0
+
+	bin_dim_meta = ctx.get("bin_dim_meta") or {}
+	bin_dim_enabled = bool(not dry_run and bin_dim_meta.get("enabled") and bin_dim_meta.get("source_fieldname"))
+	bin_dim_field = bin_dim_meta.get("source_fieldname") if bin_dim_enabled else None
+
+	# Mutable working copy of live per-bin balances so multiple services sharing an item never double-allocate a bin.
+	working_bin_stock_by_wh: Dict[str, Dict[str, Dict[str, Any]]] = {}
+	pinned_reserved: Dict[tuple[str, str, str], float] = {}
+	if bin_dim_enabled:
+		for wh_key, item_map in (ctx.get("bin_stock_by_wh") or {}).items():
+			working_bin_stock_by_wh[wh_key] = {
+				code: {
+					**info,
+					"bins": [dict(b) for b in (info.get("bins") or [])],
+				}
+				for code, info in item_map.items()
+			}
+		for idx, _s in enumerate(approved_services):
+			for p in ctx["parsed_parts_by_service"].get(idx, []):
+				ic = p.get("item_code")
+				if not ic or ic not in ctx["stock_items"]:
+					continue
+				if str(p.get("part_source") or "").strip() == "Customer Supplied":
+					continue
+				raw_bin = p.get("bin_location")
+				if isinstance(raw_bin, str) and raw_bin.strip():
+					part_wh = p.get("warehouse")
+					wh = part_wh if (part_wh and part_wh in ctx["valid_warehouses"]) else ctx["default_warehouse"]
+					p_qty = flt(p.get("qty", 1.0))
+					if p_qty > 0:
+						rk = (ic, wh, raw_bin.strip().upper())
+						pinned_reserved[rk] = flt(pinned_reserved.get(rk, 0.0) + p_qty, 6)
+
+	for idx, s in enumerate(approved_services):
+		service_gross = 0.0
+		if flt(s.labor_hours) > 0 or flt(s.labor_amount) > 0:
+			if cint(getattr(s, "is_flat_rate", 0)):
+				labor_rate_val = flt(s.labor_amount)
+				labor_row: Dict[str, Any] = {
+					"item_name": f"Labor: {s.service_title}",
+					"description": s.advisor_notes or s.service_title,
+					"qty": 1.0,
+					"uom": unit_uom,
+					"rate": labor_rate_val,
+					"income_account": ctx["default_income_account"],
+					"cost_center": ctx["default_cost_center"],
+				}
+				if labor_item_code:
+					labor_row["item_code"] = labor_item_code
+				si.append("items", labor_row)
+				service_gross += labor_rate_val
+			else:
+				labor_qty = flt(s.labor_hours) or 1.0
+				labor_rate_val = flt(s.labor_rate)
+				labor_row = {
+					"item_name": f"Labor: {s.service_title}",
+					"description": s.advisor_notes or s.service_title,
+					"qty": labor_qty,
+					"uom": "Hour",
+					"rate": labor_rate_val,
+					"income_account": ctx["default_income_account"],
+					"cost_center": ctx["default_cost_center"],
+				}
+				if labor_item_code:
+					labor_row["item_code"] = labor_item_code
+				si.append("items", labor_row)
+				service_gross += flt(labor_qty * labor_rate_val, 2)
+
+		for p in ctx["parsed_parts_by_service"].get(idx, []):
+			item_code = p.get("item_code")
+			if not item_code or item_code not in ctx["valid_items"]:
+				continue
+			item_doc = frappe.get_cached_doc("Item", item_code)
+			source = p.get("part_source") or getattr(item_doc, "part_source", "OEM") or "OEM"
+			part_name = p.get("item_name") or item_doc.item_name
+			qty = flt(p.get("qty", 1.0))
+
+			if str(source).strip() == "Customer Supplied":
+				cust_item_code = _resolve_helper_item(
+					"CUST-SUPPLIED-PART",
+					"Customer Supplied Part",
+					unit_uom,
+				)
+				cust_row: Dict[str, Any] = {
+					"item_name": f"{part_name} (Customer Supplied)",
+					"description": f"{part_name} [Customer Supplied]",
+					"qty": qty or 1.0,
+					"uom": unit_uom,
+					"rate": 0.0,
+					"income_account": ctx["default_income_account"],
+					"cost_center": ctx["default_cost_center"],
+				}
+				if cust_item_code:
+					cust_row["item_code"] = cust_item_code
+				si.append("items", cust_row)
+				continue
+
+			condition = p.get("part_condition") or getattr(item_doc, "part_condition", "New") or "New"
+			warranty = p.get("warranty_period") or getattr(item_doc, "warranty_period", "") or ""
+			compliance_tag = f"[{source} - {condition}"
+			if warranty:
+				compliance_tag += f" | Warranty: {warranty}"
+			compliance_tag += "]"
+			part_wh = p.get("warehouse")
+			resolved_wh = part_wh if (part_wh and part_wh in ctx["valid_warehouses"]) else ctx["default_warehouse"]
+			part_rate = flt(p.get("rate", 0.0))
+			part_uom = p.get("uom") or getattr(item_doc, "stock_uom", "Nos")
+			part_desc = f"{part_name} {compliance_tag}"
+
+			if (
+				not dry_run
+				and not demo_stock_bypassed
+				and item_code in ctx["stock_items"]
+				and bin_dim_enabled
+				and bin_dim_field
+				and qty > 0
+			):
+				wh_bucket = working_bin_stock_by_wh.setdefault(resolved_wh, {})
+				working_info = wh_bucket.get(item_code)
+				if working_info is None:
+					fetched = get_items_bin_stock_batch([item_code], warehouse=resolved_wh).get(item_code) or {}
+					working_info = {
+						**fetched,
+						"bins": [dict(b) for b in (fetched.get("bins") or [])],
+					}
+					wh_bucket[item_code] = working_info
+
+				raw_explicit_bin = p.get("bin_location")
+				explicit_bin = (
+					raw_explicit_bin.strip().upper()
+					if isinstance(raw_explicit_bin, str) and raw_explicit_bin.strip()
+					else None
+				)
+				if explicit_bin:
+					rk = (item_code, resolved_wh, explicit_bin)
+					if rk in pinned_reserved:
+						pinned_reserved[rk] = max(0.0, flt(pinned_reserved[rk] - qty, 6))
+					alloc_source = working_info
+				else:
+					adjusted_bins = []
+					for b in working_info.get("bins") or []:
+						b_code = str(b.get("bin_location") or "").strip().upper()
+						reserved = flt(pinned_reserved.get((item_code, resolved_wh, b_code), 0.0), 6)
+						usable = max(0.0, flt(flt(b.get("qty")) - reserved, 6))
+						if usable > 1e-6:
+							adjusted_bins.append({**b, "qty": usable})
+					alloc_source = {**working_info, "bins": adjusted_bins}
+
+				slices = allocate_item_bins(
+					item_code=item_code,
+					required_qty=qty,
+					bin_info=alloc_source,
+					explicit_bin=explicit_bin,
+				)
+				consume_allocated_bin_slices(working_info, slices)
+
+				for alloc_bin, alloc_qty in slices:
+					si_item: Dict[str, Any] = {
+						"item_code": item_code,
+						"item_name": part_name,
+						"description": part_desc,
+						"qty": alloc_qty,
+						"uom": part_uom,
+						"rate": part_rate,
+						"warehouse": resolved_wh,
+						"income_account": ctx["default_income_account"],
+						"cost_center": ctx["default_cost_center"],
+					}
+					if alloc_bin:
+						si_item[bin_dim_field] = alloc_bin
+					si.append("items", si_item)
+				service_gross += flt(sum(flt(alloc_qty * part_rate, 2) for _b, alloc_qty in slices), 2)
+			else:
+				si.append("items", {
+					"item_code": item_code,
+					"item_name": part_name,
+					"description": part_desc,
+					"qty": qty,
+					"uom": part_uom,
+					"rate": part_rate,
+					"warehouse": resolved_wh,
+					"income_account": ctx["default_income_account"],
+					"cost_center": ctx["default_cost_center"],
+				})
+				service_gross += flt(qty * part_rate, 2)
+
+		s_discount = max(0.0, flt(getattr(s, "discount_amount", 0), 2))
+		row_discounts_total = flt(row_discounts_total + min(s_discount, flt(service_gross, 2)), 2)
+		gross_items_total = flt(gross_items_total + service_gross, 2)
+
+	shop_supplies_amt = max(0.0, flt(getattr(ro, "shop_supplies_amount", 0), 2))
+	if shop_supplies_amt > 0:
+		shop_item = _resolve_helper_item("SHOP-SUPPLIES", "Shop Supplies", unit_uom)
+		shop_row: Dict[str, Any] = {
+			"item_name": "Shop Supplies",
+			"description": "Shop Supplies & Consumables",
+			"qty": 1.0,
+			"uom": unit_uom,
+			"rate": shop_supplies_amt,
+			"income_account": ctx["default_income_account"],
+			"cost_center": ctx["default_cost_center"],
+		}
+		if shop_item:
+			shop_row["item_code"] = shop_item
+		si.append("items", shop_row)
+		gross_items_total = flt(gross_items_total + shop_supplies_amt, 2)
+
+	env_fee_amt = max(0.0, flt(getattr(ro, "environmental_fee_amount", 0), 2))
+	if env_fee_amt > 0:
+		env_item = _resolve_helper_item(
+			"ENV-DISPOSAL-FEE",
+			"Environmental & Disposal Fee",
+			unit_uom,
+		)
+		env_row: Dict[str, Any] = {
+			"item_name": "Environmental & Disposal Fee",
+			"description": "Environmental / Disposal Fee",
+			"qty": 1.0,
+			"uom": unit_uom,
+			"rate": env_fee_amt,
+			"income_account": ctx["default_income_account"],
+			"cost_center": ctx["default_cost_center"],
+		}
+		if env_item:
+			env_row["item_code"] = env_item
+		si.append("items", env_row)
+		gross_items_total = flt(gross_items_total + env_fee_amt, 2)
+
+	ro_discount = max(0.0, flt(getattr(ro, "discount_amount", 0), 2))
+	total_discount = min(flt(ro_discount + row_discounts_total, 2), flt(gross_items_total, 2))
+	if total_discount > 0:
+		si.apply_discount_on = "Net Total"
+		si.discount_amount = total_discount
+
+	# Pure vanilla ERPNext tax resolution (Tax Rules, Customer Tax Category, Default Template, Item Tax Templates).
+	si.set_missing_values()
+	if si.get("taxes_and_charges") and not si.get("taxes"):
+		si.set_taxes()
+	si.calculate_taxes_and_totals()
+	return si
+
+
+def preview_ro_checkout_invoice(ro) -> Dict[str, Any]:
+	"""Return a read-only ERPNext Sales Invoice dry-run preview for the Checkout & Release dialog."""
+	ro.check_permission("read")
+
+	approved_services = [s for s in (ro.services or []) if s.status == "Approved"]
+	if not approved_services:
+		frappe.throw(_("Cannot preview checkout without approved services."), frappe.ValidationError)
+
+	has_pending = any(s.status in ["Draft", "Estimating", "Pending Approval"] for s in (ro.services or []))
+	if has_pending:
+		frappe.throw(
+			_(
+				"Cannot close or release Repair Order while services are still in Estimating, Draft, or Pending Approval. "
+				"Please obtain customer authorization or decline pending supplements before final billing and release."
+			),
+			frappe.ValidationError,
+		)
+
+	ctx = _resolve_billing_context(ro, approved_services)
+	si = _build_ro_sales_invoice(ro, approved_services, ctx, demo_stock_bypassed=True, dry_run=True)
+
+	deposit_pes = _get_ro_deposit_payment_entries(ro.name, customer=ro.customer)
+	total_deposits = flt(sum(flt(p.get("paid_amount")) for p in deposit_pes), 2)
+	unallocated_deposits = flt(sum(flt(p.get("unallocated_amount")) for p in deposit_pes), 2)
+	invoice_total = flt(si.grand_total, 2)
+	deposit_applicable = min(unallocated_deposits, invoice_total)
+	remaining_balance = max(0.0, flt(invoice_total - deposit_applicable, 2))
+
+	return {
+		"currency": si.currency or ro.currency or "CAD",
+		"net_total": flt(si.net_total, 2),
+		"taxes_and_charges": si.get("taxes_and_charges") or None,
+		"total_taxes_and_charges": flt(si.total_taxes_and_charges, 2),
+		"taxes": [
+			{
+				"description": t.description,
+				"rate": flt(t.rate),
+				"tax_amount": flt(t.tax_amount, 2),
+			}
+			for t in (si.get("taxes") or [])
+		],
+		"grand_total": invoice_total,
+		"deposit_amount": total_deposits,
+		"unallocated_deposits": deposit_applicable,
+		"paid_amount": flt(getattr(ro, "paid_amount", 0.0), 2),
+		"remaining_balance": remaining_balance,
+	}
+
+
 def process_ro_payment_and_release(
 	ro,
 	payment_method="Debit / Interac",
@@ -773,7 +1103,7 @@ def process_ro_payment_and_release(
 	Finalize billing audit:
 	1. Acquires FOR UPDATE lock and rejects already-invoiced/released ROs
 	2. Strictly validates odometer out and pre-checkout warehouse stock
-	3. Creates submitted ERPNext Sales Invoice with update_stock=1, discounts/fees, and RO advance reconciliation
+	3. Creates submitted ERPNext Sales Invoice with update_stock=1, discounts/fees, vanilla ERPNext taxes, and RO advance reconciliation
 	4. Reconciles single or split-tender payments against remaining invoice balance
 	5. Marks vehicle released, updates vehicle last service specs, and saves RO atomically
 	"""
@@ -870,295 +1200,15 @@ def process_ro_payment_and_release(
 	ctx = _resolve_billing_context(ro, approved_services)
 	demo_stock_bypassed = _validate_pre_checkout_stock(ro, approved_services, ctx)
 
-	explicit_zero_tax = (
-		ro.tax_rate is not None and str(ro.tax_rate).strip() != "" and flt(ro.tax_rate) == 0.0
+	si = _build_ro_sales_invoice(
+		ro,
+		approved_services,
+		ctx,
+		demo_stock_bypassed=demo_stock_bypassed,
+		dry_run=False,
 	)
-	if explicit_zero_tax:
-		tax_template = None
-		ro.taxes_and_charges = None
-	else:
-		tax_template = ro.taxes_and_charges or get_or_create_default_tax_template(ro.company)
-		ro.taxes_and_charges = tax_template
-
-	si = frappe.new_doc("Sales Invoice")
-	if explicit_zero_tax:
-		si.flags.dont_auto_add_taxes = True
-	si.customer = ro.customer
-	si.company = ro.company
-	si.posting_date = today()
-	si.currency = ro.currency or "CAD"
-	si.update_stock = 0 if demo_stock_bypassed else 1
-	if ctx["default_warehouse"] and frappe.db.exists(
-		"Warehouse",
-		{"name": ctx["default_warehouse"], "company": ro.company, "is_group": 0, "disabled": 0},
-	):
-		si.set_warehouse = ctx["default_warehouse"]
-	si.disable_rounded_total = 1
-	si.taxes_and_charges = tax_template
-	if hasattr(si, "repair_order") or frappe.db.has_column("Sales Invoice", "repair_order"):
-		si.repair_order = ro.name
-
-	has_labor_lines = any(flt(s.labor_hours) > 0 or flt(s.labor_amount) > 0 for s in approved_services)
-	labor_item_code = _ensure_standard_labor_item(ctx["existing_uoms"]) if has_labor_lines else None
-	unit_uom = "Unit" if "Unit" in ctx["existing_uoms"] else "Nos"
-
-	gross_items_total = 0.0
-	row_discounts_total = 0.0
-
-	bin_dim_meta = ctx.get("bin_dim_meta") or {}
-	bin_dim_enabled = bool(bin_dim_meta.get("enabled") and bin_dim_meta.get("source_fieldname"))
-	bin_dim_field = bin_dim_meta.get("source_fieldname") if bin_dim_enabled else None
-
-	# Mutable working copy of live per-bin balances so multiple services sharing an item never double-allocate a bin.
-	working_bin_stock_by_wh: Dict[str, Dict[str, Dict[str, Any]]] = {}
-	pinned_reserved: Dict[tuple[str, str, str], float] = {}
-	if bin_dim_enabled:
-		for wh_key, item_map in (ctx.get("bin_stock_by_wh") or {}).items():
-			working_bin_stock_by_wh[wh_key] = {
-				code: {
-					**info,
-					"bins": [dict(b) for b in (info.get("bins") or [])],
-				}
-				for code, info in item_map.items()
-			}
-		for idx, _s in enumerate(approved_services):
-			for p in ctx["parsed_parts_by_service"].get(idx, []):
-				ic = p.get("item_code")
-				if not ic or ic not in ctx["stock_items"]:
-					continue
-				if str(p.get("part_source") or "").strip() == "Customer Supplied":
-					continue
-				raw_bin = p.get("bin_location")
-				if isinstance(raw_bin, str) and raw_bin.strip():
-					part_wh = p.get("warehouse")
-					wh = part_wh if (part_wh and part_wh in ctx["valid_warehouses"]) else ctx["default_warehouse"]
-					p_qty = flt(p.get("qty", 1.0))
-					if p_qty > 0:
-						rk = (ic, wh, raw_bin.strip().upper())
-						pinned_reserved[rk] = flt(pinned_reserved.get(rk, 0.0) + p_qty, 6)
-
-	for idx, s in enumerate(approved_services):
-		service_gross = 0.0
-		if flt(s.labor_hours) > 0 or flt(s.labor_amount) > 0:
-			if cint(getattr(s, "is_flat_rate", 0)):
-				labor_rate_val = flt(s.labor_amount)
-				si.append("items", {
-					"item_code": labor_item_code,
-					"item_name": f"Labor: {s.service_title}",
-					"description": s.advisor_notes or s.service_title,
-					"qty": 1.0,
-					"uom": unit_uom,
-					"rate": labor_rate_val,
-					"income_account": ctx["default_income_account"],
-					"cost_center": ctx["default_cost_center"],
-				})
-				service_gross += labor_rate_val
-			else:
-				labor_qty = flt(s.labor_hours) or 1.0
-				labor_rate_val = flt(s.labor_rate)
-				si.append("items", {
-					"item_code": labor_item_code,
-					"item_name": f"Labor: {s.service_title}",
-					"description": s.advisor_notes or s.service_title,
-					"qty": labor_qty,
-					"uom": "Hour",
-					"rate": labor_rate_val,
-					"income_account": ctx["default_income_account"],
-					"cost_center": ctx["default_cost_center"],
-				})
-				service_gross += flt(labor_qty * labor_rate_val, 2)
-
-		for p in ctx["parsed_parts_by_service"].get(idx, []):
-			item_code = p.get("item_code")
-			if not item_code or item_code not in ctx["valid_items"]:
-				continue
-			item_doc = frappe.get_cached_doc("Item", item_code)
-			source = p.get("part_source") or getattr(item_doc, "part_source", "OEM") or "OEM"
-			part_name = p.get("item_name") or item_doc.item_name
-			qty = flt(p.get("qty", 1.0))
-
-			if str(source).strip() == "Customer Supplied":
-				cust_item_code = _ensure_non_stock_item(
-					"CUST-SUPPLIED-PART",
-					"Customer Supplied Part",
-					unit_uom,
-					ctx["existing_uoms"],
-				)
-				si.append("items", {
-					"item_code": cust_item_code,
-					"item_name": f"{part_name} (Customer Supplied)",
-					"description": f"{part_name} [Customer Supplied]",
-					"qty": qty or 1.0,
-					"uom": unit_uom,
-					"rate": 0.0,
-					"income_account": ctx["default_income_account"],
-					"cost_center": ctx["default_cost_center"],
-				})
-				continue
-
-			condition = p.get("part_condition") or getattr(item_doc, "part_condition", "New") or "New"
-			warranty = p.get("warranty_period") or getattr(item_doc, "warranty_period", "") or ""
-			compliance_tag = f"[{source} - {condition}"
-			if warranty:
-				compliance_tag += f" | Warranty: {warranty}"
-			compliance_tag += "]"
-			part_wh = p.get("warehouse")
-			resolved_wh = part_wh if (part_wh and part_wh in ctx["valid_warehouses"]) else ctx["default_warehouse"]
-			part_rate = flt(p.get("rate", 0.0))
-			part_uom = p.get("uom") or getattr(item_doc, "stock_uom", "Nos")
-			part_desc = f"{part_name} {compliance_tag}"
-
-			if not demo_stock_bypassed and item_code in ctx["stock_items"] and bin_dim_enabled and bin_dim_field and qty > 0:
-				wh_bucket = working_bin_stock_by_wh.setdefault(resolved_wh, {})
-				working_info = wh_bucket.get(item_code)
-				if working_info is None:
-					fetched = get_items_bin_stock_batch([item_code], warehouse=resolved_wh).get(item_code) or {}
-					working_info = {
-						**fetched,
-						"bins": [dict(b) for b in (fetched.get("bins") or [])],
-					}
-					wh_bucket[item_code] = working_info
-
-				raw_explicit_bin = p.get("bin_location")
-				explicit_bin = (
-					raw_explicit_bin.strip().upper()
-					if isinstance(raw_explicit_bin, str) and raw_explicit_bin.strip()
-					else None
-				)
-				if explicit_bin:
-					rk = (item_code, resolved_wh, explicit_bin)
-					if rk in pinned_reserved:
-						pinned_reserved[rk] = max(0.0, flt(pinned_reserved[rk] - qty, 6))
-					alloc_source = working_info
-				else:
-					adjusted_bins = []
-					for b in working_info.get("bins") or []:
-						b_code = str(b.get("bin_location") or "").strip().upper()
-						reserved = flt(pinned_reserved.get((item_code, resolved_wh, b_code), 0.0), 6)
-						usable = max(0.0, flt(flt(b.get("qty")) - reserved, 6))
-						if usable > 1e-6:
-							adjusted_bins.append({**b, "qty": usable})
-					alloc_source = {**working_info, "bins": adjusted_bins}
-
-				slices = allocate_item_bins(
-					item_code=item_code,
-					required_qty=qty,
-					bin_info=alloc_source,
-					explicit_bin=explicit_bin,
-				)
-				consume_allocated_bin_slices(working_info, slices)
-
-				for alloc_bin, alloc_qty in slices:
-					si_item: Dict[str, Any] = {
-						"item_code": item_code,
-						"item_name": part_name,
-						"description": part_desc,
-						"qty": alloc_qty,
-						"uom": part_uom,
-						"rate": part_rate,
-						"warehouse": resolved_wh,
-						"income_account": ctx["default_income_account"],
-						"cost_center": ctx["default_cost_center"],
-					}
-					if alloc_bin:
-						si_item[bin_dim_field] = alloc_bin
-					si.append("items", si_item)
-				service_gross += flt(sum(flt(alloc_qty * part_rate, 2) for _b, alloc_qty in slices), 2)
-			else:
-				si.append("items", {
-					"item_code": item_code,
-					"item_name": part_name,
-					"description": part_desc,
-					"qty": qty,
-					"uom": part_uom,
-					"rate": part_rate,
-					"warehouse": resolved_wh,
-					"income_account": ctx["default_income_account"],
-					"cost_center": ctx["default_cost_center"],
-				})
-				service_gross += flt(qty * part_rate, 2)
-
-		s_discount = max(0.0, flt(getattr(s, "discount_amount", 0), 2))
-		row_discounts_total = flt(row_discounts_total + min(s_discount, flt(service_gross, 2)), 2)
-		gross_items_total = flt(gross_items_total + service_gross, 2)
-
-	shop_supplies_amt = max(0.0, flt(getattr(ro, "shop_supplies_amount", 0), 2))
-	if shop_supplies_amt > 0:
-		shop_item = _ensure_non_stock_item("SHOP-SUPPLIES", "Shop Supplies", unit_uom, ctx["existing_uoms"])
-		si.append("items", {
-			"item_code": shop_item,
-			"item_name": "Shop Supplies",
-			"description": "Shop Supplies & Consumables",
-			"qty": 1.0,
-			"uom": unit_uom,
-			"rate": shop_supplies_amt,
-			"income_account": ctx["default_income_account"],
-			"cost_center": ctx["default_cost_center"],
-		})
-		gross_items_total = flt(gross_items_total + shop_supplies_amt, 2)
-
-	env_fee_amt = max(0.0, flt(getattr(ro, "environmental_fee_amount", 0), 2))
-	if env_fee_amt > 0:
-		env_item = _ensure_non_stock_item(
-			"ENV-DISPOSAL-FEE",
-			"Environmental & Disposal Fee",
-			unit_uom,
-			ctx["existing_uoms"],
-		)
-		si.append("items", {
-			"item_code": env_item,
-			"item_name": "Environmental & Disposal Fee",
-			"description": "Environmental / Disposal Fee",
-			"qty": 1.0,
-			"uom": unit_uom,
-			"rate": env_fee_amt,
-			"income_account": ctx["default_income_account"],
-			"cost_center": ctx["default_cost_center"],
-		})
-		gross_items_total = flt(gross_items_total + env_fee_amt, 2)
-
-	si.set_missing_values()
-	if tax_template:
-		si.set_taxes()
-		explicit_tax_rate = (
-			flt(ro.tax_rate)
-			if (ro.tax_rate is not None and str(ro.tax_rate).strip() != "")
-			else None
-		)
-		if (
-			explicit_tax_rate is not None
-			and explicit_tax_rate > 0
-			and len(si.taxes or []) == 1
-			and si.taxes[0].charge_type == "On Net Total"
-			and flt(si.taxes[0].rate) != explicit_tax_rate
-		):
-			si.taxes[0].rate = explicit_tax_rate
-			si.taxes[0].description = f"Tax @ {explicit_tax_rate:g}%"
-	elif explicit_zero_tax:
-		si.taxes_and_charges = None
-		si.set("taxes", [])
-
-	if not si.taxes and not explicit_zero_tax:
-		hst_name = f"HST 13% - {ctx['abbr']}"
-		account_head = (
-			ctx["hst_account"]
-			or (hst_name if frappe.db.exists("Account", hst_name) else ctx["duties_and_taxes"])
-		)
-		rate = flt(ro.tax_rate) if (ro.tax_rate is not None and str(ro.tax_rate).strip() != "") else 13.0
-		si.append("taxes", {
-			"charge_type": "On Net Total",
-			"account_head": account_head,
-			"description": f"HST @ {rate}%",
-			"rate": rate,
-		})
-
-	ro_discount = max(0.0, flt(getattr(ro, "discount_amount", 0), 2))
-	total_discount = min(flt(ro_discount + row_discounts_total, 2), flt(gross_items_total, 2))
-	if total_discount > 0:
-		si.apply_discount_on = "Net Total"
-		si.discount_amount = total_discount
-
-	si.calculate_taxes_and_totals()
+	invoice_net_total = flt(si.net_total, 2)
+	invoice_total_taxes = flt(si.total_taxes_and_charges, 2)
 	invoice_total = flt(si.grand_total, 2)
 	deposit_allocated = _apply_ro_advances_to_invoice(si, ro.name, ro.customer)
 	remaining_due = max(0.0, flt(invoice_total - deposit_allocated, 2))
@@ -1192,12 +1242,12 @@ def process_ro_payment_and_release(
 	frappe.flags.ism_in_billing_operation = True
 	try:
 		si.insert()
-		if explicit_zero_tax and si.taxes_and_charges:
-			si.taxes_and_charges = None
-			si.db_set("taxes_and_charges", None, update_modified=False)
 		si.submit()
 		si.reload()
 
+		invoice_net_total = flt(si.net_total, 2)
+		invoice_total_taxes = flt(si.total_taxes_and_charges, 2)
+		invoice_total = flt(si.grand_total, 2)
 		deposit_allocated = flt(getattr(si, "total_advance", deposit_allocated), 2)
 		comp_meta = {
 			"abbr": ctx["abbr"],
@@ -1273,6 +1323,9 @@ def process_ro_payment_and_release(
 		"sales_invoice": ro.sales_invoice,
 		"payment_entry": created_pe_names[0] if created_pe_names else None,
 		"payment_entries": created_pe_names,
+		"invoice_net_total": invoice_net_total,
+		"invoice_total_taxes": invoice_total_taxes,
+		"invoice_grand_total": invoice_total,
 		"deposit_allocated": flt(deposit_allocated, 2),
 		"deposit_amount": flt(ro.deposit_amount, 2),
 		"paid_amount": flt(ro.paid_amount, 2),
@@ -1343,6 +1396,7 @@ __all__ = [
 	"on_payment_entry_cancel",
 	"on_payment_entry_submit",
 	"on_sales_invoice_cancel",
+	"preview_ro_checkout_invoice",
 	"process_ro_payment_and_release",
 	"record_ro_deposit",
 ]

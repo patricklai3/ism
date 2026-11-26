@@ -38,7 +38,6 @@ from ism.api.parts_catalog import (
 	search_service_packages as _search_service_packages_impl,
 )
 from ism.api.parts_procurement import (
-	_apply_purchase_tax_template,
 	_build_purchase_item_row,
 	_coerce_bool_param,
 	_create_purchase_order,
@@ -75,7 +74,6 @@ __all__ = [
 	"LHRH_PATTERN",
 	"LH_ONLY_PATTERN",
 	"RH_ONLY_PATTERN",
-	"_apply_purchase_tax_template",
 	"_attach_part_to_service_package",
 	"_backfill_existing_item_fields",
 	"_build_purchase_item_row",

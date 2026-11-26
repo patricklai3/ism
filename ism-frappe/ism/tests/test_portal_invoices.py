@@ -68,7 +68,6 @@ class TestPortalInvoices(ISMTestCase):
 			"odometer_in": 45000,
 			"approval_status": "Approved",
 			"status": status,
-			"tax_rate": 13.0,
 			"services": [
 				{
 					"service_title": "Brake Inspection",
