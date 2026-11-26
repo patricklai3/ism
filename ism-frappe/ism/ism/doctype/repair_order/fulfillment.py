@@ -14,6 +14,7 @@ from ism.api._validation import escape_like
 from ism.api.parts import _resolve_default_warehouse as get_default_warehouse
 from ism.api.parts import get_items_available_stock_batch
 from ism.api.sms import dispatch_sms
+from ism.ism.doctype.repair_order.pricing import _is_customer_supplied_part, assert_ro_not_terminal
 from ism.permissions import get_employee_for_user
 from ism.scheduling.time_utils import calculate_net_working_session
 from ism.utils.demo_mode import is_demo_mode
@@ -103,9 +104,11 @@ def check_ro_parts_stock_availability(ro) -> tuple[bool, List[Dict[str, Any]]]:
 	if not approved_services:
 		return True, []
 
-	wh = get_default_warehouse(ro.company)
-	deficit_items: List[Dict[str, Any]] = []
-	raw_item_reqs: Dict[str, float] = {}
+	default_wh = get_default_warehouse(ro.company)
+	deficit_items: list[dict[str, Any]] = []
+	parsed_parts: list[tuple[str, str | None, Any, float]] = []
+	candidate_codes: set[str] = set()
+	candidate_whs: set[str] = set()
 	for s in approved_services:
 		parts = s.parts
 		if isinstance(parts, str):
@@ -116,37 +119,71 @@ def check_ro_parts_stock_availability(ro) -> tuple[bool, List[Dict[str, Any]]]:
 		for p in parts or []:
 			if not isinstance(p, dict):
 				continue
-			code = p.get("item_code")
-			if code:
-				raw_item_reqs[code] = raw_item_reqs.get(code, 0.0) + flt(p.get("qty", 1.0))
+			raw_source = p.get("part_source")
+			if _is_customer_supplied_part(raw_source):
+				continue
+			code = str(p.get("item_code") or "").strip()
+			if not code:
+				continue
+			qty = flt(p.get("qty", 1.0))
+			if qty <= 0:
+				continue
+			part_wh = p.get("warehouse")
+			parsed_parts.append((code, part_wh, raw_source, qty))
+			candidate_codes.add(code)
+			if part_wh and isinstance(part_wh, str):
+				candidate_whs.add(part_wh)
 
-	if not raw_item_reqs:
+	if not candidate_codes:
 		return True, []
 
 	stock_items = set(
 		frappe.get_all(
 			"Item",
-			filters={"name": ["in", list(raw_item_reqs.keys())], "is_stock_item": 1},
+			filters={"name": ["in", list(candidate_codes)], "is_stock_item": 1},
 			pluck="name",
 		)
 	)
-	item_reqs = {code: qty for code, qty in raw_item_reqs.items() if code in stock_items}
-	if not item_reqs:
+	if not stock_items:
 		return True, []
 
-	avail_map = get_items_available_stock_batch(list(item_reqs.keys()), wh, ro.name)
-	for code, req_qty in item_reqs.items():
-		avail_info = avail_map.get(code, {})
-		avail_qty = flt(avail_info.get("available_qty", 0.0))
-		if avail_qty < req_qty:
-			deficit_items.append({
-				"item_code": code,
-				"required_qty": req_qty,
-				"available_qty": avail_qty,
-				"actual_qty": flt(avail_info.get("actual_qty", 0.0)),
-				"committed_qty": flt(avail_info.get("committed_qty", 0.0)),
-				"deficit": req_qty - avail_qty,
-			})
+	valid_warehouses: set[str] = set()
+	if candidate_whs:
+		wh_filters: dict[str, Any] = {"name": ["in", list(candidate_whs)], "is_group": 0, "disabled": 0}
+		if ro.company:
+			wh_filters["company"] = ro.company
+		valid_warehouses = set(frappe.get_all("Warehouse", filters=wh_filters, pluck="name"))
+
+	reqs_by_wh: dict[str | None, dict[str, float]] = {}
+	for code, part_wh, raw_source, qty in parsed_parts:
+		if code not in stock_items:
+			continue
+		item_doc = frappe.get_cached_doc("Item", code)
+		source = raw_source or getattr(item_doc, "part_source", "OEM") or "OEM"
+		if _is_customer_supplied_part(source):
+			continue
+		resolved_wh = part_wh if (part_wh and part_wh in valid_warehouses) else default_wh
+		wh_reqs = reqs_by_wh.setdefault(resolved_wh, {})
+		wh_reqs[code] = flt(wh_reqs.get(code, 0.0) + qty, 6)
+
+	if not reqs_by_wh:
+		return True, []
+
+	for wh, item_reqs in reqs_by_wh.items():
+		avail_map = get_items_available_stock_batch(list(item_reqs.keys()), wh, ro.name)
+		for code, req_qty in item_reqs.items():
+			avail_info = avail_map.get(code, {})
+			avail_qty = flt(avail_info.get("available_qty", 0.0))
+			if avail_qty < req_qty - 1e-9:
+				deficit_items.append({
+					"item_code": code,
+					"warehouse": wh,
+					"required_qty": req_qty,
+					"available_qty": avail_qty,
+					"actual_qty": flt(avail_info.get("actual_qty", 0.0)),
+					"committed_qty": flt(avail_info.get("committed_qty", 0.0)),
+					"deficit": req_qty - avail_qty,
+				})
 
 	return len(deficit_items) == 0, deficit_items
 
@@ -445,6 +482,7 @@ def recalculate_ro_time_logs(ro) -> None:
 def pick_up_ro_vehicle(ro) -> Dict[str, Any]:
 	"""Technician pulls vehicle from lot into service bay."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("pick up vehicle"))
 	has_approved = any(s.status == "Approved" for s in ro.services) or ro.approval_status == "Approved"
 	if ro.approval_status not in ["Approved", "Partially Approved"] or not has_approved:
 		frappe.throw(
@@ -519,6 +557,7 @@ def pick_up_ro_vehicle(ro) -> Dict[str, Any]:
 def park_ro_vehicle(ro, odometer_out=None, require_odometer=False, temporary=False) -> Dict[str, Any]:
 	"""Technician parks vehicle back in lot (final drop-off or temporary mid-job park)."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("park vehicle"))
 	parsed_odo = _parse_and_validate_odometer_out(
 		ro,
 		odometer_out,
