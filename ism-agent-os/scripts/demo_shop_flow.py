@@ -40,7 +40,7 @@ def run_demo(
 		print("Dry-run preview (pass --live to execute against configured Frappe site):")
 		templates = [
 			"1. ism-agent-os status --date {{metadata.target_date}} -> Inspect active bays ({{bays.main_lift}}) & technicians",
-			"2. ism-agent-os quote --customer '{{customers.retail_1}}' --vehicle {{vehicles.veh_model3_liam}} ... -> Create Draft Estimate RO with 13% HST",
+			"2. ism-agent-os quote --customer '{{customers.retail_1}}' --vehicle {{vehicles.veh_model3_liam}} ... -> Create Draft Estimate RO (pre-tax)",
 			"3. ism-agent-os amend-quote ... -> Append additional service operation",
 			"4. ism-agent-os send-approval ... -> Dispatch 48h SMS/link approval",
 			"5. ism-agent-os slots --date {{metadata.target_date}} --bay '{{bays.main_lift}}' -> Query dual-resource bay & tech capacity",

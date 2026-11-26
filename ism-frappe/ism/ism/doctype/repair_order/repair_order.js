@@ -335,30 +335,63 @@ function open_record_deposit_dialog(frm) {
 }
 
 function open_checkout_release_dialog(frm) {
-	const grand_total = ro_flt(frm.doc.grand_total || 0, 2);
-	const paid_so_far = ro_flt(frm.doc.paid_amount || 0, 2);
-	const deposit_amount = ro_flt(frm.doc.deposit_amount || 0, 2);
+	frm.call({
+		method: "get_checkout_preview",
+		doc: frm.doc,
+		freeze: true,
+		freeze_message: __("Calculating invoice totals..."),
+		callback: (r) => {
+			if (r.exc || !r.message) return;
+			_show_checkout_release_dialog(frm, r.message);
+		},
+	});
+}
+
+function _show_checkout_release_dialog(frm, preview) {
+	const currency = preview.currency || frm.doc.currency;
+	const net_total = ro_flt(preview.net_total || 0, 2);
+	const total_taxes = ro_flt(preview.total_taxes_and_charges || 0, 2);
+	const grand_total = ro_flt(preview.grand_total || 0, 2);
+	const deposit_applied = ro_flt(preview.unallocated_deposits || 0, 2);
 	const remaining = ro_flt(
-		frm.doc.outstanding_amount != null
-			? frm.doc.outstanding_amount
-			: Math.max(0, grand_total - paid_so_far),
+		preview.remaining_balance != null
+			? preview.remaining_balance
+			: Math.max(0, grand_total - deposit_applied),
 		2
 	);
 
+	const tax_rows = Array.isArray(preview.taxes) ? preview.taxes : [];
+	const tax_breakdown_html = tax_rows.length
+		? tax_rows
+				.map((t) => {
+					const desc = frappe.utils.escape_html(t.description || __("Tax"));
+					const amt = format_currency(ro_flt(t.tax_amount || 0, 2), currency);
+					return `<div class="d-flex justify-content-between small text-muted"><span>${desc}</span><span>${amt}</span></div>`;
+				})
+				.join("")
+		: `<div class="d-flex justify-content-between small text-muted"><span>${__("Taxes")}</span><span>${format_currency(total_taxes, currency)}</span></div>`;
+
 	const summary_html = `
 		<div class="p-3 mb-3 rounded" style="background: var(--bg-light-gray); border: 1px solid var(--border-color);">
+			<div class="mb-2 pb-2" style="border-bottom: 1px solid var(--border-color);">
+				<div class="d-flex justify-content-between small">
+					<span class="text-muted">${__("Subtotal (Pre-Tax)")}</span>
+					<span class="font-weight-bold">${format_currency(net_total, currency)}</span>
+				</div>
+				${tax_breakdown_html}
+			</div>
 			<div class="row text-center">
 				<div class="col-4">
-					<div class="text-muted small">${__("Grand Total")}</div>
-					<div class="font-weight-bold">${format_currency(grand_total, frm.doc.currency)}</div>
+					<div class="text-muted small">${__("Invoice Grand Total")}</div>
+					<div class="font-weight-bold">${format_currency(grand_total, currency)}</div>
 				</div>
 				<div class="col-4">
-					<div class="text-muted small">${__("Deposit / Paid")}</div>
-					<div class="font-weight-bold text-success">${format_currency(Math.max(paid_so_far, deposit_amount), frm.doc.currency)}</div>
+					<div class="text-muted small">${__("Deposit Applied")}</div>
+					<div class="font-weight-bold text-success">${format_currency(deposit_applied, currency)}</div>
 				</div>
 				<div class="col-4">
 					<div class="text-muted small">${__("Remaining Balance")}</div>
-					<div class="font-weight-bold text-primary">${format_currency(remaining, frm.doc.currency)}</div>
+					<div class="font-weight-bold text-primary">${format_currency(remaining, currency)}</div>
 				</div>
 			</div>
 		</div>
@@ -1305,11 +1338,6 @@ frappe.ui.form.on("Repair Order", {
 				query: "ism.api.tesla.query_service_packages_for_vehicle",
 				filters: { vehicle: frm.doc.vehicle },
 			};
-		});
-
-		frm.set_query("taxes_and_charges", () => {
-			if (!frm.doc.company) return {};
-			return { filters: { company: frm.doc.company } };
 		});
 	},
 

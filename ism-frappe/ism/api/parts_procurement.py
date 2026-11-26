@@ -368,19 +368,7 @@ def _build_purchase_item_row(item_input, target_wh, include_schedule_date=False)
 	return row
 
 
-def _apply_purchase_tax_template(doc, tax_template):
-	if not tax_template:
-		return
-	doc.taxes_and_charges = tax_template
-	from erpnext.controllers.accounts_controller import get_taxes_and_charges
-
-	taxes = get_taxes_and_charges("Purchase Taxes and Charges Template", tax_template)
-	doc.set("taxes", [])
-	for tax_row in taxes:
-		doc.append("taxes", tax_row)
-
-
-def _create_purchase_order(ro_name, company, supplier, items, target_wh, po_tax_template, should_submit):
+def _create_purchase_order(ro_name, company, supplier, items, target_wh, should_submit):
 	po = frappe.new_doc("Purchase Order")
 	po.company = company
 	po.supplier = supplier
@@ -393,11 +381,11 @@ def _create_purchase_order(ro_name, company, supplier, items, target_wh, po_tax_
 	for it in items:
 		po.append("items", _build_purchase_item_row(it, target_wh, include_schedule_date=True))
 
-	_apply_purchase_tax_template(po, po_tax_template)
-
 	if hasattr(po, "disable_rounded_total"):
 		po.disable_rounded_total = 1
 	po.set_missing_values()
+	if not po.get("taxes"):
+		po.set_taxes()
 	po.calculate_taxes_and_totals()
 	po.insert()
 	if should_submit:
@@ -563,13 +551,10 @@ def submit_procurement_orders(repair_order=None, parts_data=None, submit=True, c
 	for item_doc in item_docs_to_save:
 		item_doc.save()
 
-	from ism.setup import get_or_create_default_purchase_tax_template
-
-	po_tax_template = get_or_create_default_purchase_tax_template(resolved_company)
 	ro_name = ro.name if ro else None
 
 	created_pos = [
-		_create_purchase_order(ro_name, resolved_company, sup, items, target_wh, po_tax_template, should_submit)
+		_create_purchase_order(ro_name, resolved_company, sup, items, target_wh, should_submit)
 		for sup, items in po_parts_by_supplier.items()
 	]
 	created_rfqs = []
@@ -1055,10 +1040,6 @@ def create_purchase_invoice(
 			pi.set("items", filtered_rows)
 
 		resolved_company = po.company
-		if not pi.get("taxes"):
-			from ism.setup import get_or_create_default_purchase_tax_template
-
-			_apply_purchase_tax_template(pi, get_or_create_default_purchase_tax_template(resolved_company))
 	else:
 		if not isinstance(parts_data, list) or not parts_data:
 			frappe.throw(_("No parts selected for Purchase Invoice."), frappe.ValidationError)
@@ -1122,10 +1103,6 @@ def create_purchase_invoice(
 				row_payload[dim_field or "bin_location"] = item["bin_location"]
 			pi.append("items", row_payload)
 
-		from ism.setup import get_or_create_default_purchase_tax_template
-
-		_apply_purchase_tax_template(pi, get_or_create_default_purchase_tax_template(resolved_company))
-
 	pi.update_stock = 1 if should_update_stock else 0
 	if hasattr(pi, "disable_rounded_total"):
 		pi.disable_rounded_total = 1
@@ -1136,6 +1113,8 @@ def create_purchase_invoice(
 		pi.bill_date = getdate(bill_date_str)
 
 	pi.set_missing_values()
+	if not pi.get("taxes"):
+		pi.set_taxes()
 	pi.calculate_taxes_and_totals()
 
 	resolved_bins: list[Optional[str]] = [None] * len(pi.get("items") or [])

@@ -101,15 +101,14 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(parts_data[1]["item_code"], part2.name)
 		self.assertEqual(flt(parts_data[1]["amount"]), 40.0)
 
-		# Service total: 180 (labor) + 120 (parts) = 300.0
+		# Service total: 180 (labor) + 120 (parts) = 300.0 (Repair Order is strictly pre-tax)
 		self.assertEqual(flt(service.total_amount), 300.0)
 		self.assertEqual(flt(ro.net_total), 300.0)
-
-		# Tax calculation: 13% Ontario HST -> 300 * 0.13 = 39.00, grand_total = 339.00
-		expected_tax = flt(300.0 * 0.13, 2)
-		expected_grand = flt(300.0 + expected_tax, 2)
-		self.assertEqual(flt(ro.total_taxes_and_charges), expected_tax)
-		self.assertEqual(flt(ro.grand_total), expected_grand)
+		self.assertEqual(flt(ro.grand_total), 300.0)
+		ro_meta = frappe.get_meta("Repair Order")
+		self.assertIsNone(ro_meta.get_field("tax_rate"))
+		self.assertIsNone(ro_meta.get_field("taxes_and_charges"))
+		self.assertIsNone(ro_meta.get_field("total_taxes_and_charges"))
 
 	def test_get_service_package_details_rpc(self):
 		part = self.create_test_item(item_code="PART-FILT-1", is_stock_item=0, standard_rate=35)
@@ -386,12 +385,13 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(si.outstanding_amount), 0.0)
 		self.assertEqual(si.update_stock, 1)
 
-		# Verify 13% HST sales tax is applied to the sales invoice
+		# Verify ERPNext vanilla Sales Tax is applied on Sales Invoice while RO stays strictly pre-tax
 		self.assertEqual(flt(si.net_total), flt(ro.net_total))
-		self.assertEqual(flt(si.total_taxes_and_charges), flt(ro.total_taxes_and_charges))
-		self.assertEqual(flt(si.grand_total), flt(ro.grand_total))
+		self.assertEqual(flt(ro.grand_total), flt(ro.net_total))
 		self.assertGreater(len(si.taxes), 0)
 		self.assertEqual(flt(si.taxes[0].rate), 13.0)
+		self.assertEqual(flt(si.total_taxes_and_charges), flt(ro.net_total * 0.13, 2))
+		self.assertEqual(flt(si.grand_total), flt(ro.net_total + si.total_taxes_and_charges, 2))
 
 		# Verify items on Sales Invoice contain both labor and nested parts
 		item_codes = [item.item_code for item in si.items]
@@ -1244,7 +1244,7 @@ class TestRepairOrder(ISMTestCase):
 		self.assertIn(self.vehicle.name, link_values)
 
 	def test_default_tax_rate_and_hst_sales_invoice(self):
-		"""Verify new Repair Order defaults to 13% tax and bills Sales Invoice with 13% HST."""
+		"""Verify Repair Order stays strictly pre-tax while checkout preview and Sales Invoice auto-fetch ERPNext tax."""
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -1263,14 +1263,31 @@ class TestRepairOrder(ISMTestCase):
 		ro.insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.tax_rate), 13.0)
-		self.assertTrue(bool(ro.taxes_and_charges))
 		self.assertEqual(flt(ro.net_total), 100.0)
-		self.assertEqual(flt(ro.total_taxes_and_charges), 13.0)
-		self.assertEqual(flt(ro.grand_total), 113.0)
+		self.assertEqual(flt(ro.grand_total), 100.0)
+
+		# Dry-run checkout preview computes ERPNext taxes in-memory without writing any Sales Invoice
+		si_count_before = frappe.db.count("Sales Invoice")
+		preview = ro.get_checkout_preview()
+		self.assertEqual(frappe.db.count("Sales Invoice"), si_count_before)
+		self.assertEqual(flt(preview["net_total"]), 100.0)
+		self.assertEqual(flt(preview["total_taxes_and_charges"]), 13.0)
+		self.assertEqual(flt(preview["grand_total"]), 113.0)
+		self.assertEqual(flt(preview["remaining_balance"]), 113.0)
+		self.assertEqual(len(preview["taxes"]), 1)
+		self.assertEqual(flt(preview["taxes"][0]["rate"]), 13.0)
 
 		res = ro.process_payment_and_release(payment_method="Cash", odometer_out=60010)
 		self.assertEqual(res.get("status"), "success")
+		self.assertEqual(flt(res.get("invoice_net_total")), 100.0)
+		self.assertEqual(flt(res.get("invoice_total_taxes")), 13.0)
+		self.assertEqual(flt(res.get("invoice_grand_total")), 113.0)
+
+		ro.reload()
+		self.assertEqual(flt(ro.net_total), 100.0)
+		self.assertEqual(flt(ro.grand_total), 100.0)
+		self.assertEqual(flt(ro.paid_amount), 113.0)
+		self.assertEqual(flt(ro.outstanding_amount), 0.0)
 
 		si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
 		self.assertEqual(flt(si.net_total), 100.0)
@@ -1502,7 +1519,7 @@ class TestRepairOrder(ISMTestCase):
 		ro.save(ignore_permissions=True)
 		ro.park_vehicle(odometer_out=30020)
 		ro.reload()
-		rel_res = ro.process_payment_and_release(paid_amount=ro.grand_total, odometer_out=30020)
+		rel_res = ro.process_payment_and_release(odometer_out=30020)
 		self.assertEqual(rel_res.get("status"), "success")
 		self.assertEqual(ro.status, "Closed / Released")
 
@@ -1823,13 +1840,12 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(ro.services[0].total_amount), 100.0)
 
 	def test_process_payment_and_release_guards_and_zero_tax(self):
-		"""Verify payment/release validates odometer_out, paid_amount, duplicate release, and tax_rate=0."""
+		"""Verify payment/release validates odometer_out, paid_amount, duplicate release, and applies zero tax when ERPNext has no tax configured."""
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
 			"vehicle": self.vehicle.name,
 			"odometer_in": 55000,
-			"tax_rate": 0,
 			"approval_status": "Approved",
 			"status": "Work Completed",
 			"services": [
@@ -1843,33 +1859,48 @@ class TestRepairOrder(ISMTestCase):
 		}).insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.tax_rate), 0.0)
-		self.assertIsNone(ro.taxes_and_charges)
-		self.assertEqual(flt(ro.total_taxes_and_charges), 0.0)
+		self.assertEqual(flt(ro.net_total), 100.0)
 		self.assertEqual(flt(ro.grand_total), 100.0)
 
-		for bad_odo in ("not-a-number", True, -5):
+		savepoint = "test_zero_erpnext_sales_tax"
+		frappe.db.savepoint(savepoint)
+		try:
+			tbl = frappe.qb.DocType("Sales Taxes and Charges Template")
+			frappe.qb.update(tbl).set(tbl.disabled, 1).set(tbl.is_default, 0).where(
+				tbl.company == ro.company
+			).run()
+			frappe.db.delete("Tax Rule", {"company": ro.company, "tax_type": "Sales"})
+
+			preview = ro.get_checkout_preview()
+			self.assertEqual(flt(preview["net_total"]), 100.0)
+			self.assertEqual(flt(preview["total_taxes_and_charges"]), 0.0)
+			self.assertEqual(flt(preview["grand_total"]), 100.0)
+			self.assertEqual(preview["taxes"], [])
+
+			for bad_odo in ("not-a-number", True, -5):
+				with self.assertRaises(frappe.ValidationError):
+					ro.process_payment_and_release(payment_method="Cash", odometer_out=bad_odo)
+
 			with self.assertRaises(frappe.ValidationError):
-				ro.process_payment_and_release(payment_method="Cash", odometer_out=bad_odo)
+				ro.process_payment_and_release(payment_method="Cash", paid_amount=-10, odometer_out=55010)
 
-		with self.assertRaises(frappe.ValidationError):
-			ro.process_payment_and_release(payment_method="Cash", paid_amount=-10, odometer_out=55010)
+			with self.assertRaises(frappe.ValidationError):
+				ro.process_payment_and_release(payment_method="Cash", paid_amount=150, odometer_out=55010)
 
-		with self.assertRaises(frappe.ValidationError):
-			ro.process_payment_and_release(payment_method="Cash", paid_amount=150, odometer_out=55010)
+			res = ro.process_payment_and_release(payment_method="Cash", paid_amount=100.0, odometer_out=55010)
+			self.assertEqual(res.get("status"), "success")
 
-		res = ro.process_payment_and_release(payment_method="Cash", paid_amount=100.0, odometer_out=55010)
-		self.assertEqual(res.get("status"), "success")
+			ro.reload()
+			si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
+			self.assertEqual(flt(si.net_total), 100.0)
+			self.assertEqual(flt(si.total_taxes_and_charges), 0.0)
+			self.assertEqual(flt(si.grand_total), 100.0)
+			self.assertEqual(len(si.taxes), 0)
 
-		ro.reload()
-		si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
-		self.assertEqual(flt(si.net_total), 100.0)
-		self.assertEqual(flt(si.total_taxes_and_charges), 0.0)
-		self.assertEqual(flt(si.grand_total), 100.0)
-		self.assertEqual(len(si.taxes), 0)
-
-		with self.assertRaises(frappe.ValidationError):
-			ro.process_payment_and_release(payment_method="Cash", paid_amount=100.0, odometer_out=55020)
+			with self.assertRaises(frappe.ValidationError):
+				ro.process_payment_and_release(payment_method="Cash", paid_amount=100.0, odometer_out=55020)
+		finally:
+			frappe.db.rollback(save_point=savepoint)
 
 	def test_filtered_vehicles_and_search_respect_user_permissions(self):
 		"""Verify get_filtered_vehicles and build_vehicle_search_results enforce Customer User Permissions."""
@@ -2131,14 +2162,13 @@ class TestRepairOrder(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			ro.save(ignore_permissions=True)
 
-	def test_explicit_nonzero_tax_rate_overrides_default_template_on_sales_invoice(self):
-		"""Verify explicit non-zero ro.tax_rate aligns single-row Sales Invoice tax rate and totals."""
+	def test_customer_tax_rule_applied_by_vanilla_erpnext_on_sales_invoice(self):
+		"""Verify ERPNext customer-specific Tax Rules apply automatically on checkout preview and Sales Invoice."""
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
 			"vehicle": self.vehicle.name,
 			"odometer_in": 61000,
-			"tax_rate": 5.0,
 			"approval_status": "Approved",
 			"status": "Work Completed",
 			"services": [
@@ -2152,24 +2182,70 @@ class TestRepairOrder(ISMTestCase):
 		}).insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.tax_rate), 5.0)
-		self.assertTrue(bool(ro.taxes_and_charges))
 		self.assertEqual(flt(ro.net_total), 100.0)
-		self.assertEqual(flt(ro.total_taxes_and_charges), 5.0)
-		self.assertEqual(flt(ro.grand_total), 105.0)
+		self.assertEqual(flt(ro.grand_total), 100.0)
 
-		res = ro.process_payment_and_release(payment_method="Cash", paid_amount=105.0, odometer_out=61010)
-		self.assertEqual(res.get("status"), "success")
+		tax_account = (
+			frappe.db.get_value("Account", {"company": ro.company, "account_type": "Tax", "is_group": 0}, "name")
+			or frappe.db.get_value("Account", {"company": ro.company, "root_type": "Liability", "is_group": 0}, "name")
+		)
+		self.assertTrue(tax_account)
 
-		ro.reload()
-		si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
-		self.assertEqual(flt(si.net_total), 100.0)
-		self.assertEqual(flt(si.total_taxes_and_charges), 5.0)
-		self.assertEqual(flt(si.grand_total), 105.0)
-		self.assertEqual(flt(si.outstanding_amount), 0.0)
-		self.assertEqual(len(si.taxes), 1)
-		self.assertEqual(flt(si.taxes[0].rate), 5.0)
-		self.assertIn("5%", si.taxes[0].description or "")
+		savepoint = "test_customer_5pct_tax_rule"
+		frappe.db.savepoint(savepoint)
+		try:
+			gst_tmpl = frappe.get_doc({
+				"doctype": "Sales Taxes and Charges Template",
+				"title": f"{TEST_PREFIX}5% GST",
+				"company": ro.company,
+				"is_default": 0,
+				"disabled": 0,
+				"taxes": [
+					{
+						"charge_type": "On Net Total",
+						"account_head": tax_account,
+						"rate": 5.0,
+						"description": "GST @ 5%",
+					}
+				],
+			}).insert(ignore_permissions=True)
+
+			frappe.get_doc({
+				"doctype": "Tax Rule",
+				"tax_type": "Sales",
+				"company": ro.company,
+				"customer": self.customer.name,
+				"sales_tax_template": gst_tmpl.name,
+				"priority": 100,
+				"from_date": "2020-01-01",
+				"use_for_shopping_cart": 0,
+			}).insert(ignore_permissions=True)
+
+			preview = ro.get_checkout_preview()
+			self.assertEqual(flt(preview["net_total"]), 100.0)
+			self.assertEqual(flt(preview["total_taxes_and_charges"]), 5.0)
+			self.assertEqual(flt(preview["grand_total"]), 105.0)
+			self.assertEqual(len(preview["taxes"]), 1)
+			self.assertEqual(flt(preview["taxes"][0]["rate"]), 5.0)
+
+			res = ro.process_payment_and_release(payment_method="Cash", paid_amount=105.0, odometer_out=61010)
+			self.assertEqual(res.get("status"), "success")
+
+			ro.reload()
+			self.assertEqual(flt(ro.grand_total), 100.0)
+			self.assertEqual(flt(ro.paid_amount), 105.0)
+			self.assertEqual(flt(ro.outstanding_amount), 0.0)
+
+			si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
+			self.assertEqual(flt(si.net_total), 100.0)
+			self.assertEqual(flt(si.total_taxes_and_charges), 5.0)
+			self.assertEqual(flt(si.grand_total), 105.0)
+			self.assertEqual(flt(si.outstanding_amount), 0.0)
+			self.assertEqual(len(si.taxes), 1)
+			self.assertEqual(flt(si.taxes[0].rate), 5.0)
+		finally:
+			frappe.db.rollback(save_point=savepoint)
+
 
 	def test_repair_order_and_time_log_lookup_indexes(self):
 		"""Verify CH-623 lookup indexes on Repair Order.sales_invoice and Repair Order Time Log."""

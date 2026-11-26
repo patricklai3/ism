@@ -1193,67 +1193,13 @@ class TestPartsManagement(ISMTestCase):
 		self.assertIn("available_qty", res[p1["item_code"]])
 		self.assertIn("committed_qty", res[p1["item_code"]])
 
-	def test_default_13_percent_tax_profiles_and_rules(self):
-		"""Verify 13% HST Sales & Purchase templates, item tax template, and Tax Rules are created and set as default."""
-		from ism.setup import (
-			setup_default_taxes_and_payments,
-			get_or_create_default_purchase_tax_template,
-			get_or_create_default_sales_tax_template,
-		)
-		setup_default_taxes_and_payments()
+	def test_setup_does_not_seed_or_modify_erpnext_taxes(self):
+		"""Verify setup_default_modes_of_payment seeds Debit / Interac without creating or altering any ERPNext tax records."""
+		from ism.setup import setup_default_modes_of_payment
 
 		company = self._get_company()
 
-		# Sales Template
-		s_tmpl = get_or_create_default_sales_tax_template(company)
-		self.assertTrue(s_tmpl)
-		self.assertIn("13", s_tmpl)
-		self.assertEqual(frappe.db.get_value("Sales Taxes and Charges Template", s_tmpl, "is_default"), 1)
-
-		# Purchase Template
-		p_tmpl = get_or_create_default_purchase_tax_template(company)
-		self.assertTrue(p_tmpl)
-		self.assertIn("13", p_tmpl)
-		self.assertEqual(frappe.db.get_value("Purchase Taxes and Charges Template", p_tmpl, "is_default"), 1)
-
-		# Tax Rules
-		sales_rules = frappe.get_all(
-			"Tax Rule",
-			filters={"company": company, "tax_type": "Sales", "customer": ["in", ["", None]]},
-		)
-		self.assertTrue(len(sales_rules) > 0)
-
-		purchase_rules = frappe.get_all(
-			"Tax Rule",
-			filters={"company": company, "tax_type": "Purchase", "supplier": ["in", ["", None]]},
-		)
-		self.assertTrue(len(purchase_rules) > 0)
-
-		# Accounts Settings
-		self.assertEqual(
-			frappe.db.get_single_value("Accounts Settings", "add_taxes_from_taxes_and_charges_template"),
-			1,
-		)
-
-	def test_existing_company_tax_setup_preserved_without_override(self):
-		"""Verify existing company tax templates, Tax Rules, and Accounts Settings are preserved untouched."""
-		from ism.setup import (
-			get_or_create_default_purchase_tax_template,
-			get_or_create_default_sales_tax_template,
-			setup_default_taxes_and_payments,
-		)
-
-		company = self._get_company()
-		abbr = frappe.db.get_value("Company", company, "abbr") or company
-		default_hst_name = f"13% HST - {abbr}"
-		tax_account = (
-			frappe.db.get_value("Account", {"company": company, "account_type": "Tax", "is_group": 0}, "name")
-			or frappe.db.get_value("Account", {"company": company, "root_type": "Liability", "is_group": 0}, "name")
-			or frappe.db.get_value("Account", {"company": company, "is_group": 0}, "name")
-		)
-		self.assertTrue(tax_account)
-
-		savepoint = "test_preserve_existing_taxes"
+		savepoint = "test_setup_never_touches_taxes"
 		frappe.db.savepoint(savepoint)
 		try:
 			for dt_name in ("Sales Taxes and Charges Template", "Purchase Taxes and Charges Template"):
@@ -1263,103 +1209,57 @@ class TestPartsManagement(ISMTestCase):
 				).run()
 
 			frappe.db.delete("Tax Rule", {"company": company})
-
-			had_hst_sales = bool(frappe.db.exists("Sales Taxes and Charges Template", default_hst_name))
-			had_hst_purchase = bool(frappe.db.exists("Purchase Taxes and Charges Template", default_hst_name))
-
-			custom_sales_tmpl = frappe.get_doc({
-				"doctype": "Sales Taxes and Charges Template",
-				"title": f"{TEST_PREFIX}Acct HST Sales",
-				"company": company,
-				"is_default": 1,
-				"disabled": 0,
-				"taxes": [
-					{
-						"charge_type": "On Net Total",
-						"account_head": tax_account,
-						"rate": 13.0,
-						"description": "Custom HST Sales @ 13.0%",
-					}
-				],
-			}).insert(ignore_permissions=True)
-
-			custom_purchase_tmpl = frappe.get_doc({
-				"doctype": "Purchase Taxes and Charges Template",
-				"title": f"{TEST_PREFIX}Acct HST ITC",
-				"company": company,
-				"is_default": 1,
-				"disabled": 0,
-				"taxes": [
-					{
-						"category": "Total",
-						"add_deduct_tax": "Add",
-						"charge_type": "On Net Total",
-						"account_head": tax_account,
-						"rate": 13.0,
-						"description": "Custom HST ITC @ 13.0%",
-					}
-				],
-			}).insert(ignore_permissions=True)
-
-			custom_rule = frappe.get_doc({
-				"doctype": "Tax Rule",
-				"tax_type": "Sales",
-				"company": company,
-				"sales_tax_template": custom_sales_tmpl.name,
-				"priority": 1,
-				"from_date": "2020-01-01",
-				"use_for_shopping_cart": 0,
-			}).insert(ignore_permissions=True)
-
 			frappe.db.set_single_value("Accounts Settings", "add_taxes_from_taxes_and_charges_template", 0)
 
-			setup_default_taxes_and_payments(only_if_missing=False)
-			s_res = get_or_create_default_sales_tax_template(company)
-			p_res = get_or_create_default_purchase_tax_template(company)
+			sales_before = frappe.db.count("Sales Taxes and Charges Template", {"company": company})
+			purchase_before = frappe.db.count("Purchase Taxes and Charges Template", {"company": company})
+			rules_before = frappe.db.count("Tax Rule", {"company": company})
 
-			self.assertEqual(s_res, custom_sales_tmpl.name)
-			self.assertEqual(p_res, custom_purchase_tmpl.name)
+			setup_default_modes_of_payment(only_if_missing=False)
+
+			self.assertTrue(frappe.db.exists("Mode of Payment", "Debit / Interac"))
 			self.assertEqual(
-				frappe.db.get_value("Sales Taxes and Charges Template", custom_sales_tmpl.name, "is_default"),
-				1,
+				frappe.db.count("Sales Taxes and Charges Template", {"company": company}),
+				sales_before,
 			)
 			self.assertEqual(
-				frappe.db.get_value("Purchase Taxes and Charges Template", custom_purchase_tmpl.name, "is_default"),
-				1,
+				frappe.db.count("Purchase Taxes and Charges Template", {"company": company}),
+				purchase_before,
 			)
-
-			if had_hst_sales:
-				self.assertEqual(
-					frappe.db.get_value("Sales Taxes and Charges Template", default_hst_name, "disabled"),
-					1,
-				)
-				self.assertEqual(
-					frappe.db.get_value("Sales Taxes and Charges Template", default_hst_name, "is_default"),
-					0,
-				)
-			else:
-				self.assertFalse(frappe.db.exists("Sales Taxes and Charges Template", default_hst_name))
-
-			if had_hst_purchase:
-				self.assertEqual(
-					frappe.db.get_value("Purchase Taxes and Charges Template", default_hst_name, "disabled"),
-					1,
-				)
-				self.assertEqual(
-					frappe.db.get_value("Purchase Taxes and Charges Template", default_hst_name, "is_default"),
-					0,
-				)
-			else:
-				self.assertFalse(frappe.db.exists("Purchase Taxes and Charges Template", default_hst_name))
-
 			self.assertEqual(
-				frappe.db.get_value("Tax Rule", custom_rule.name, "sales_tax_template"),
-				custom_sales_tmpl.name,
+				frappe.db.count("Tax Rule", {"company": company}),
+				rules_before,
 			)
 			self.assertEqual(
 				frappe.db.get_single_value("Accounts Settings", "add_taxes_from_taxes_and_charges_template"),
 				0,
 			)
+
+			# Also verify PO and standalone PI apply $0 tax when ERPNext has no Purchase Tax configured
+			part_code = f"{TEST_PREFIX}NOTAX_PO_{frappe.generate_hash(length=5)}"
+			self.create_test_item(part_code, is_stock_item=1, standard_rate=50.0)
+			sup_name = f"{TEST_PREFIX}NoTaxSup_{frappe.generate_hash(length=4)}"
+
+			po_res = submit_procurement_orders(
+				parts_data=[{"item_code": part_code, "qty": 2, "supplier": sup_name, "rate": 40.0}],
+				submit=True,
+				company=company,
+			)
+			po = frappe.get_doc("Purchase Order", po_res["purchase_orders"][0])
+			self.assertEqual(len(po.taxes), 0)
+			self.assertEqual(flt(po.total_taxes_and_charges), 0.0)
+			self.assertEqual(flt(po.grand_total), 80.0)
+
+			pi_res = create_purchase_invoice(
+				supplier=sup_name,
+				parts_data=[{"item_code": part_code, "qty": 1, "rate": 40.0}],
+				update_stock=False,
+				company=company,
+			)
+			pi = frappe.get_doc("Purchase Invoice", pi_res["purchase_invoice"])
+			self.assertEqual(len(pi.taxes), 0)
+			self.assertEqual(flt(pi.total_taxes_and_charges), 0.0)
+			self.assertEqual(flt(pi.grand_total), 40.0)
 		finally:
 			frappe.db.rollback(save_point=savepoint)
 			frappe.clear_cache(doctype="Accounts Settings")

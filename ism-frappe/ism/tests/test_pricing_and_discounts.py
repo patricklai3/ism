@@ -345,11 +345,8 @@ class TestPricingAndDiscounts(ISMTestCase):
 
 			self.assertEqual(flt(ro.shop_supplies_amount), 20.0)
 			self.assertEqual(flt(ro.net_total), 210.0)
-			expected_tax = flt(210.0 * 0.13, 2)
-			expected_grand = flt(210.0 + expected_tax, 2)
-			self.assertEqual(flt(ro.total_taxes_and_charges), expected_tax)
-			self.assertEqual(flt(ro.grand_total), expected_grand)
-			self.assertEqual(flt(ro.outstanding_amount), flt(expected_grand - 100.0, 2))
+			self.assertEqual(flt(ro.grand_total), 210.0)
+			self.assertEqual(flt(ro.outstanding_amount), 110.0)
 
 			# 2. Capped shop supplies (10% of 500 = 50, capped at 30)
 			ro2 = self._create_ro(
@@ -366,11 +363,10 @@ class TestPricingAndDiscounts(ISMTestCase):
 			self.assertEqual(flt(ro2.shop_supplies_amount), 30.0)
 			self.assertEqual(flt(ro2.net_total), 530.0)
 
-			# 3. Order discount exceeding subtotal + fees clamps net_total, tax, grand_total, outstanding to 0
+			# 3. Order discount exceeding subtotal + fees clamps net_total, grand_total, outstanding to 0
 			ro2.discount_amount = 1000.0
 			ro2.validate()
 			self.assertEqual(flt(ro2.net_total), 0.0)
-			self.assertEqual(flt(ro2.total_taxes_and_charges), 0.0)
 			self.assertEqual(flt(ro2.grand_total), 0.0)
 			self.assertEqual(flt(ro2.outstanding_amount), 0.0)
 

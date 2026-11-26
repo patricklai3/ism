@@ -151,7 +151,6 @@ class TestPaymentsApiE2E(ISMTestCase):
 		*,
 		status: str = "Authorized - In Progress",
 		labor_hours: float = 2.0,
-		tax_rate: float = 13.0,
 		with_token: bool = True,
 		**extra,
 	):
@@ -162,7 +161,6 @@ class TestPaymentsApiE2E(ISMTestCase):
 			"odometer_in": 42000,
 			"approval_status": "Approved",
 			"status": status,
-			"tax_rate": tax_rate,
 			"services": [
 				{
 					"service_title": "Brake & Rotor Service",
@@ -426,7 +424,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 	def test_05_submit_square_payment_guest_mock_deposit_and_invoice_balance_e2e(self):
 		"""Guest Mock deposit and invoice balance charges post ERPNext Bank PEs and update RO."""
 		# --- A. Manual Deposit E2E ---
-		ro_dep = self._create_ro(status="Authorized - In Progress", labor_hours=2.0, tax_rate=13.0)
+		ro_dep = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
 		acct_cfg = resolve_square_accounting_config(ro_dep.company)
 		payments_api.request_ro_deposit(ro_dep.name, 150.0, note="Online deposit")
 
@@ -465,7 +463,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 		self.assertEqual(ro_dep.deposit_request_status, DEPOSIT_REQ_PAID)
 
 		# --- B. Invoice Balance E2E ---
-		ro_inv = self._create_ro(status="Work Completed", labor_hours=1.0, tax_rate=13.0)
+		ro_inv = self._create_ro(status="Work Completed", labor_hours=1.0)
 		chk = ro_inv.process_payment_and_release(paid_amount=0, odometer_out=42050)
 		si_name = chk["sales_invoice"]
 		self.track("Sales Invoice", si_name)
@@ -506,7 +504,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 
 	def test_06_square_webhook_hmac_status_codes_replay_and_refund_immutability(self):
 		"""square_webhook enforces 401/400/200, reconciles pending payment, dedups replay, and alerts on refund."""
-		ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0, tax_rate=13.0)
+		ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
 		payments_api.request_ro_deposit(ro.name, 100.0, note="Webhook test deposit")
 
 		# Create a Pending transaction via mock_tok_pending

@@ -20,7 +20,7 @@ class TestBillingAndDeposits(ISMTestCase):
 		self.customer = self.create_test_customer()
 		self.vehicle = self.create_test_vehicle(customer=self.customer.name)
 
-	def _create_approved_ro(self, services=None, odometer_in=40000, tax_rate=13.0, **extra):
+	def _create_approved_ro(self, services=None, odometer_in=40000, **extra):
 		ro_dict = {
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -28,7 +28,6 @@ class TestBillingAndDeposits(ISMTestCase):
 			"odometer_in": odometer_in,
 			"approval_status": "Approved",
 			"status": "Work Completed",
-			"tax_rate": tax_rate,
 			"services": services
 			or [
 				{
@@ -77,8 +76,8 @@ class TestBillingAndDeposits(ISMTestCase):
 				}
 			]
 		)
-		# $200 + 13% HST = $226.00
-		self.assertEqual(flt(ro.grand_total, 2), 226.0)
+		# RO is strictly pre-tax ($200.00); ERPNext adds 13% HST ($26.00 -> $226.00) on Sales Invoice
+		self.assertEqual(flt(ro.grand_total, 2), 200.0)
 
 		# Validation guards
 		for bad_amount in (0, -25, True, "bad", None):
@@ -94,14 +93,14 @@ class TestBillingAndDeposits(ISMTestCase):
 		self.assertEqual(dep1["status"], "success")
 		self.assertEqual(dep1["deposit_amount"], 60.0)
 		self.assertEqual(dep1["paid_amount"], 60.0)
-		self.assertEqual(dep1["outstanding_amount"], 166.0)
+		self.assertEqual(dep1["outstanding_amount"], 140.0)
 		self.assertEqual(dep1["payment_status"], "Partially Paid")
 
 		dep2 = ro.record_deposit(amount=40.0, payment_method="Debit / Interac", reference_no="INT-DEP-2")
 		self.track("Payment Entry", dep2["payment_entry"])
 		self.assertEqual(dep2["deposit_amount"], 100.0)
 		self.assertEqual(dep2["paid_amount"], 100.0)
-		self.assertEqual(dep2["outstanding_amount"], 126.0)
+		self.assertEqual(dep2["outstanding_amount"], 100.0)
 		self.assertEqual(dep2["payment_status"], "Partially Paid")
 
 		# Create a second RO for the SAME customer and put a separate deposit on it
@@ -140,11 +139,12 @@ class TestBillingAndDeposits(ISMTestCase):
 			ro_reloaded.record_deposit(amount=25.0, payment_method="Cash")
 
 	def test_full_deposit_coverage_skips_checkout_payment_entry(self):
-		"""When advance deposits cover 100% of grand_total, checkout creates no extra Payment Entry."""
-		ro = self._create_approved_ro(tax_rate=0)
+		"""When advance deposits cover 100% of the ERPNext Sales Invoice total, checkout creates no extra Payment Entry."""
+		ro = self._create_approved_ro()
 		self.assertEqual(flt(ro.grand_total, 2), 100.0)
 
-		dep = ro.record_deposit(amount=100.0, payment_method="Cash")
+		# $100 labor + 13% ERPNext HST = $113.00 invoice total
+		dep = ro.record_deposit(amount=113.0, payment_method="Cash")
 		self.track("Payment Entry", dep["payment_entry"])
 		self.assertEqual(dep["payment_status"], "Paid")
 		self.assertEqual(dep["outstanding_amount"], 0.0)
@@ -152,10 +152,10 @@ class TestBillingAndDeposits(ISMTestCase):
 		chk = ro.process_payment_and_release(odometer_out=40010)
 		if chk.get("sales_invoice"):
 			self.track("Sales Invoice", chk["sales_invoice"])
-		self.assertEqual(chk["deposit_allocated"], 100.0)
+		self.assertEqual(chk["deposit_allocated"], 113.0)
 		self.assertEqual(chk["payment_entries"], [])
 		self.assertIsNone(chk["payment_entry"])
-		self.assertEqual(chk["paid_amount"], 100.0)
+		self.assertEqual(chk["paid_amount"], 113.0)
 		self.assertEqual(chk["outstanding_amount"], 0.0)
 		self.assertEqual(chk["payment_status"], "Paid")
 
@@ -173,11 +173,11 @@ class TestBillingAndDeposits(ISMTestCase):
 					"labor_rate": 200.0,
 				}
 			],
-			tax_rate=0,
 		)
 		dep = ro.record_deposit(amount=50.0, payment_method="Cash")
 		self.track("Payment Entry", dep["payment_entry"])
 
+		# $200 + 13% ERPNext HST = $226.00; after $50 deposit, remaining due = $176.00
 		# Underpayment rejected
 		with self.assertRaises(frappe.ValidationError):
 			ro.process_payment_and_release(
@@ -197,15 +197,15 @@ class TestBillingAndDeposits(ISMTestCase):
 			ro.process_payment_and_release(
 				odometer_out=40020,
 				payments=[
-					{"payment_method": "Cash", "amount": 150.0},
+					{"payment_method": "Cash", "amount": 176.0},
 					{"payment_method": "Debit / Interac", "amount": 0},
 				],
 			)
 
-		# Valid split tenders via JSON string: $50 deposit + $60 Cash + $90 Debit = $200
+		# Valid split tenders via JSON string: $50 deposit + $60 Cash + $116 Debit = $226
 		split_json = json.dumps([
 			{"payment_method": "Cash", "amount": 60.0, "reference_no": "SPLIT-CASH"},
-			{"payment_method": "Debit / Interac", "amount": 90.0, "reference_no": "SPLIT-DEBIT"},
+			{"payment_method": "Debit / Interac", "amount": 116.0, "reference_no": "SPLIT-DEBIT"},
 		])
 		chk = ro.process_payment_and_release(odometer_out=40020, payments=split_json)
 		if chk.get("sales_invoice"):
@@ -216,7 +216,7 @@ class TestBillingAndDeposits(ISMTestCase):
 		self.assertEqual(len(chk["payment_entries"]), 2)
 		self.assertEqual(chk["payment_entry"], chk["payment_entries"][0])
 		self.assertEqual(chk["deposit_allocated"], 50.0)
-		self.assertEqual(chk["paid_amount"], 200.0)
+		self.assertEqual(chk["paid_amount"], 226.0)
 		self.assertEqual(chk["outstanding_amount"], 0.0)
 		self.assertEqual(chk["payment_status"], "Paid")
 
@@ -225,14 +225,14 @@ class TestBillingAndDeposits(ISMTestCase):
 
 	def test_sales_invoice_cancel_and_external_payment_entry_hooks(self):
 		"""Sales Invoice on_cancel unlinks/reopens RO; external Payment Entry hooks sync RO payment state."""
-		ro = self._create_approved_ro(tax_rate=0)
-		# Checkout unpaid first ($0) so SI exists with $100 outstanding
+		ro = self._create_approved_ro()
+		# Checkout unpaid first ($0) so SI exists with $113.00 outstanding ($100 + 13% ERPNext HST)
 		chk = ro.process_payment_and_release(paid_amount=0, odometer_out=40030)
 		si_name = chk["sales_invoice"]
 		self.track("Sales Invoice", si_name)
 		ro.reload()
 		self.assertEqual(ro.payment_status, "Unpaid")
-		self.assertEqual(flt(ro.outstanding_amount, 2), 100.0)
+		self.assertEqual(flt(ro.outstanding_amount, 2), 113.0)
 
 		# External partial Payment Entry submitted against si_name
 		si = frappe.get_doc("Sales Invoice", si_name)
@@ -263,14 +263,14 @@ class TestBillingAndDeposits(ISMTestCase):
 
 		ro.reload()
 		self.assertEqual(flt(ro.paid_amount, 2), 40.0)
-		self.assertEqual(flt(ro.outstanding_amount, 2), 60.0)
+		self.assertEqual(flt(ro.outstanding_amount, 2), 73.0)
 		self.assertEqual(ro.payment_status, "Partially Paid")
 
 		# Cancel external Payment Entry -> reverts RO to Unpaid
 		pe_ext.cancel()
 		ro.reload()
 		self.assertEqual(flt(ro.paid_amount, 2), 0.0)
-		self.assertEqual(flt(ro.outstanding_amount, 2), 100.0)
+		self.assertEqual(flt(ro.outstanding_amount, 2), 113.0)
 		self.assertEqual(ro.payment_status, "Unpaid")
 
 		# Cancel Sales Invoice -> unlinks RO, reopens to Work Completed, preserves any active deposit
@@ -311,7 +311,7 @@ class TestBillingAndDeposits(ISMTestCase):
 		for pe_name in chk2.get("payment_entries") or []:
 			self.track("Payment Entry", pe_name)
 		self.assertEqual(chk2["deposit_allocated"], 30.0)
-		self.assertEqual(chk2["paid_amount"], 100.0)
+		self.assertEqual(chk2["paid_amount"], 113.0)
 		self.assertEqual(chk2["payment_status"], "Paid")
 
 		# If unlink_payment_on_cancellation_of_invoice is enabled (or after cancelling checkout PE),
@@ -340,7 +340,6 @@ class TestBillingAndDeposits(ISMTestCase):
 		part_code = f"{TEST_PREFIX}STOCK_PAD_{frappe.generate_hash(length=5)}"
 		self.create_test_item(part_code, is_stock_item=1, standard_rate=40.0)
 		ro = self._create_approved_ro(
-			tax_rate=0,
 			services=[
 				{
 					"service_title": "Front Pads",
@@ -390,7 +389,6 @@ class TestBillingAndDeposits(ISMTestCase):
 		part_code = f"{TEST_PREFIX}CUST_SUP_{frappe.generate_hash(length=5)}"
 		self.create_test_item(part_code, is_stock_item=1, standard_rate=75.0)
 		ro = self._create_approved_ro(
-			tax_rate=0,
 			services=[
 				{
 					"service_title": "Install Customer Rotor",
@@ -422,7 +420,8 @@ class TestBillingAndDeposits(ISMTestCase):
 		self.assertEqual(self._get_bin_qty(part_code, wh), 2.0)
 
 		si = frappe.get_doc("Sales Invoice", chk["sales_invoice"])
-		self.assertEqual(flt(si.grand_total, 2), 120.0)
+		self.assertEqual(flt(si.net_total, 2), 120.0)
+		self.assertEqual(flt(si.grand_total, 2), 135.60)
 		self.assertNotIn(part_code, [row.item_code for row in si.items])
 		cust_rows = [row for row in si.items if row.item_code == "CUST-SUPPLIED-PART"]
 		self.assertEqual(len(cust_rows), 1)
@@ -432,7 +431,6 @@ class TestBillingAndDeposits(ISMTestCase):
 	def test_discounts_shop_supplies_and_environmental_fees_invoice_parity(self):
 		"""Sales Invoice reflects service row discount, order discount, shop supplies, and environmental fees."""
 		ro = self._create_approved_ro(
-			tax_rate=13.0,
 			services=[
 				{
 					"service_title": "Tire & Brake Package",
@@ -491,7 +489,6 @@ class TestBillingAndDeposits(ISMTestCase):
 		part_code = f"{TEST_PREFIX}MBIN_PAD_{suffix}"
 		self.create_test_item(part_code, is_stock_item=1, standard_rate=50.0)
 		ro = self._create_approved_ro(
-			tax_rate=0,
 			services=[
 				{
 					"service_title": "Front Brake Assembly",
@@ -540,8 +537,9 @@ class TestBillingAndDeposits(ISMTestCase):
 			(bin_over, 1.0),
 			(bin_over, 2.0),
 		])
-		# Exact invoice total parity: labor ($100 + $50) + parts (5 * $50) = $400.00
-		self.assertEqual(flt(si.grand_total, 2), 400.0)
+		# Exact pre-tax parity on RO ($400.00) and ERPNext vanilla 13% HST on SI ($452.00)
+		self.assertEqual(flt(si.net_total, 2), 400.0)
+		self.assertEqual(flt(si.grand_total, 2), 452.0)
 		self.assertEqual(flt(ro.grand_total, 2), 400.0)
 
 		# Verify zero negative or leftover bin balances
@@ -562,7 +560,6 @@ class TestBillingAndDeposits(ISMTestCase):
 		legacy_code = f"{TEST_PREFIX}UNBIN_{suffix}"
 		self.create_test_item(legacy_code, is_stock_item=1, standard_rate=30.0)
 		ro_legacy = self._create_approved_ro(
-			tax_rate=0,
 			services=[
 				{
 					"service_title": "Legacy Wiper Install",
@@ -595,7 +592,6 @@ class TestBillingAndDeposits(ISMTestCase):
 		self.track("Stock Entry", se_f["stock_entry"])
 
 		ro_pin = self._create_approved_ro(
-			tax_rate=0,
 			services=[
 				{
 					"service_title": "Pinned Bin Service",

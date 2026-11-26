@@ -257,8 +257,8 @@ def validate_authorization_guards(ro) -> None:
 			"Waiting on Parts",
 		):
 			ro.status = "Pending Authorization"
-		if hasattr(ro, "_calculate_taxes_and_totals"):
-			ro._calculate_taxes_and_totals()
+		if hasattr(ro, "_calculate_totals"):
+			ro._calculate_totals()
 		if hasattr(ro, "_update_parts_waiting_status"):
 			ro._update_parts_waiting_status()
 

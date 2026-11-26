@@ -1219,6 +1219,12 @@ def checkout_repair_order(
 			data["payment_entries"] = release_res["payment_entries"]
 		if "deposit_allocated" in release_res and release_res["deposit_allocated"] is not None:
 			data["deposit_allocated"] = flt(release_res["deposit_allocated"], 2)
+		if "invoice_net_total" in release_res and release_res["invoice_net_total"] is not None:
+			data["invoice_net_total"] = flt(release_res["invoice_net_total"], 2)
+		if "invoice_total_taxes" in release_res and release_res["invoice_total_taxes"] is not None:
+			data["invoice_total_taxes"] = flt(release_res["invoice_total_taxes"], 2)
+		if "invoice_grand_total" in release_res and release_res["invoice_grand_total"] is not None:
+			data["invoice_grand_total"] = flt(release_res["invoice_grand_total"], 2)
 
 	return build_agent_envelope(
 		success=True,

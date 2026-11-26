@@ -205,8 +205,6 @@ def get_public_quote_approval(token: str) -> dict:
 		"company": _get_company_payload(doc.company),
 		"services": services_list,
 		"net_total": flt(doc.net_total),
-		"tax_rate": flt(getattr(doc, "tax_rate", 0.0)),
-		"tax_total": flt(doc.total_taxes_and_charges),
 		"grand_total": flt(doc.grand_total),
 		"cost_tolerance_percentage": flt(getattr(settings, "cost_tolerance_percentage", 0.0)),
 		"cost_tolerance_flat_amount": flt(getattr(settings, "cost_tolerance_flat_amount", 0.0)),

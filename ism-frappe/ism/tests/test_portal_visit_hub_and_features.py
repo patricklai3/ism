@@ -270,7 +270,6 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"odometer_in": 32500,
 			"status": status,
 			"approval_status": approval_status,
-			"tax_rate": 13.0,
 			"services": [
 				{
 					"service_title": "Brake Pad & Rotor Service",

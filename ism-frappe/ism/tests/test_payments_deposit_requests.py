@@ -168,7 +168,6 @@ class TestPaymentsDepositRequests(ISMTestCase):
 					"labor_rate": 100.0,
 				}
 			],
-			tax_rate=13.0,
 		)
 		remaining = flt(ro_est.grand_total) - flt(ro_est.paid_amount)
 		self.assertGreater(remaining, 0.0)
@@ -198,12 +197,10 @@ class TestPaymentsDepositRequests(ISMTestCase):
 					"labor_rate": 100.0,
 				}
 			],
-			tax_rate=13.0,
 		)
 		chk = process_ro_payment_and_release(
 			ro_inv,
 			payment_method="Debit / Interac",
-			payment_amount=flt(ro_inv.grand_total),
 			odometer_out=10500,
 			release_vehicle=False,
 		)
@@ -268,7 +265,6 @@ class TestPaymentsDepositRequests(ISMTestCase):
 						"labor_rate": 100.0,
 					}
 				],
-				tax_rate=13.0,
 			)
 
 			# 1. No Payment Due + online_payments_enabled False when Disabled

@@ -313,8 +313,6 @@ def _build_quote_section(ro_doc: Any, *, is_read_only: bool) -> dict[str, Any] |
 		"is_supplement": int(any(s.get("is_supplement") for s in services_list)),
 		"services": services_list,
 		"net_total": flt(getattr(ro_doc, "net_total", 0.0), 2),
-		"tax_rate": flt(getattr(ro_doc, "tax_rate", 0.0), 2),
-		"tax_total": flt(getattr(ro_doc, "total_taxes_and_charges", 0.0), 2),
 		"grand_total": flt(getattr(ro_doc, "grand_total", 0.0), 2),
 		"cost_tolerance_percentage": flt(getattr(settings, "cost_tolerance_percentage", 0.0), 2),
 		"cost_tolerance_flat_amount": flt(getattr(settings, "cost_tolerance_flat_amount", 0.0), 2),

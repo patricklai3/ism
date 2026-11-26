@@ -271,7 +271,7 @@ def _scenario_templates() -> list[NLScenario]:
 			category="multi_service_quote_estimate",
 			nl_prompt=(
 				"Quote {{customers.retail_1}}'s {{vehicles.veh_model3_liam}} (odometer 48,200 km) for Brake Fluid Flush (1.0h) "
-				"and Cabin Air Filter Replacement (0.5h), and give me the P80 estimated shop time and customer total with tax."
+				"and Cabin Air Filter Replacement (0.5h), and give me the P80 estimated shop time and estimated customer total."
 			),
 			expected_commands=["quote", "estimate"],
 			optimal_cli_calls=2,
@@ -468,7 +468,7 @@ def _scenario_templates() -> list[NLScenario]:
 			persona="parts",
 			wave=2,
 			tier="core",
-			notes="Standalone procure omitting --repair-order and omitting --paid-amount so full 13% HST grand_total is paid.",
+			notes="Standalone procure omitting --repair-order and omitting --paid-amount so full ERPNext grand_total is paid.",
 		),
 		NLScenario(
 			id="S28_purchase_invoice_with_stock",
