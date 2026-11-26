@@ -291,7 +291,7 @@ def get_time_calibration_inputs(
 			pkg_meta = pkg_map.get(s.get("service_package") or "")
 			explicit_group = pkg_meta.get("overlap_group") if pkg_meta else None
 			corr_code = s.get("correction_code") or (pkg_meta.get("correction_code") if pkg_meta else None)
-			grp_code, grp_label, _ = derive_overlap_group_info(corr_code, explicit_group)
+			grp_code, grp_label, _is_auto_derived = derive_overlap_group_info(corr_code, explicit_group)
 			services_by_ro.setdefault(s["parent"], []).append(
 				{
 					"name": s["name"],

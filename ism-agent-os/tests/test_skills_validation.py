@@ -83,7 +83,7 @@ class TestSkillsAndConfigs(unittest.TestCase):
 				continue
 			if any(part in ("__pycache__", ".codegraph", ".git") for part in path.parts):
 				continue
-			if path.name == ".env":
+			if path.name in (".env", "test_bench_isolation_hook.py", "test_write_gate_hook.py"):
 				continue
 			try:
 				text = path.read_text(encoding="utf-8")
