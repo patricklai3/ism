@@ -524,3 +524,112 @@ class TestMonitoringCockpit(ISMTestCase):
 		self.assertFalse(summaries["RO-CACHE-2"]["has_stock_deficit"])
 		self.assertTrue(summaries["RO-CACHE-3"]["has_stock_deficit"])
 
+	def test_monitoring_scheduling_procurement_get_list_no_20_row_truncation(self):
+		"""CH-624: P&L digest, cockpit snapshot, shop floor status, and bin stock checks pass limit_page_length=0."""
+		from unittest.mock import patch
+
+		from ism.api.agent import check_parts_stock, get_shop_floor_status
+
+		def _check_limit(doctype, kwargs, *, allow_bounded_cap=False):
+			limit = kwargs.get("limit_page_length")
+			if allow_bounded_cap:
+				self.assertTrue(
+					limit == 0 or (isinstance(limit, int) and limit >= 500),
+					f"frappe.get_list({doctype!r}) must pass limit_page_length=0 or >=500 (got {limit!r})",
+				)
+			else:
+				self.assertEqual(
+					limit,
+					0,
+					f"frappe.get_list({doctype!r}) must pass limit_page_length=0 to avoid 20-row truncation",
+				)
+
+		# 1. P&L digest (>20 Sales Invoices & >20 unbilled Repair Orders)
+		def _fake_pnl_get_list(doctype, *args, **kwargs):
+			_check_limit(doctype, kwargs)
+			if doctype == "Sales Invoice":
+				return [
+					{"name": f"SINV-{i}", "posting_date": "2026-11-20", "net_total": 100.0, "grand_total": 113.0, "outstanding_amount": 0.0}
+					for i in range(25)
+				]
+			if doctype == "Repair Order":
+				return [
+					{"name": f"RO-UB-{i}", "grand_total": 200.0, "outstanding_amount": 200.0}
+					for i in range(25)
+				]
+			return []
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_list", side_effect=_fake_pnl_get_list),
+			patch("ism.api.agent_monitoring.frappe.get_all", return_value=[]),
+		):
+			pnl = get_pnl_digest_inputs(from_date="2026-11-01", to_date="2026-11-30")
+		self.assertEqual(pnl["data"]["invoice_count"], 25)
+		self.assertAlmostEqual(pnl["data"]["net_revenue"], 2500.0, places=2)
+		self.assertEqual(pnl["data"]["unbilled_completed_count"], 25)
+		self.assertAlmostEqual(pnl["data"]["unbilled_completed_total"], 5000.0, places=2)
+
+		# 2. Cockpit snapshot (>20 Service Bays, Schedule Entries, and Active ROs)
+		def _fake_cockpit_get_list(doctype, *args, **kwargs):
+			if doctype in ("Service Bay", "Schedule Entry", "Repair Order"):
+				_check_limit(doctype, kwargs, allow_bounded_cap=(doctype == "Schedule Entry"))
+			if doctype == "Service Bay":
+				return [{"name": f"BAY-{i}", "bay_name": f"Bay {i}", "description": ""} for i in range(25)]
+			if doctype == "Schedule Entry":
+				return [
+					{"name": f"SE-{i}", "entry_type": "Repair", "status": "Confirmed", "scheduled_date": "2026-11-20", "scheduled_time": "09:00:00", "estimated_duration": 60}
+					for i in range(25)
+				]
+			if doctype == "Repair Order":
+				return [
+					{"name": f"RO-ACT-{i}", "company": self.manifest.company, "status": "Authorized - In Progress", "approval_status": "Approved"}
+					for i in range(25)
+				]
+			return []
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_list", side_effect=_fake_cockpit_get_list),
+			patch("ism.api.agent_monitoring.frappe.get_all", return_value=[]),
+			patch("ism.api.agent_monitoring._compute_batch_parts_summaries", return_value={}),
+		):
+			snap = get_cockpit_snapshot(date="2026-11-20")
+		self.assertEqual(len(snap["data"]["bays"]), 25)
+		self.assertEqual(len(snap["data"]["schedule_entries"]), 25)
+		self.assertEqual(len(snap["data"]["active_repair_orders"]), 25)
+
+		# 3. Shop floor status (>20 Bays, Schedule Entries, Active ROs)
+		def _fake_floor_get_list(doctype, *args, **kwargs):
+			_check_limit(doctype, kwargs)
+			if doctype == "Service Bay":
+				return [{"name": f"BAY-{i}", "description": ""} for i in range(25)]
+			if doctype == "Schedule Entry":
+				return [
+					{"name": f"SE-{i}", "repair_order": None, "service_bay": "BAY-0", "scheduled_time": "09:00:00", "completion_time": "10:00:00", "estimated_duration": 60, "assigned_technician": None, "status": "Confirmed"}
+					for i in range(25)
+				]
+			if doctype == "Repair Order":
+				return [{"name": f"RO-FLR-{i}", "status": "Authorized - In Progress"} for i in range(25)]
+			return []
+
+		with patch("ism.api.agent_scheduling.frappe.get_list", side_effect=_fake_floor_get_list):
+			floor = get_shop_floor_status(date="2026-11-20")
+		self.assertEqual(floor["data"]["summary"]["active_bays"], 25)
+		self.assertEqual(floor["data"]["summary"]["scheduled_appointments"], 25)
+		self.assertEqual(floor["data"]["summary"]["active_repair_orders"], 25)
+
+		# 4. Bin stock check (>20 default_bin_location Items)
+		def _fake_bin_get_list(doctype, *args, **kwargs):
+			_check_limit(doctype, kwargs)
+			return [f"ITEM-{i}" for i in range(25)]
+
+		with (
+			patch("ism.api.agent_procurement._validate_storage_bin_exists", return_value={"name": "BIN-A1", "warehouse": None}),
+			patch("ism.api.agent_procurement.frappe.has_permission", return_value=True),
+			patch("ism.api.agent_procurement.frappe.db.has_column", return_value=True),
+			patch("ism.api.agent_procurement.frappe.db.sql", return_value=[]),
+			patch("ism.api.agent_procurement.frappe.get_list", side_effect=_fake_bin_get_list),
+			patch("ism.api.agent_procurement._get_ro_parts_stock_internal", return_value={}) as mock_stock,
+		):
+			check_parts_stock(bin_location="BIN-A1")
+		self.assertEqual(len(mock_stock.call_args.kwargs["items"]), 25)
+

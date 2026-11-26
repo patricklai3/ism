@@ -53,6 +53,7 @@ from ism.api.tesla import (
 	_find_existing_service_package_name,
 	import_tesla_procedure as _import_tesla_ro_procedure,
 )
+from ism.permissions import require_manager_or_advisor
 from ism.utils.tesla_manual import parse_tesla_manual_url
 
 
@@ -203,6 +204,7 @@ def import_supplier_catalog(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Bulk ingest structured catalog items (primary) or CSV/tabular text into Item catalog."""
+	require_manager_or_advisor()
 	frappe.has_permission("Item", "create", throw=True)
 	frappe.has_permission("Item", "write", throw=True)
 	supplier = optional_str(supplier, "Supplier")
@@ -286,6 +288,7 @@ def get_component_alternates(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Return compatible OEM, aftermarket, and reconditioned alternates for a component slot or part."""
+	require_manager_or_advisor()
 	frappe.has_permission("Item", "read", throw=True)
 	service_package = optional_str(service_package, "Service Package")
 	component_slot = optional_str(component_slot, "Component Slot")
@@ -382,6 +385,7 @@ def import_tesla_procedure(
 	"""Ingest a Tesla procedure into a Service Package (or directly onto a Repair Order)."""
 	import ism.api.agent as agent_mod
 
+	require_manager_or_advisor()
 	repair_order = optional_str(repair_order, "Repair Order")
 	procedure_title = optional_str(procedure_title, "Procedure Title")
 	correction_code = optional_str(correction_code, "Correction Code")
@@ -547,6 +551,7 @@ def check_parts_stock(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Check warehouse stock availability, bin breakdown, and deficits for a Repair Order, item list, or bin."""
+	require_manager_or_advisor()
 	repair_order = optional_str(repair_order, "Repair Order")
 	company = optional_str(company, "Company")
 	filter_bin = _normalize_bin_code(bin_location, "Bin Location", required=False)
@@ -598,6 +603,7 @@ def check_parts_stock(
 				"Item",
 				filters={"default_bin_location": filter_bin, "disabled": 0},
 				pluck="name",
+				limit_page_length=0,
 			)
 			for ic in home_items:
 				if ic and ic not in discovered:
@@ -684,6 +690,7 @@ def submit_procurement_orders(
 	"""Create and submit (by default) Purchase Orders and RFQs, standalone or for a Repair Order, with optional PO payment."""
 	import ism.api.agent as agent_mod
 
+	require_manager_or_advisor()
 	clean_ro = optional_str(repair_order, "Repair Order")
 	if clean_ro:
 		ro = _get_ro_doc(clean_ro, ptype="read")
@@ -823,6 +830,7 @@ def receive_purchase_order(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Submit PO (if still Draft) and post a Purchase Receipt for a Purchase Order or un-received Purchase Invoice."""
+	require_manager_or_advisor()
 	purchase_order = optional_str(purchase_order, "Purchase Order")
 	purchase_invoice = optional_str(purchase_invoice, "Purchase Invoice")
 	uniform_bin = _normalize_bin_code(bin_location, "Bin Location", required=False)
@@ -1023,6 +1031,7 @@ def create_purchase_payment(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create and submit a supplier Payment Entry against a Purchase Order (advance) or Purchase Invoice."""
+	require_manager_or_advisor()
 	res = _create_purchase_payment_impl(
 		purchase_order=purchase_order,
 		purchase_invoice=purchase_invoice,
@@ -1076,6 +1085,7 @@ def create_purchase_invoice(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create and submit a Purchase Invoice (from PO or standalone), with optional update_stock, bin putaway, and PO advance attachment."""
+	require_manager_or_advisor()
 	parsed_parts = parse_json_arg(parts_data, None, label="parts_data") if parts_data is not None else None
 	res = _create_purchase_invoice_impl(
 		purchase_order=purchase_order,
@@ -1125,6 +1135,7 @@ def list_bin_locations(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""List active Storage Bins with optional warehouse/zone/query filters and live stock quantities."""
+	require_manager_or_advisor()
 	res = _list_bin_locations_impl(
 		warehouse=warehouse,
 		zone=zone,
@@ -1159,6 +1170,7 @@ def create_bin_location(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create a new Storage Bin location master record."""
+	require_manager_or_advisor()
 	res = _create_bin_location_impl(
 		bin_code=bin_code,
 		warehouse=warehouse,
@@ -1192,6 +1204,7 @@ def set_item_default_bin(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Assign or clear an Item's Home Bin (default_bin_location)."""
+	require_manager_or_advisor()
 	res = _set_item_default_bin_impl(item_code=item_code, bin_location=bin_location)
 	base_url = get_url()
 	urls: Dict[str, str] = {"desk": f"{base_url}/app/item/{quote(str(res['item_code']), safe='')}"}
@@ -1227,6 +1240,7 @@ def transfer_bin_stock(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Transfer stock between two Storage Bins in the same warehouse via Material Transfer Stock Entry."""
+	require_manager_or_advisor()
 	res = _transfer_bin_stock_impl(
 		from_bin=from_bin,
 		to_bin=to_bin,
@@ -1263,6 +1277,7 @@ def adjust_bin_stock(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Post a Material Receipt or Material Issue Stock Entry targeting specific Storage Bin(s)."""
+	require_manager_or_advisor()
 	res = _adjust_bin_stock_impl(
 		purpose=purpose,
 		items=items,

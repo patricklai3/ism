@@ -15,7 +15,7 @@ from frappe.utils import cint
 from ism.board.contracts import parse_ro_from_thread_key
 
 MANAGER_ROLES: frozenset[str] = frozenset(
-	{"System Manager", "ISM Manager", "ISM Service Advisor"}
+	{"System Manager", "ISM Manager", "ISM Service Advisor", "Service Advisor"}
 )
 
 TECH_VISIBLE_RO_STATUSES: tuple[str, ...] = (
@@ -56,6 +56,18 @@ def is_manager_or_advisor(user: str | None = None) -> bool:
 		return True
 	roles = set(frappe.get_roles(target_user) or [])
 	return bool(roles & MANAGER_ROLES)
+
+
+def require_manager_or_advisor(
+	message: str | None = None,
+	user: str | None = None,
+) -> None:
+	"""Enforce that the caller is Administrator or holds a MANAGER_ROLES role."""
+	if not is_manager_or_advisor(user):
+		frappe.throw(
+			message or _("Only ISM Service Advisors or Managers can access this endpoint."),
+			frappe.PermissionError,
+		)
 
 
 def is_technician_scoped_user(user: str | None = None) -> bool:
@@ -623,6 +635,7 @@ __all__ = [
 	"is_technician_scoped_user",
 	"repair_order_has_permission",
 	"repair_order_permission_query_conditions",
+	"require_manager_or_advisor",
 	"schedule_entry_has_permission",
 	"schedule_entry_permission_query_conditions",
 	"shop_action_item_has_permission",

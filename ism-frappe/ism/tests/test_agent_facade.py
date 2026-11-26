@@ -1859,7 +1859,10 @@ class TestAgentFacade(ISMTestCase):
 		no_role_email = "_test_ism_sai_norole@example.com"
 		maint_email = "_test_ism_sai_maint@example.com"
 
-		for email, roles in ((no_role_email, []), (maint_email, [{"role": "Maintenance User"}])):
+		for email, roles in (
+			(no_role_email, []),
+			(maint_email, [{"role": "Maintenance User"}, {"role": "ISM Service Advisor"}]),
+		):
 			if frappe.db.exists("User", email):
 				frappe.delete_doc("User", email, force=True, ignore_permissions=True)
 			frappe.get_doc({
@@ -2711,10 +2714,8 @@ class TestAgentFacade(ISMTestCase):
 		self.track(tech_user)
 		try:
 			frappe.set_user(tech_email)
-			tech_list = list_bin_locations(warehouse=wh, zone="FACADE")
-			self.assertTrue(tech_list["success"])
-			self.assertGreaterEqual(tech_list["data"]["count"], 2)
 			for call in (
+				lambda: list_bin_locations(warehouse=wh, zone="FACADE"),
 				lambda: create_bin_location(bin_code=f"T-{suffix}"),
 				lambda: set_item_default_bin(item_code=item_code, bin_location=b1),
 				lambda: transfer_bin_stock(from_bin=b1, to_bin=b2, item_code=item_code, qty=1),
@@ -2845,6 +2846,162 @@ class TestAgentFacade(ISMTestCase):
 			)
 			self.assertTrue(allowed_past["data"]["slots"])
 			self.assertEqual(allowed_past["data"]["slots"][0]["start_time"], "08:00")
+
+	def test_agent_facade_signature_parity_and_rebalance_forwarding(self):
+		"""CH-627: ism.api.agent exposes every whitelisted agent_*.py endpoint with matching signatures."""
+		import inspect
+
+		import ism.api.agent as agent_mod
+		from ism.api import (
+			agent_calibration,
+			agent_fleet,
+			agent_monitoring,
+			agent_procurement,
+			agent_quotes,
+			agent_scheduling,
+		)
+
+		for submod in (
+			agent_calibration,
+			agent_fleet,
+			agent_monitoring,
+			agent_procurement,
+			agent_quotes,
+			agent_scheduling,
+		):
+			for name, fn in inspect.getmembers(submod, inspect.isfunction):
+				if fn.__module__ != submod.__name__ or fn not in frappe.whitelisted:
+					continue
+				self.assertIn(name, agent_mod.__all__, f"{submod.__name__}.{name} missing from agent.__all__")
+				facade_fn = getattr(agent_mod, name, None)
+				self.assertIsNotNone(facade_fn, f"{submod.__name__}.{name} missing from ism.api.agent")
+				self.assertIn(facade_fn, frappe.whitelisted, f"agent.{name} must be whitelisted")
+				self.assertEqual(
+					[(p.name, p.default) for p in inspect.signature(facade_fn).parameters.values()],
+					[(p.name, p.default) for p in inspect.signature(fn).parameters.values()],
+					f"Signature drift for agent.{name} vs {submod.__name__}.{name}",
+				)
+
+		with patch("ism.api.agent._checkout_repair_order_impl", return_value={"success": True}) as mock_co:
+			agent_mod.checkout_repair_order(
+				repair_order="RO-TEST-PARITY",
+				payment_method="Cash",
+				confirm=True,
+				phone_key_removed_confirmed=True,
+			)
+		mock_co.assert_called_once()
+		self.assertIs(mock_co.call_args.kwargs["phone_key_removed_confirmed"], True)
+
+		with patch("ism.api.agent._rebalance_schedule_day_impl", return_value={"success": True}) as mock_reb:
+			agent_mod.rebalance_schedule_day(target_date="2026-12-01", dry_run=False, include_summary=True)
+		mock_reb.assert_called_once_with(target_date="2026-12-01", dry_run=False, include_summary=True)
+
+	def test_technician_blocked_from_advisor_only_agent_quotes_and_fleet_endpoints(self):
+		"""CH-481: ISM Technician cannot bypass /tech zero-pricing & isolation via ism.api.agent.* endpoints."""
+		from ism.api.agent import (
+			get_cockpit_snapshot,
+			get_pnl_digest_inputs,
+			list_bin_locations,
+			record_ro_deposit,
+			sync_action_item_state,
+		)
+		from ism.api.tech import get_tech_repair_order
+
+		suffix = frappe.generate_hash(length=6).upper()
+		tech_email = f"tech_ch481_{suffix.lower()}@example.com"
+		adv_email = f"adv_ch481_{suffix.lower()}@example.com"
+		for email, role in ((tech_email, "ISM Technician"), (adv_email, "ISM Service Advisor")):
+			u = frappe.get_doc({
+				"doctype": "User",
+				"email": email,
+				"first_name": "CH481",
+				"last_name": suffix,
+				"enabled": 1,
+				"user_type": "System User",
+				"send_welcome_email": 0,
+				"roles": [{"role": role}],
+			}).insert(ignore_permissions=True)
+			self.track(u)
+
+		emp = frappe.get_doc({
+			"doctype": "Employee",
+			"first_name": f"Tech481 {suffix}",
+			"employee_name": f"Tech481 {suffix}",
+			"status": "Active",
+			"designation": "Technician",
+			"company": self.manifest.company,
+			"gender": "Male",
+			"date_of_birth": "1990-01-01",
+			"date_of_joining": "2022-01-01",
+			"user_id": tech_email,
+		}).insert(ignore_permissions=True)
+		self.track(emp)
+
+		q = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=44100,
+			services=[{"service_title": "CH481 Guard Service", "labor_hours": 1.0, "labor_rate": 160.0}],
+		)
+		ro_name = self._track_quote_ro(q)
+		ro = frappe.get_doc("Repair Order", ro_name)
+		ro.approval_status = "Approved"
+		ro.status = "Authorized - In Progress"
+		ro.services[0].status = "Approved"
+		ro.services[0].assigned_technician = emp.name
+		ro.save(ignore_permissions=True)
+		svc_row_id = ro.services[0].name
+
+		prev_user = frappe.session.user
+		try:
+			frappe.set_user(tech_email)
+			# Scoped price-free /tech API still works for the assigned technician
+			tech_ro = get_tech_repair_order(repair_order=ro_name)
+			self.assertTrue(tech_ro["ok"])
+			self.assertNotIn("grand_total", tech_ro["repair_order"])
+
+			blocked_calls = [
+				lambda: create_quote(customer_name=self.customer, vehicle_identifier=self.vehicle_vin),
+				lambda: amend_quote(repair_order=ro_name, notes="Tech edit"),
+				lambda: send_quote_for_approval(repair_order=ro_name, communication_medium="link"),
+				lambda: update_job_status(repair_order=ro_name, action="start"),
+				lambda: record_ro_deposit(repair_order=ro_name, amount=50.0),
+				lambda: checkout_repair_order(repair_order=ro_name, payment_method="Cash", confirm=True),
+				lambda: toggle_service_completion(repair_order=ro_name, service_row_id=svc_row_id),
+				lambda: add_supplement(repair_order=ro_name, service_title="Tech Bypass"),
+				lambda: duplicate_service_for_opposite_side(repair_order=ro_name, service_row_id=svc_row_id),
+				lambda: get_deferred_services(vehicle=self.vehicle_vin),
+				lambda: add_deferred_services(repair_order=ro_name, deferred_items=[]),
+				lambda: fetch_tesla_manual(url="https://service.tesla.com/docs/Model3/ServiceManual/test"),
+				lambda: list_shop_action_items(),
+				lambda: create_shop_action_item(title="Tech Bypass SAI"),
+				lambda: resolve_shop_action_item(action_item="SAI-NONE", resolution_notes="Tech close"),
+				lambda: sync_action_item_state(dedup_key="ch481:k", action="snooze"),
+				lambda: decode_vehicle_vin(vin=self.vehicle_vin),
+				lambda: search_vehicles(query=self.vehicle_vin),
+				lambda: get_vehicle_intelligence(vehicle=self.vehicle_vin),
+				lambda: link_vehicle_customer(vehicle=self.vehicle_vin, customer=self.customer),
+				lambda: list_inspection_templates(),
+				lambda: get_inspection_template(),
+				lambda: apply_inspection_template(repair_order=ro_name),
+				lambda: get_check_in_inspection(repair_order=ro_name),
+				lambda: record_check_in_inspection(repair_order=ro_name, odometer_in=44100),
+				lambda: list_bin_locations(),
+				lambda: get_cockpit_snapshot(),
+				lambda: get_pnl_digest_inputs(),
+				lambda: get_shop_floor_status(),
+				lambda: find_available_slots(target_date=today()),
+			]
+			for call in blocked_calls:
+				with self.assertRaises(frappe.PermissionError):
+					call()
+
+			# Service Advisor remains allowed
+			frappe.set_user(adv_email)
+			self.assertTrue(search_vehicles(query=self.vehicle_vin)["success"])
+			self.assertTrue(get_deferred_services(vehicle=self.vehicle_vin)["success"])
+		finally:
+			frappe.set_user(prev_user)
 
 
 

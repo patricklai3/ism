@@ -40,6 +40,7 @@ from ism.ism.doctype.repair_order.repair_order import (
 	build_service_package_row_fields,
 	get_deferred_services_for_vehicle,
 )
+from ism.permissions import require_manager_or_advisor
 
 _SERVICE_TITLE_ALIASES: Tuple[str, ...] = (
 	"service_title",
@@ -586,6 +587,7 @@ def create_quote(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create a new Repair Order in Draft Estimate state with server-computed totals."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Order", "create", throw=True)
 	cust_in = optional_str(customer_name, "customer_name") or optional_str(customer, "customer")
 	veh_in = optional_str(vehicle_identifier, "vehicle_identifier") or optional_str(vehicle, "vehicle")
@@ -797,6 +799,7 @@ def amend_quote(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Safely amend lines on an unapproved Repair Order in Draft Estimate state."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	if ro.status in _TERMINAL_RO_STATUSES:
 		frappe.throw(
@@ -897,6 +900,7 @@ def send_quote_for_approval(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Generate secure approval token and dispatch authorization link via approval service."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	repair_order = ro.name
 	medium = (optional_str(communication_medium, "Communication Medium") or "sms").lower()
@@ -969,6 +973,7 @@ def update_job_status(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Technician & Advisor 1-tap state transition enforcement with legal authorization locks."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	action_key = require_str(action, "Action").lower()
 	notes_str = optional_str(notes, "Notes")
@@ -1085,6 +1090,7 @@ def record_ro_deposit(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Record a customer deposit payment against a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	deposit_amt = optional_flt(amount, "Amount", positive=True, default=None)
 	if deposit_amt is None:
@@ -1158,6 +1164,7 @@ def checkout_repair_order(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Invoice, record payment, complete linked schedule entries, and release a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	parsed_payments = _parse_checkout_payments(payments)
 	payment_method = optional_str(payment_method, "Payment Method")
@@ -1378,6 +1385,7 @@ def toggle_service_completion(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Toggle completion status on one or more approved service rows on a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	targets = _normalize_service_row_targets(service_row_id, service_row_ids)
 	if not targets:
@@ -1425,6 +1433,7 @@ def add_supplement(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Add a mid-job supplemental finding/operation in Estimating status for customer re-approval."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	service_title = _require_str(service_title, "service_title")
 	category = optional_str(category, "Category") or "Maintenance"
@@ -1465,6 +1474,7 @@ def duplicate_service_for_opposite_side(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Duplicate an LH or RH symmetrical service operation for the opposite vehicle side."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	service_row_id = _require_str(service_row_id, "service_row_id")
 	res = ro.duplicate_service_for_opposite_side(service_row_id=service_row_id)
@@ -1493,6 +1503,7 @@ def get_deferred_services(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Retrieve open previously declined/deferred service recommendations for a vehicle or Repair Order."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	repair_order = optional_str(repair_order, "Repair Order")
 	vehicle = optional_str(vehicle, "Repair Vehicle")
@@ -1547,6 +1558,7 @@ def add_deferred_services(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Add previously deferred service recommendations onto an existing Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	if isinstance(deferred_items, str):
 		parsed = parse_json_arg(deferred_items, [], label="deferred_items")

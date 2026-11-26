@@ -28,6 +28,7 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
+from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, load_bay_tags_map
 from ism.scheduling.entry_queries import build_holiday_checker
 from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_duration
@@ -317,6 +318,7 @@ def get_cockpit_snapshot(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Return batched live shop telemetry, dual-resource schedule, action overlays, and cached scores."""
+	require_manager_or_advisor()
 	for dt in ("Service Bay", "Schedule Entry", "Repair Order", "Shop Action Item", "Shop Health Snapshot"):
 		frappe.has_permission(dt, "read", throw=True)
 
@@ -332,6 +334,7 @@ def get_cockpit_snapshot(
 		filters={"is_active": 1},
 		fields=["name", "bay_name", "description"],
 		order_by="name asc",
+		limit_page_length=0,
 	)
 	bay_tags_map = load_bay_tags_map([b["name"] for b in bays_raw])
 	bays = [
@@ -405,6 +408,7 @@ def get_cockpit_snapshot(
 			"items_summary",
 		],
 		order_by="scheduled_date asc, scheduled_time asc",
+		limit_page_length=0,
 	)
 
 	active_ros_raw = frappe.get_list(
@@ -432,6 +436,7 @@ def get_cockpit_snapshot(
 			"modified",
 		],
 		order_by="creation asc, name asc",
+		limit_page_length=0,
 	)
 
 	from ism.utils.vehicle_display import get_vehicle_display_map
@@ -770,6 +775,7 @@ def get_pnl_digest_inputs(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Return server-computed P&L, labor rate, parts margin, and unbilled WIP metrics for agent scoring."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Order", "read", throw=True)
 	frappe.has_permission("Sales Invoice", "read", throw=True)
 
@@ -790,6 +796,7 @@ def get_pnl_digest_inputs(
 			"posting_date": ["between", [start_date, end_date]],
 		},
 		fields=["name", "posting_date", "net_total", "grand_total", "outstanding_amount"],
+		limit_page_length=0,
 	)
 	si_names = [inv["name"] for inv in invoices]
 	net_revenue = round(sum(flt(inv.get("net_total")) for inv in invoices), 2)
@@ -881,6 +888,7 @@ def get_pnl_digest_inputs(
 		"Repair Order",
 		filters={"company": resolved_company, "status": "Work Completed", "docstatus": ["<", 2]},
 		fields=["name", "grand_total", "outstanding_amount"],
+		limit_page_length=0,
 	)
 	unbilled_total = round(sum(flt(r.get("grand_total")) for r in unbilled_ros), 2)
 
@@ -934,6 +942,7 @@ def publish_health_snapshot(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Publish a synced 0-100 Shop Health Snapshot for manager cockpits."""
+	require_manager_or_advisor()
 	frappe.has_permission("Shop Health Snapshot", "create", throw=True)
 	frappe.has_permission("Shop Health Snapshot", "read", throw=True)
 
