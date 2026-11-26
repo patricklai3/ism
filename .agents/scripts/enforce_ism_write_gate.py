@@ -320,19 +320,82 @@ def _parse_write_commands(
 		os.chdir(old_cwd)
 
 
+def _resolve_cwd_str(raw: Optional[str], base: Optional[str]) -> Optional[str]:
+	if not raw:
+		return base
+	p = Path(raw)
+	if p.is_absolute() or not base:
+		return str(p)
+	return str(Path(base) / p)
+
+
+def _extract_hook_commands(payload: dict[str, Any]) -> list[tuple[str, Optional[str]]]:
+	"""Extract (command_line, cwd) pairs from run_command or agy-fast shell-capable MCP calls."""
+	tool_call = payload.get("toolCall") or {}
+	name = tool_call.get("name") or ""
+	args = tool_call.get("args") or {}
+	base_cwd = payload.get("cwd") or payload.get("workingDirectory")
+
+	if name == "run_command":
+		cmd = args.get("CommandLine") or ""
+		return [(cmd, base_cwd)] if cmd else []
+
+	if name == "call_mcp_tool":
+		if args.get("ServerName") != "agy-fast_fast":
+			return []
+		sub_tool = args.get("ToolName") or ""
+		sub_args = args.get("Arguments")
+		if isinstance(sub_args, str):
+			try:
+				sub_args = json.loads(sub_args)
+			except json.JSONDecodeError:
+				return []
+		if not isinstance(sub_args, dict):
+			return []
+		name = f"mcp_agy-fast_fast_{sub_tool}"
+		args = sub_args
+
+	if name == "mcp_agy-fast_fast_apply_edits":
+		verify = args.get("verify")
+		if not isinstance(verify, str) or not verify.strip():
+			return []
+		cwd_raw = args.get("cwd") if isinstance(args.get("cwd"), str) else None
+		return [(verify, _resolve_cwd_str(cwd_raw, base_cwd))]
+
+	if name == "mcp_agy-fast_fast_run_checks":
+		cwd_raw = args.get("cwd") if isinstance(args.get("cwd"), str) else None
+		eff_cwd = _resolve_cwd_str(cwd_raw, base_cwd)
+		raw_cmds = args.get("commands")
+		if isinstance(raw_cmds, str):
+			try:
+				raw_cmds = json.loads(raw_cmds)
+			except json.JSONDecodeError:
+				return []
+		if not isinstance(raw_cmds, list):
+			return []
+		extracted: list[tuple[str, Optional[str]]] = []
+		for item in raw_cmds:
+			if isinstance(item, str) and item.strip():
+				extracted.append((item, eff_cwd))
+			elif isinstance(item, dict):
+				cmd = item.get("command")
+				if isinstance(cmd, str) and cmd.strip():
+					item_cwd = item.get("cwd") if isinstance(item.get("cwd"), str) else None
+					extracted.append((cmd, _resolve_cwd_str(item_cwd, eff_cwd)))
+		return extracted
+
+	return []
+
+
 def evaluate_hook_payload(payload: dict[str, Any]) -> tuple[str, Optional[str]]:
 	"""Evaluate a PreToolUse JSON payload and return ('allow'|'deny', optional_reason)."""
-	tool_call = payload.get("toolCall") or {}
-	if tool_call.get("name") != "run_command":
+	commands = _extract_hook_commands(payload)
+	if not commands:
 		return ("allow", None)
 
-	args = tool_call.get("args") or {}
-	command_line = args.get("CommandLine") or ""
-	if not command_line:
-		return ("allow", None)
-
-	initial_cwd = payload.get("cwd") or payload.get("workingDirectory")
-	invocations = _collect_cli_invocations(command_line, initial_cwd)
+	invocations: list[tuple[list[str], Optional[Path]]] = []
+	for command_line, cmd_cwd in commands:
+		invocations.extend(_collect_cli_invocations(command_line, cmd_cwd))
 	if not invocations:
 		return ("allow", None)
 

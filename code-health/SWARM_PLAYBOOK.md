@@ -12,7 +12,7 @@ Before the first `swarm{action:"add"}`, call `swarm{action:"models", all:true}` 
 | :--- | :--- | :---: | :---: | :--- | :--- |
 | **`coordinator`** | Runs `health_cli.py`, drives wave loop (`1..W`), updates `plan.json`, lands verified commits, owns all writes to `code-health/` (including `rfcs/`) | `inherit` | *(gate: `slot-4`)* | `Neon (Medium)` *(single-wave)* or `Neon (High)` *(`extended`/`overnight`)* | `swarm{action:"model"}` → `neon-high` |
 | **`monitor`** | Standard `swarm_monitor` stall watcher (stays alive across all waves) | `inherit` | — | `gemini-4-hydrogen-low` | — |
-| **`auditor`** *(or `auditor-1`, `auditor-2`)* | Read-only semantic audit of 1–2 due zones via `ast-outline` + `frappe-code-review`; triages static signals and posts structured JSON findings | `inherit` | — | `gemini-4-neon-medium` *(use `gemini-4-neon-high` for `Critical` zones)* | `neon-high` |
+| **`auditor`** *(or `auditor-1`, `auditor-2`)* | Read-only semantic audit of 1–2 due zones via `agy-fast` (`quick_outline`/`batch_search`) or `rg` + ranged `read_file` + `frappe-code-review`; triages static signals and posts structured JSON findings | `inherit` | — | `gemini-4-neon-medium` *(use `gemini-4-neon-high` for `Critical` zones)* | `neon-high` |
 | **`architect`** *(`extended` W1; `overnight` W1/W3)* | Read-only design spec author for top 1–2 Critical/High `safe_for_auto_fix: false` items; posts RFC markdown matching `code-health/rfcs/_TEMPLATE.md` | `inherit` | — | `gemini-4-neon-high` | `carbon-high` |
 | **`fixer-a`..`fixer-c`** | Disjoint Frappe zones (`semantic-fix`, `static-sweeper`, `test-hardening`, or `§4` `refactor`), commits cleanly in its isolated worktree | `share` | **`slot-1`..`slot-3`** | `gemini-4-hydrogen-medium` *(tests/sweeper/small)* or `gemini-4-neon-medium` *(security/perf/refactor)* | `neon-medium` → `neon-high` |
 | **`fixer-d`** *(`extended` / `overnight`, when `agent-os` eligible)* | Disjoint `ism-agent-os` zone (`agent-os-core` or `agent-os-skills-evals`), verified via `python -m unittest` | `share` | **None (`0` slots)** | `gemini-4-hydrogen-medium` or `gemini-4-neon-medium` | `neon-medium` |
@@ -127,7 +127,7 @@ Allowed paths to inspect: <zone_paths>
 High-signal static items to triage: <static_summary>
 
 Instructions:
-1. Read `d:\ism\.agents\skills\frappe-code-review\SKILL.md` (for `ism-frappe` zones) and use `ast-outline` before full file reads.
+1. Read `d:\ism\.agents\skills\frappe-code-review\SKILL.md` (for `ism-frappe` zones) and use `agy-fast` (`quick_outline`/`batch_search`) or `rg` + ranged `read_file` instead of blind full reads.
 2. Focus on high-signal semantic issues static linters miss:
    - Permission / role / guest-endpoint boundary leaks (`ignore_permissions=True`, missing role/ownership checks)
    - Race conditions, missing `FOR UPDATE` locks, non-idempotent submit/cancel/webhook flows
@@ -178,7 +178,7 @@ You are `architect` for Code Health <run_id> (Wave <k>/<W>). Your role is strict
 Assigned Critical/High architectural item(s): <CH-IDs, files, evidence>
 
 Instructions:
-1. Read `code-health/rfcs/_TEMPLATE.md` and inspect every relevant file and caller via `ast-outline` (`grep`, `show`, `outline`) before full reads.
+1. Read `code-health/rfcs/_TEMPLATE.md` and inspect every relevant file and caller via `agy-fast` (`batch_search`, `quick_outline`) or `rg` + ranged `read_file` before full reads.
 2. For each assigned item, produce a concrete, code-verified RFC following `code-health/rfcs/_TEMPLATE.md`:
    - Verified callsite & blast-radius inventory (exact paths + line numbers)
    - 2–3 concrete design options with explicit security/data/migration trade-offs

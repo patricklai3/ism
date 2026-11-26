@@ -316,3 +316,84 @@ class TestIsmWriteGateHook(unittest.TestCase):
 				"transcriptPath": transcript_path,
 			})
 			self.assertEqual(d_mix_ok, "allow", f"Expected mixed batch allow after ERP summary: {r_mix_ok}")
+
+	def test_gates_agy_fast_run_checks_apply_edits_and_call_mcp_tool(self) -> None:
+		live_quote = (
+			"python -m tools.cli --json quote --customer Rob --vehicle VIN1 "
+			"--odometer-in 48250 --service 'Lateral Link Diagnosis'"
+		)
+		# Pure apply_edits without verify is allowed
+		d_edit, _ = hook_mod.evaluate_hook_payload({
+			"toolCall": {"name": "mcp_agy-fast_fast_apply_edits", "args": {"edits": [{"path": "a.py"}]}},
+		})
+		self.assertEqual(d_edit, "allow")
+
+		# Unconfirmed ISM live write inside run_checks is denied
+		d_check_deny, r_check_deny = hook_mod.evaluate_hook_payload({
+			"toolCall": {
+				"name": "mcp_agy-fast_fast_run_checks",
+				"args": {"commands": [{"command": "git status"}, {"command": live_quote}]},
+			},
+		})
+		self.assertEqual(d_check_deny, "deny")
+		self.assertIn("ISM Pre-Dispatch Summary", r_check_deny or "")
+
+		# Unconfirmed ISM live write inside apply_edits.verify is denied
+		d_verify_deny, _ = hook_mod.evaluate_hook_payload({
+			"toolCall": {
+				"name": "mcp_agy-fast_fast_apply_edits",
+				"args": {"edits": [{"path": "a.py"}], "verify": live_quote},
+			},
+		})
+		self.assertEqual(d_verify_deny, "deny")
+
+		# Lazy call_mcp_tool (dict and JSON-string Arguments) is gated; unrelated MCP servers allowed
+		for raw_args in ({"verify": live_quote}, json.dumps({"verify": live_quote})):
+			d_lazy_deny, _ = hook_mod.evaluate_hook_payload({
+				"toolCall": {
+					"name": "call_mcp_tool",
+					"args": {"ServerName": "agy-fast_fast", "ToolName": "apply_edits", "Arguments": raw_args},
+				},
+			})
+			self.assertEqual(d_lazy_deny, "deny")
+
+		d_other, _ = hook_mod.evaluate_hook_payload({
+			"toolCall": {
+				"name": "call_mcp_tool",
+				"args": {"ServerName": "codegraph", "ToolName": "codegraph_explore", "Arguments": {}},
+			},
+		})
+		self.assertEqual(d_other, "allow")
+
+		# Confirmed summary allows live write via run_checks and apply_edits.verify
+		with tempfile.TemporaryDirectory() as tmp:
+			transcript_path = _write_transcript(
+				tmp,
+				entries=[
+					{"step_index": 1, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Quote Rob"},
+					{
+						"step_index": 2,
+						"type": "PLANNER_RESPONSE",
+						"source": "MODEL",
+						"content": "### ISM Pre-Dispatch Summary\n- **Command**: `quote`\n- **Status**: `READY`",
+					},
+					{"step_index": 3, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Confirmed"},
+				],
+			)
+			d_check_ok, r_check_ok = hook_mod.evaluate_hook_payload({
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_run_checks",
+					"args": {"commands": [{"command": live_quote}]},
+				},
+				"transcriptPath": transcript_path,
+			})
+			self.assertEqual(d_check_ok, "allow", f"Expected allow after summary: {r_check_ok}")
+
+			d_verify_ok, r_verify_ok = hook_mod.evaluate_hook_payload({
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_apply_edits",
+					"args": {"edits": [{"path": "a.py"}], "verify": live_quote},
+				},
+				"transcriptPath": transcript_path,
+			})
+			self.assertEqual(d_verify_ok, "allow", f"Expected allow after summary: {r_verify_ok}")

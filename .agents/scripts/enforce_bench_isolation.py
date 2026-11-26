@@ -573,22 +573,84 @@ def _evaluate_command_text(
 	return ("allow", None)
 
 
+def _extract_hook_commands(payload: dict[str, Any]) -> list[tuple[str, Optional[Path]]]:
+	"""Extract (command_line, cwd_path) pairs from run_command or agy-fast shell-capable MCP calls."""
+	tool_call = payload.get("toolCall") or {}
+	name = tool_call.get("name") or ""
+	args = tool_call.get("args") or {}
+	base_cwd_raw = payload.get("cwd") or payload.get("workingDirectory")
+	base_cwd = Path(base_cwd_raw) if base_cwd_raw else None
+
+	if name == "run_command":
+		cmd = args.get("CommandLine") or ""
+		return [(cmd, base_cwd)] if cmd else []
+
+	if name == "call_mcp_tool":
+		if args.get("ServerName") != "agy-fast_fast":
+			return []
+		sub_tool = args.get("ToolName") or ""
+		sub_args = args.get("Arguments")
+		if isinstance(sub_args, str):
+			try:
+				sub_args = json.loads(sub_args)
+			except json.JSONDecodeError:
+				return []
+		if not isinstance(sub_args, dict):
+			return []
+		name = f"mcp_agy-fast_fast_{sub_tool}"
+		args = sub_args
+
+	if name == "mcp_agy-fast_fast_apply_edits":
+		verify = args.get("verify")
+		if not isinstance(verify, str) or not verify.strip():
+			return []
+		cwd_raw = args.get("cwd")
+		eff_cwd = _resolve_candidate_path(cwd_raw, base_cwd) if isinstance(cwd_raw, str) and cwd_raw else base_cwd
+		return [(verify, eff_cwd)]
+
+	if name == "mcp_agy-fast_fast_run_checks":
+		cwd_raw = args.get("cwd")
+		eff_cwd = _resolve_candidate_path(cwd_raw, base_cwd) if isinstance(cwd_raw, str) and cwd_raw else base_cwd
+		raw_cmds = args.get("commands")
+		if isinstance(raw_cmds, str):
+			try:
+				raw_cmds = json.loads(raw_cmds)
+			except json.JSONDecodeError:
+				return []
+		if not isinstance(raw_cmds, list):
+			return []
+		extracted: list[tuple[str, Optional[Path]]] = []
+		for item in raw_cmds:
+			if isinstance(item, str) and item.strip():
+				extracted.append((item, eff_cwd))
+			elif isinstance(item, dict):
+				cmd = item.get("command")
+				if isinstance(cmd, str) and cmd.strip():
+					item_cwd_raw = item.get("cwd")
+					item_cwd = (
+						_resolve_candidate_path(item_cwd_raw, eff_cwd)
+						if isinstance(item_cwd_raw, str) and item_cwd_raw
+						else eff_cwd
+					)
+					extracted.append((cmd, item_cwd))
+		return extracted
+
+	return []
+
+
 def evaluate_hook_payload(payload: dict[str, Any]) -> tuple[str, Optional[str]]:
 	"""Evaluate a PreToolUse JSON payload and return ('allow'|'deny', optional_reason)."""
-	tool_call = payload.get("toolCall") or {}
-	if tool_call.get("name") != "run_command":
+	commands = _extract_hook_commands(payload)
+	if not commands:
 		return ("allow", None)
 
-	args = tool_call.get("args") or {}
-	command_line = args.get("CommandLine") or ""
-	if not command_line:
-		return ("allow", None)
-
-	initial_cwd = payload.get("cwd") or payload.get("workingDirectory")
-	cwd_path = Path(initial_cwd) if initial_cwd else None
 	primary_root = _get_primary_root()
 	cache: dict[str, tuple[bool, str]] = {}
-	return _evaluate_command_text(command_line, cwd_path, primary_root, cache)
+	for command_line, cwd_path in commands:
+		decision, reason = _evaluate_command_text(command_line, cwd_path, primary_root, cache)
+		if decision == "deny":
+			return (decision, reason)
+	return ("allow", None)
 
 
 def main() -> None:

@@ -92,7 +92,7 @@ Keep total code changes <= 250 LOC on this active nightly branch, verify with cr
 ```text
 /swarm /model-triage
 Run a Read-Only Deep Audit code-health session following code-health/SWARM_PLAYBOOK.md and code-health/POLICY.md (preset: audit-only).
-Audit the top 3 due zones in parallel using ast-outline and frappe-code-review, populate backlog.json with cross-verified findings, update zones.json, and write today's dossier under code-health/runs/. Do not edit application code.
+Audit the top 3 due zones in parallel using `agy-fast` (`quick_outline`/`batch_search`) or `rg` + ranged `read_file` and `frappe-code-review`, populate backlog.json with cross-verified findings, update zones.json, and write today's dossier under code-health/runs/. Do not edit application code.
 ```
 
 ---

@@ -253,6 +253,90 @@ class TestBenchIsolationHook(unittest.TestCase):
 			self.assertNotEqual(node_proc.returncode, 0, f"Expected non-zero exit for watch-sync.mjs in {target_repo}")
 			self.assertIn("test-in-slot.ps1", node_proc.stderr + node_proc.stdout)
 
+	def test_gates_agy_fast_run_checks_apply_edits_and_call_mcp_tool(self) -> None:
+		with mock.patch.dict(os.environ, {"ISM_PRIMARY_REPO": str(self.primary)}):
+			# Safe run_checks in worktree is allowed
+			d_safe, r_safe = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.linked_wt),
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_run_checks",
+					"args": {"commands": [{"command": "git status"}, {"command": "python -m unittest"}]},
+				},
+			})
+			self.assertEqual(d_safe, "allow", f"Expected allow for safe run_checks: {r_safe}")
+
+			# Forbidden command inside run_checks batch is denied
+			d_bad_check, r_bad_check = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.linked_wt),
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_run_checks",
+					"args": {
+						"commands": [
+							{"command": "git status"},
+							{"command": "powershell -File scripts\\sync-to-wsl.ps1"},
+						],
+					},
+				},
+			})
+			self.assertEqual(d_bad_check, "deny")
+			self.assertIn("test-in-slot.ps1", r_bad_check or "")
+
+			# Per-item cwd targeting linked worktree is denied even when outer cwd is primary
+			d_item_cwd, _ = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.primary),
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_run_checks",
+					"args": {
+						"commands": [
+							{"command": "powershell -File scripts\\promote-to-main.ps1", "cwd": str(self.linked_wt)},
+						],
+					},
+				},
+			})
+			self.assertEqual(d_item_cwd, "deny")
+
+			# Pure apply_edits without verify is allowed; forbidden verify is denied
+			d_edit_only, _ = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.linked_wt),
+				"toolCall": {"name": "mcp_agy-fast_fast_apply_edits", "args": {"edits": [{"path": "a.py"}]}},
+			})
+			self.assertEqual(d_edit_only, "allow")
+
+			d_edit_verify, _ = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.linked_wt),
+				"toolCall": {
+					"name": "mcp_agy-fast_fast_apply_edits",
+					"args": {
+						"edits": [{"path": "a.py"}],
+						"verify": "wsl docker exec devcontainer-frappe-1 bench --site development.localhost migrate",
+					},
+				},
+			})
+			self.assertEqual(d_edit_verify, "deny")
+
+			# Lazy call_mcp_tool (dict and JSON-string Arguments) is gated; other MCP servers are allowed
+			for raw_args in (
+				{"commands": [{"command": "powershell -File scripts\\sync-to-wsl.ps1"}]},
+				json.dumps({"commands": [{"command": "powershell -File scripts\\sync-to-wsl.ps1"}]}),
+			):
+				d_lazy, _ = hook_mod.evaluate_hook_payload({
+					"cwd": str(self.linked_wt),
+					"toolCall": {
+						"name": "call_mcp_tool",
+						"args": {"ServerName": "agy-fast_fast", "ToolName": "run_checks", "Arguments": raw_args},
+					},
+				})
+				self.assertEqual(d_lazy, "deny")
+
+			d_other_mcp, _ = hook_mod.evaluate_hook_payload({
+				"cwd": str(self.linked_wt),
+				"toolCall": {
+					"name": "call_mcp_tool",
+					"args": {"ServerName": "codegraph", "ToolName": "codegraph_explore", "Arguments": {}},
+				},
+			})
+			self.assertEqual(d_other_mcp, "allow")
+
 
 if __name__ == "__main__":
 	unittest.main()
