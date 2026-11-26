@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_url, now_datetime, time_diff_in_hours, today
+from frappe.utils import cint, flt, get_datetime, get_url, now_datetime, today
 
 from ism.api._validation import (
 	coerce_bool,
@@ -30,11 +30,16 @@ from ism.api.agent_serializers import (
 from ism.api.approval import send_approval_request
 from ism.api.estimation_service import estimate_repair_order
 from ism.ism.doctype.repair_order.fulfillment import (
+	SESSION_OPEN,
+	_close_time_log_row,
 	_maybe_send_ready_for_pickup_sms,
 	_publish_ro_execution_updated,
+	_resolve_pickup_technician,
 	assert_ro_in_bay_for_service_completion,
 	complete_linked_schedule_entries,
+	rollup_ro_total_bay_hours,
 )
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.ism.doctype.repair_order.repair_order import (
 	_get_default_labor_rate,
 	build_service_package_row_fields,
@@ -345,7 +350,32 @@ def _resolve_and_validate_parts(raw_parts: Any) -> List[Dict[str, Any]]:
 					_("Item '{0}' does not exist in catalog. Ingest or create it first.").format(code),
 					frappe.ValidationError,
 				)
-		frappe.get_cached_doc("Item", part["item_code"]).check_permission("read")
+		item_doc = frappe.get_cached_doc("Item", part["item_code"])
+		item_doc.check_permission("read")
+
+		qty = optional_flt(part.get("qty"), "Part Qty", positive=True, default=1.0)
+		raw_rate = optional_flt(part.get("rate"), "Part Rate", non_negative=True, default=None)
+		if "amount" in part:
+			optional_flt(part.get("amount"), "Part Amount", non_negative=True, default=None)
+
+		if not str(part.get("item_name") or "").strip():
+			part["item_name"] = getattr(item_doc, "item_name", None) or part["item_code"]
+
+		raw_source = optional_str(part.get("part_source"), "Part Source")
+		if not raw_source:
+			raw_source = str(getattr(item_doc, "part_source", None) or "").strip() or "OEM"
+		part["part_source"] = raw_source
+
+		if raw_source == "Customer Supplied":
+			rate = 0.0
+			amount = 0.0
+		else:
+			rate = flt(raw_rate, 2) if raw_rate is not None else flt(getattr(item_doc, "standard_rate", 0.0) or 0.0, 2)
+			amount = flt(qty * rate, 2)
+
+		part["qty"] = qty
+		part["rate"] = rate
+		part["amount"] = amount
 		resolved.append(part)
 	return resolved
 
@@ -983,6 +1013,8 @@ def update_job_status(
 			frappe.ValidationError,
 		)
 
+	assert_ro_not_terminal(ro, _("update job status"))
+
 	if ro.approval_status not in ["Approved", "Partially Approved"]:
 		frappe.throw(
 			_("Cannot transition Repair Order {0}: customer authorization is required first.").format(ro.name),
@@ -997,35 +1029,63 @@ def update_job_status(
 		ro.reload()
 		if notes_str:
 			ro.add_comment("Comment", notes_str)
-	else:
-		if action_key == "start":
-			ro.manual_parts_hold = 0
-			ro.status = "Authorized - In Progress"
-		elif action_key in ("hold", "parts"):
-			ro.manual_parts_hold = 1
+	elif action_key == "start":
+		ro.manual_parts_hold = 0
+		all_avail, deficit = ro._check_parts_stock_availability()
+		if not all_avail:
 			ro.status = "Waiting on Parts"
-		elif action_key == "complete":
-			validated_odo_out = _resolve_odometer_out(ro, odometer_out, "complete a Repair Order")
-			ro.manual_parts_hold = 0
-			ro.status = "Work Completed"
-			ro.odometer_out = validated_odo_out
-			ro.vehicle_location = "Completed / Parked in Lot"
-
+			ro.save()
+			parts_deficit = deficit
+		else:
+			if ro.status == "Work Completed":
+				ro.status = "Authorized - In Progress"
+			ro.pick_up_vehicle()
+			ro.reload()
+		if notes_str:
+			ro.add_comment("Comment", notes_str)
+	elif action_key in ("hold", "parts"):
+		ro.manual_parts_hold = 1
+		ro.status = "Waiting on Parts"
 		ro.save()
-		if action_key == "start":
-			if ro.status == "Waiting on Parts":
-				_all_avail, parts_deficit = ro._check_parts_stock_availability()
-			elif ro.status == "Authorized - In Progress":
-				stamp_updates: Dict[str, Any] = {"vehicle_location": "In Bay / Being Serviced"}
-				if not ro.picked_up_at:
-					stamp_updates["picked_up_at"] = now_datetime()
-				if not ro.picked_up_by:
-					stamp_updates["picked_up_by"] = frappe.session.user
-				ro.db_set(stamp_updates, update_modified=False)
-		elif action_key == "complete":
-			from ism.ism.doctype.repair_order.repair_order import complete_linked_schedule_entries
-
-			complete_linked_schedule_entries(ro.name)
+		if notes_str:
+			ro.add_comment("Comment", notes_str)
+	elif action_key == "complete":
+		validated_odo_out = _resolve_odometer_out(ro, odometer_out, "complete a Repair Order")
+		prev_status = ro.status
+		now = now_datetime()
+		ro.manual_parts_hold = 0
+		ro.odometer_out = validated_odo_out
+		ro.parked_at = now
+		ro.parked_by = frappe.session.user
+		open_rows = [r for r in (ro.time_logs or []) if r.session_status == SESSION_OPEN]
+		if open_rows:
+			for row in open_rows:
+				_close_time_log_row(ro, row, now)
+		elif ro.picked_up_at and not (ro.time_logs or []):
+			picked_dt = get_datetime(ro.picked_up_at)
+			legacy_actor = ro.picked_up_by or frappe.session.user
+			legacy_tech = _resolve_pickup_technician(ro, legacy_actor)
+			synthesized = ro.append(
+				"time_logs",
+				{
+					"technician": legacy_tech,
+					"actor_user": legacy_actor,
+					"from_time": picked_dt,
+					"session_status": SESSION_OPEN,
+					"raw_hours": 0.0,
+					"time_in_hours": 0.0,
+					"deducted_overlap_hours": 0.0,
+				},
+			)
+			_close_time_log_row(ro, synthesized, now)
+		rollup_ro_total_bay_hours(ro)
+		ro.status = "Work Completed"
+		ro.vehicle_location = "Completed / Parked in Lot"
+		ro.save()
+		complete_linked_schedule_entries(ro.name, ignore_permissions=True)
+		if prev_status != "Work Completed" and ro.status == "Work Completed":
+			_maybe_send_ready_for_pickup_sms(ro)
+		_publish_ro_execution_updated(ro, "park_complete")
 		if notes_str:
 			ro.add_comment("Comment", notes_str)
 

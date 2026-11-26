@@ -3003,5 +3003,125 @@ class TestAgentFacade(ISMTestCase):
 		finally:
 			frappe.set_user(prev_user)
 
+	def test_ch626_update_job_status_terminal_lock_and_lifecycle_invariants(self):
+		"""CH-626: update_job_status enforces terminal lock, aligns start with pick_up_vehicle, and enforces complete invariants."""
+		from unittest.mock import patch
+
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46000,
+			services=[{"service_title": "CH-626 Bay Lifecycle", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+
+		ro = frappe.get_doc("Repair Order", ro_name)
+		ro.approval_status = "Approved"
+		ro.services[0].status = "Approved"
+		ro.manual_parts_hold = 1
+		ro.status = "Waiting on Parts"
+		ro.save(ignore_permissions=True)
+
+		# action='start' clears manual_parts_hold and delegates to pick_up_vehicle (creates open time_log)
+		start_res = update_job_status(repair_order=ro_name, action="start")
+		self.assertTrue(start_res["success"])
+		self.assertEqual(start_res["data"]["status"], "Authorized - In Progress")
+		self.assertEqual(start_res["data"]["vehicle_location"], "In Bay / Being Serviced")
+		ro.reload()
+		self.assertEqual(int(ro.manual_parts_hold or 0), 0)
+		self.assertTrue(ro.picked_up_at)
+		self.assertTrue(any(r.session_status == "Open" for r in (ro.time_logs or [])))
+
+		# action='complete' closes open time_logs, stamps parked_at/parked_by, triggers SMS & realtime
+		with (
+			patch("ism.api.agent_quotes._maybe_send_ready_for_pickup_sms") as mock_sms,
+			patch("ism.api.agent_quotes._publish_ro_execution_updated") as mock_rt,
+		):
+			comp_res = update_job_status(repair_order=ro_name, action="complete", odometer_out=46010)
+		self.assertEqual(comp_res["data"]["status"], "Work Completed")
+		self.assertEqual(mock_sms.call_count, 1)
+		self.assertEqual(mock_rt.call_count, 1)
+		ro.reload()
+		self.assertTrue(ro.parked_at)
+		self.assertTrue(ro.parked_by)
+		self.assertFalse(any(r.session_status == "Open" for r in (ro.time_logs or [])))
+
+		# Terminal statuses and vehicle_released block all update_job_status actions
+		try:
+			for status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", status, update_modified=False)
+				for act in ("start", "hold", "park", "complete"):
+					with self.assertRaises(frappe.ValidationError):
+						update_job_status(repair_order=ro_name, action=act, odometer_out=46020)
+
+			frappe.db.set_value(
+				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 1}, update_modified=False
+			)
+			with self.assertRaises(frappe.ValidationError):
+				update_job_status(repair_order=ro_name, action="start")
+		finally:
+			frappe.db.set_value(
+				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 0}, update_modified=False
+			)
+
+	def test_ch905_parts_validation_and_catalog_hydration(self):
+		"""CH-905: _resolve_and_validate_parts rejects bad numbers, hydrates catalog fields, preserves explicit rate=0, and zeroes Customer Supplied."""
+		from ism.api.agent_quotes import _resolve_and_validate_parts
+
+		oem_code = f"{TEST_PREFIX}CH905-OEM"
+		cs_code = f"{TEST_PREFIX}CH905-CS"
+		for code, name, rate, src in (
+			(oem_code, "CH-905 OEM Pad", 125.5, "OEM"),
+			(cs_code, "CH-905 Cust Rotor", 90.0, "Aftermarket"),
+		):
+			if not frappe.db.exists("Item", code):
+				doc = frappe.get_doc({
+					"doctype": "Item",
+					"item_code": code,
+					"item_name": name,
+					"item_group": "Products",
+					"is_stock_item": 0,
+					"standard_rate": rate,
+				})
+				if frappe.get_meta("Item").has_field("part_source"):
+					doc.part_source = src
+				doc.insert(ignore_permissions=True)
+				self.track("Item", code)
+
+		# Hydrates item_name, part_source, standard_rate when omitted; preserves explicit rate=0; zeroes Customer Supplied
+		hydrated = _resolve_and_validate_parts([
+			{"item_code": oem_code, "qty": 2},
+			{"item_code": oem_code, "qty": 1, "rate": 0},
+			{"item_code": cs_code, "qty": 2, "rate": 80.0, "part_source": "Customer Supplied"},
+			{"item_code": cs_code, "qty": 1},
+		])
+		self.assertEqual(hydrated[0]["item_name"], "CH-905 OEM Pad")
+		self.assertEqual(hydrated[0]["part_source"], "OEM")
+		self.assertAlmostEqual(hydrated[0]["rate"], 125.5, places=2)
+		self.assertAlmostEqual(hydrated[0]["amount"], 251.0, places=2)
+		self.assertAlmostEqual(hydrated[1]["rate"], 0.0, places=2)
+		self.assertAlmostEqual(hydrated[1]["amount"], 0.0, places=2)
+		self.assertEqual(hydrated[2]["part_source"], "Customer Supplied")
+		self.assertAlmostEqual(hydrated[2]["rate"], 0.0, places=2)
+		self.assertAlmostEqual(hydrated[2]["amount"], 0.0, places=2)
+		self.assertEqual(hydrated[3]["part_source"], "Aftermarket")
+		self.assertAlmostEqual(hydrated[3]["rate"], 90.0, places=2)
+		self.assertAlmostEqual(hydrated[3]["amount"], 90.0, places=2)
+
+		# Rejects non-positive qty, negative/NaN/Inf rate or amount
+		for bad_part in (
+			{"item_code": oem_code, "qty": 0},
+			{"item_code": oem_code, "qty": -1},
+			{"item_code": oem_code, "qty": float("nan")},
+			{"item_code": oem_code, "qty": 1, "rate": -5},
+			{"item_code": oem_code, "qty": 1, "rate": float("inf")},
+			{"item_code": oem_code, "qty": 1, "amount": -10},
+			{"item_code": oem_code, "qty": 1, "amount": float("nan")},
+		):
+			with self.assertRaises(frappe.ValidationError):
+				_resolve_and_validate_parts([bad_part])
+
+
 
 

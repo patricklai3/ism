@@ -30,6 +30,16 @@ TECH_VISIBLE_APPROVAL_STATUSES: tuple[str, ...] = (
 	"Partially Approved",
 )
 
+TECH_WRITE_BLOCKED_RO_STATUSES: tuple[str, ...] = (
+	"Billed / Paid",
+	"Closed / Released",
+	"Cancelled",
+)
+
+_READ_ONLY_PTYPES: frozenset[str] = frozenset(
+	{"read", "select", "print", "email", "report", "export"}
+)
+
 _INACTIVE_SCHEDULE_STATUSES: tuple[str, ...] = ("Cancelled", "No Show")
 
 
@@ -430,8 +440,28 @@ def repair_order_permission_query_conditions(user: str | None = None) -> str:
 	return _ro_eligible_sql("`tabRepair Order`", emp)
 
 
+def _is_ro_terminal_for_tech_write(ro_name: str) -> bool:
+	"""Return True iff the Repair Order is in a terminal, released, or invoiced state blocking tech writes."""
+	ro_row = frappe.db.get_value(
+		"Repair Order",
+		ro_name,
+		["status", "vehicle_released", "sales_invoice"],
+		as_dict=True,
+	)
+	if not ro_row:
+		return False
+	status = (ro_row.get("status") or "").strip()
+	if status in TECH_WRITE_BLOCKED_RO_STATUSES:
+		return True
+	if cint(ro_row.get("vehicle_released") or 0) == 1:
+		return True
+	si_name = (ro_row.get("sales_invoice") or "").strip()
+	if si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1:
+		return True
+	return False
+
+
 def repair_order_has_permission(doc: Any, ptype: str | None = None, user: str | None = None) -> bool:
-	_ = ptype
 	target_user = _resolve_user(user)
 	if not target_user or target_user == "Guest":
 		return False
@@ -441,7 +471,14 @@ def repair_order_has_permission(doc: Any, ptype: str | None = None, user: str | 
 		return True
 
 	ro_name = _extract_docname(doc)
-	return bool(ro_name and is_ro_visible_to_user(ro_name, target_user))
+	if not (ro_name and is_ro_visible_to_user(ro_name, target_user)):
+		return False
+
+	clean_ptype = (ptype or "read").strip().lower()
+	if clean_ptype not in _READ_ONLY_PTYPES and _is_ro_terminal_for_tech_write(ro_name):
+		return False
+
+	return True
 
 
 def schedule_entry_permission_query_conditions(user: str | None = None) -> str:
