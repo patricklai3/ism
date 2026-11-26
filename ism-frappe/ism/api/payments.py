@@ -156,7 +156,7 @@ def _validate_guest_approval_token(repair_order: str, approval_token: str | None
 
 
 def _authenticate_summary_caller(repair_order: str, approval_token: str | None) -> str:
-	"""Authenticate summary caller as either authorized staff (RO read) or valid guest token holder."""
+	"""Authenticate summary caller as either authorized payment staff or valid guest token holder."""
 	user = frappe.session.user or "Guest"
 	if user == "Guest":
 		_enforce_guest_payment_rate_limit("summary", repair_order=repair_order)
@@ -167,24 +167,16 @@ def _authenticate_summary_caller(repair_order: str, approval_token: str | None) 
 		frappe.throw(_("Repair Order is required."), frappe.ValidationError)
 
 	user_roles = set(frappe.get_roles(user))
-	has_staff_role = bool(STAFF_PAYMENT_ROLES.intersection(user_roles))
-	if not has_staff_role:
-		ro_name = repair_order.strip()
-		has_read = (
-			frappe.has_permission("Repair Order", ptype="read", doc=ro_name, user=user)
-			if frappe.db.exists("Repair Order", ro_name)
-			else frappe.has_permission("Repair Order", ptype="read", user=user)
+	if user != "Administrator" and not STAFF_PAYMENT_ROLES.intersection(user_roles):
+		frappe.throw(
+			_("You do not have permission to view this Repair Order's payment summary."),
+			frappe.PermissionError,
 		)
-		if not has_read:
-			frappe.throw(
-				_("You do not have permission to view this Repair Order's payment summary."),
-				frappe.PermissionError,
-			)
 	return user
 
 
 def _authenticate_charge_caller(repair_order: str, approval_token: str | None) -> tuple[str, str]:
-	"""Authenticate charge caller as authorized staff (RO write / staff role) or valid guest token holder.
+	"""Authenticate charge caller as authorized payment staff or valid guest token holder.
 
 	Returns (initiated_by, client_ip).
 	"""
@@ -198,19 +190,11 @@ def _authenticate_charge_caller(repair_order: str, approval_token: str | None) -
 		frappe.throw(_("Repair Order is required."), frappe.ValidationError)
 
 	user_roles = set(frappe.get_roles(user))
-	has_staff_role = bool(STAFF_PAYMENT_ROLES.intersection(user_roles))
-	if not has_staff_role:
-		ro_name = repair_order.strip()
-		has_write = (
-			frappe.has_permission("Repair Order", ptype="write", doc=ro_name, user=user)
-			if frappe.db.exists("Repair Order", ro_name)
-			else frappe.has_permission("Repair Order", ptype="write", user=user)
+	if user != "Administrator" and not STAFF_PAYMENT_ROLES.intersection(user_roles):
+		frappe.throw(
+			_("You do not have permission to submit payments for this Repair Order."),
+			frappe.PermissionError,
 		)
-		if not has_write:
-			frappe.throw(
-				_("You do not have permission to submit payments for this Repair Order."),
-				frappe.PermissionError,
-			)
 	return (user, _get_payment_client_ip())
 
 

@@ -790,3 +790,114 @@ class TestPaymentsApiE2E(ISMTestCase):
 		)
 		for alert_name in frappe.get_all("Shop Action Item", filters={"reference_doctype": "Repair Order", "reference_name": ro_sub.name}, pluck="name", ignore_permissions=True):
 			self.track("Shop Action Item", alert_name)
+
+	def test_09_assigned_technician_denied_payment_summary_and_charge(self):
+		"""CH-924: Assigned ISM Technician cannot bypass STAFF_PAYMENT_ROLES on summary or charge endpoints."""
+		tech_user = self._create_user_with_role("pay_assigned_tech", "ISM Technician")
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "PayTech",
+				"employee_name": "PayTech Assigned",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_user,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro = self._create_ro(
+			status="Authorized - In Progress",
+			labor_hours=2.0,
+			services=[
+				{
+					"service_title": "Brake & Rotor Service",
+					"status": "Approved",
+					"labor_hours": 2.0,
+					"labor_rate": 100.0,
+					"assigned_technician": tech_emp.name,
+				}
+			],
+		)
+		payments_api.request_ro_deposit(ro.name, 100.0, note="CH-924 tech isolation")
+
+		# Confirm the technician has assigned RO read & write permissions yet is still denied payment endpoints
+		self.assertTrue(frappe.has_permission("Repair Order", "read", doc=ro.name, user=tech_user))
+		self.assertTrue(frappe.has_permission("Repair Order", "write", doc=ro.name, user=tech_user))
+
+		frappe.set_user(tech_user)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				payments_api.get_ro_payment_summary(ro.name)
+			with self.assertRaises(frappe.PermissionError):
+				payments_api.submit_square_payment(
+					repair_order=ro.name,
+					payment_intent=INTENT_MANUAL_DEPOSIT,
+					source_id="mock_tok_ok",
+					idempotency_key=f"ch924-tech-{uuid.uuid4().hex[:14]}",
+					expected_amount_cents=10000,
+				)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_10_retry_square_payment_posting_fetches_authoritative_gateway_and_blocks_mismatch(self):
+		"""CH-926: retry_square_payment_posting re-verifies with Square and refuses amount_mismatch rows."""
+		from ism.payments.erpnext_bridge import retry_square_payment_posting
+
+		ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+		payments_api.request_ro_deposit(ro.name, 150.0, note="CH-926 mismatch regression")
+
+		frappe.set_user("Guest")
+		try:
+			res = payments_api.submit_square_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_mismatch",
+				idempotency_key=f"ch926-mis-{uuid.uuid4().hex[:14]}",
+				expected_amount_cents=15000,
+				approval_token=ro.approval_token,
+			)
+		finally:
+			frappe.set_user("Administrator")
+
+		self.track("ISM Payment Transaction", res["transaction"])
+		self.assertEqual(res["status"], TX_STATUS_RECONCILIATION_ERROR)
+		self.assertIsNone(res["payment_entry"])
+
+		tx = frappe.get_doc("ISM Payment Transaction", res["transaction"])
+		self.assertTrue(
+			any(
+				entry.get("event_type") == "payment.amount_mismatch"
+				for entry in json.loads(tx.webhook_audit_trace or "[]")
+			)
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			retry_square_payment_posting(tx.name)
+
+		with self.assertRaises(frappe.ValidationError):
+			retry_square_payment_posting(tx.name, square_client=MockSquareClient())
+
+		tx.reload()
+		self.assertEqual(tx.status, TX_STATUS_RECONCILIATION_ERROR)
+		self.assertFalse(tx.payment_entry)
+		self.assertEqual(
+			frappe.get_all(
+				"Payment Entry",
+				filters={"reference_no": tx.square_payment_id},
+				pluck="name",
+				ignore_permissions=True,
+			),
+			[],
+		)
+		for alert_name in frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro.name},
+			pluck="name",
+			ignore_permissions=True,
+		):
+			self.track("Shop Action Item", alert_name)

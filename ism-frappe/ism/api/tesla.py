@@ -22,6 +22,7 @@ from ism.ism.doctype.repair_vehicle.repair_vehicle import (
 	decode_tesla_vin,
 	resolve_vehicle_identifier,
 )
+from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import parse_required_tags
 from ism.utils.tesla_manual import (
 	detect_service_side,
@@ -102,6 +103,7 @@ def import_tesla_procedure(
 	**kwargs: Any,
 ) -> dict[str, Any]:
 	"""Import a Tesla service procedure onto a Repair Order using declarative conflict/compatibility policies."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Order", "write", throw=True)
 
 	repair_order = _require_non_empty_str(repair_order, "Repair Order")
@@ -416,6 +418,7 @@ def search_vehicles(
 	limit: int = 20,
 ) -> list[dict[str, Any]]:
 	"""Search vehicles across VIN, license plate, model, generation, primary owner, and linked co-owners."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	query = _optional_str(query, "Search query")
 	customer = _optional_str(customer, "Customer")
@@ -456,6 +459,7 @@ def search_vehicles(
 @frappe.whitelist()
 def get_vehicle_intelligence(vehicle: str, history_limit: int = 20) -> dict[str, Any]:
 	"""Return decoded vehicle specs, multi-customer owners, RO history, and deferred service summary."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	vehicle = _require_non_empty_str(vehicle, "Vehicle")
 	vehicle_name = resolve_vehicle_identifier(vehicle)
@@ -477,10 +481,15 @@ def link_vehicle_customer(
 	relationship: Optional[str] = None,
 ) -> dict[str, Any]:
 	"""Link or update a secondary or primary customer owner on a Repair Vehicle."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "write", throw=True)
 	vehicle = _require_non_empty_str(vehicle, "Vehicle")
 	customer = _require_non_empty_str(customer, "Customer")
 	relationship = _optional_str(relationship, "Relationship")
+
+	if not frappe.db.exists("Customer", customer):
+		frappe.throw(frappe._("Customer {0} does not exist.").format(customer), frappe.DoesNotExistError)
+	frappe.has_permission("Customer", "read", doc=customer, throw=True)
 
 	vehicle_name = resolve_vehicle_identifier(vehicle)
 	vdoc = frappe.get_doc("Repair Vehicle", vehicle_name)

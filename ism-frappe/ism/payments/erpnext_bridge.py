@@ -819,7 +819,10 @@ def execute_tokenized_payment(
 	return reconcile_and_post_square_payment(tx.name, payment_payload, source="sync_api")
 
 
-def retry_square_payment_posting(tx_name: str) -> SquareChargeResult:
+def retry_square_payment_posting(
+	tx_name: str,
+	square_client: SquareClient | None = None,
+) -> SquareChargeResult:
 	"""Re-attempt ERPNext Payment Entry posting for a settled Reconciliation Error transaction."""
 	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
 	if tx.payment_entry or tx.status == TX_STATUS_POSTED:
@@ -829,15 +832,68 @@ def retry_square_payment_posting(tx_name: str) -> SquareChargeResult:
 			_("Transaction {0} is not eligible for ERPNext posting retry.").format(tx.name),
 			frappe.ValidationError,
 		)
+
+	settings = _get_square_settings_snapshot_safe()
+	client = _resolve_square_client(square_client, settings)
+	try:
+		raw_payment = client.get_payment(tx.square_payment_id)
+	except requests.RequestException as exc:
+		err_msg = _sanitize_error_message(
+			f"Square gateway network error while verifying payment {tx.square_payment_id}: {exc}"
+		)
+		frappe.throw(err_msg, frappe.ValidationError)
+	except Exception as exc:
+		if _is_square_api_error(exc):
+			frappe.throw(_format_square_api_error(exc), frappe.ValidationError)
+		raise
+
+	payment_payload = _unwrap_square_payment(raw_payment)
+
+	audit_entries = _load_json_list(tx.webhook_audit_trace)
+	has_amount_mismatch = any(
+		isinstance(entry, dict) and entry.get("event_type") == "payment.amount_mismatch"
+		for entry in audit_entries
+	)
+	if has_amount_mismatch:
+		amount_money = (
+			payment_payload.get("amount_money")
+			if isinstance(payment_payload.get("amount_money"), dict)
+			else {}
+		)
+		raw_paid_cents = (
+			amount_money.get("amount")
+			if amount_money.get("amount") is not None
+			else payment_payload.get("amount_cents")
+		)
+		paid_currency = _clean_str(amount_money.get("currency") or payment_payload.get("currency"))
+		sq_status_upper = (
+			_clean_str(payment_payload.get("status") or payment_payload.get("payment_status")) or ""
+		).upper()
+		try:
+			parsed_cents = (
+				int(raw_paid_cents)
+				if raw_paid_cents is not None and not isinstance(raw_paid_cents, bool)
+				else None
+			)
+		except (TypeError, ValueError):
+			parsed_cents = None
+		gateway_matches = (
+			sq_status_upper == "COMPLETED"
+			and (paid_currency or "").upper() == SQUARE_CURRENCY
+			and parsed_cents == int(tx.amount_cents)
+		)
+		if not gateway_matches:
+			frappe.throw(
+				_(
+					"Transaction {0} recorded a Square amount/currency mismatch and gateway payment {1} "
+					"does not match expected {2} {3}. Manual accounting reconciliation is required."
+				).format(tx.name, tx.square_payment_id, int(tx.amount_cents), SQUARE_CURRENCY),
+				frappe.ValidationError,
+			)
+
 	return reconcile_and_post_square_payment(
 		tx.name,
-		{
-			"id": tx.square_payment_id,
-			"status": tx.square_status or "COMPLETED",
-			"amount_money": {"amount": int(tx.amount_cents), "currency": tx.currency or SQUARE_CURRENCY},
-			"receipt_url": tx.square_receipt_url,
-			"receipt_number": tx.square_receipt_number,
-		},
+		payment_payload,
 		source="manual_retry",
 	)
 
