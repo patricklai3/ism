@@ -304,12 +304,14 @@ def find_available_slots(
 
 	results: List[Dict[str, Any]] = []
 	for cur_dt in window.iter_dates():
+		if not allow_past and cur_dt < today_dt:
+			continue
 		date_str = str(cur_dt)
 		day_min_time: Optional[str] = None
 		if norm_min_time and cur_dt == start_dt:
 			day_min_time = norm_min_time
-		elif not allow_past and cur_dt == today_dt:
-			day_min_time = now_time_str
+		if not allow_past and cur_dt == today_dt:
+			day_min_time = max(day_min_time, now_time_str) if day_min_time else now_time_str
 
 		remaining = (cap_limit - len(results)) if (cap_limit > 0 and not resolved_tech) else None
 		day_slots = window.slots_for_date(

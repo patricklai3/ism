@@ -1393,9 +1393,16 @@ def _split_shell_segments(command_line: str) -> list[str]:
 
 def _tokenize_segment(segment: str) -> list[str]:
 	try:
-		return shlex.split(segment, posix=True)
+		tokens = shlex.split(segment, posix=False)
 	except ValueError:
-		return segment.split()
+		tokens = segment.split()
+	cleaned: list[str] = []
+	for tok in tokens:
+		if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+			cleaned.append(tok[1:-1])
+		else:
+			cleaned.append(tok)
+	return cleaned
 
 
 def _extract_cli_argv_from_tokens(tokens: list[str]) -> Optional[list[str]]:

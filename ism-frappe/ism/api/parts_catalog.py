@@ -1123,6 +1123,7 @@ def get_component_alternates(
 			"Item",
 			filters={"oem_part_number": oem_part_number, "disabled": 0},
 			fields=["name", "item_name", "standard_rate"],
+			limit_page_length=200,
 		)
 		for it in matched_items:
 			if it.name not in items:
@@ -1158,6 +1159,7 @@ def get_component_alternates(
 			"warranty_period",
 			"stock_uom",
 		],
+		limit_page_length=0,
 	)
 	item_meta_map = {row.name: row for row in item_meta_rows}
 	stock_map = _get_items_stock_qty_map(item_codes)

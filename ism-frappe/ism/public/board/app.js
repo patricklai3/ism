@@ -45,6 +45,7 @@ const state = {
 	filter: "ACTIVE",
 	searchQuery: "",
 	isLoadingThread: false,
+	threadLoadSeq: 0,
 	isSyncingDelta: false,
 	pendingDeltaSync: false,
 	// Transient in-memory PIN & Phone Key reveal state (NEVER persisted to storage or DOM datasets)
@@ -284,9 +285,11 @@ function renderPhoneKeyPill(revealedInviteUrl = null) {
 		revealBtn.className = "pin-pill__btn";
 		revealBtn.textContent = "Open Invite";
 		revealBtn.addEventListener("click", async () => {
+			const targetRo = thread.repair_order;
 			revealBtn.disabled = true;
 			try {
-				const res = await revealRoPhoneKey(thread.repair_order);
+				const res = await revealRoPhoneKey(targetRo);
+				if (state.activeThread?.repair_order !== targetRo) return;
 				const inviteUrl = res && res.invite_url;
 				if (!res || !res.available || !inviteUrl) {
 					showToast("Tesla Phone Key invite is not available for this Repair Order.", "warn");
@@ -300,6 +303,10 @@ function renderPhoneKeyPill(revealedInviteUrl = null) {
 				renderPhoneKeyPill(inviteUrl);
 
 				state.phoneKeyTimerId = setInterval(() => {
+					if (state.activeThread?.repair_order !== targetRo) {
+						clearPhoneKeyRevealState();
+						return;
+					}
 					state.phoneKeySecondsLeft -= 1;
 					const cdEl = el.phoneKeyPillSlot.querySelector(".pin-pill__countdown");
 					if (state.phoneKeySecondsLeft <= 0) {
@@ -310,6 +317,7 @@ function renderPhoneKeyPill(revealedInviteUrl = null) {
 					}
 				}, 1000);
 			} catch (err) {
+				if (state.activeThread?.repair_order !== targetRo) return;
 				showToast(err.message || "Unable to access Tesla Phone Key invite.", "error");
 				revealBtn.disabled = false;
 			}
@@ -370,9 +378,11 @@ function renderPinPill(revealedPlaintext = null) {
 		revealBtn.className = "pin-pill__btn";
 		revealBtn.textContent = "Reveal";
 		revealBtn.addEventListener("click", async () => {
+			const targetRo = thread.repair_order;
 			revealBtn.disabled = true;
 			try {
-				const res = await revealRoPin(thread.repair_order);
+				const res = await revealRoPin(targetRo);
+				if (state.activeThread?.repair_order !== targetRo) return;
 				const pinVal = res && (res.pin || res.plaintext_pin || res.pin_code);
 				if (!res || !res.available || !pinVal) {
 					showToast("PIN-to-Drive is not available for this Repair Order.", "warn");
@@ -385,6 +395,10 @@ function renderPinPill(revealedPlaintext = null) {
 				renderPinPill(pinVal);
 
 				state.pinTimerId = setInterval(() => {
+					if (state.activeThread?.repair_order !== targetRo) {
+						clearPinRevealState();
+						return;
+					}
 					state.pinSecondsLeft -= 1;
 					const cdEl = el.pinPillSlot.querySelector(".pin-pill__countdown");
 					if (state.pinSecondsLeft <= 0) {
@@ -395,6 +409,7 @@ function renderPinPill(revealedPlaintext = null) {
 					}
 				}, 1000);
 			} catch (err) {
+				if (state.activeThread?.repair_order !== targetRo) return;
 				showToast(err.message || "Unable to reveal PIN-to-Drive.", "error");
 				revealBtn.disabled = false;
 			}
@@ -868,6 +883,10 @@ function getThreadKeyFromUrl() {
 
 async function selectThread(threadKey, { pushHistory = false } = {}) {
 	if (!threadKey) {
+		state.threadLoadSeq += 1;
+		clearPinRevealState();
+		clearPhoneKeyRevealState();
+		state.isLoadingThread = false;
 		state.activeThreadKey = null;
 		state.activeThread = null;
 		state.events = [];
@@ -883,26 +902,31 @@ async function selectThread(threadKey, { pushHistory = false } = {}) {
 		return;
 	}
 
+	const requestedThreadKey = threadKey;
+	const reqSeq = ++state.threadLoadSeq;
 	clearPinRevealState();
 	clearPhoneKeyRevealState();
-	state.activeThreadKey = threadKey;
+	state.activeThreadKey = requestedThreadKey;
 	state.isLoadingThread = true;
 	renderThreadRail();
 
 	if (pushHistory) {
-		syncUrlForThread(threadKey, { push: true });
+		syncUrlForThread(requestedThreadKey, { push: true });
 	} else {
-		syncUrlForThread(threadKey, { push: false });
+		syncUrlForThread(requestedThreadKey, { push: false });
 	}
 
 	if (realtimeClient) {
-		realtimeClient.subscribeThread(threadKey);
+		realtimeClient.subscribeThread(requestedThreadKey);
 	}
 
-	el.timelineList.innerHTML = `<div class="timeline-empty">Loading ${escapeHtml(threadKey)}...</div>`;
+	el.timelineList.innerHTML = `<div class="timeline-empty">Loading ${escapeHtml(requestedThreadKey)}...</div>`;
 
 	try {
-		const res = await getBoardThread({ thread_key: threadKey, limit: 100 });
+		const res = await getBoardThread({ thread_key: requestedThreadKey, limit: 100 });
+		if (reqSeq !== state.threadLoadSeq || requestedThreadKey !== state.activeThreadKey) {
+			return;
+		}
 		state.activeThread = res.thread;
 		state.events = Array.isArray(res.events) ? res.events : [];
 		state.hasMore = Boolean(res.has_more);
@@ -922,27 +946,40 @@ async function selectThread(threadKey, { pushHistory = false } = {}) {
 			captureController.setReadOnly(!state.canPost, state.readOnlyReason);
 		}
 	} catch (err) {
-		showToast(err.message || `Failed to load ${threadKey}.`, "error");
+		if (reqSeq !== state.threadLoadSeq || requestedThreadKey !== state.activeThreadKey) {
+			return;
+		}
+		showToast(err.message || `Failed to load ${requestedThreadKey}.`, "error");
 		el.timelineList.innerHTML = `<div class="timeline-empty">${escapeHtml(err.message || "Unable to load thread.")}</div>`;
 	} finally {
-		state.isLoadingThread = false;
+		if (reqSeq === state.threadLoadSeq) {
+			state.isLoadingThread = false;
+		}
 	}
 }
 
 async function loadOlderEvents() {
 	if (!state.activeThreadKey || !state.nextBeforeEvent) return;
+	const requestedThreadKey = state.activeThreadKey;
+	const reqSeq = state.threadLoadSeq;
 	el.loadMoreBtn.disabled = true;
 	try {
 		const res = await getBoardThread({
-			thread_key: state.activeThreadKey,
+			thread_key: requestedThreadKey,
 			limit: 100,
 			before_event: state.nextBeforeEvent,
 		});
+		if (reqSeq !== state.threadLoadSeq || requestedThreadKey !== state.activeThreadKey) {
+			return;
+		}
 		state.hasMore = Boolean(res.has_more);
 		state.nextBeforeEvent = res.next_before_event || null;
 		mergeEvents(res.events || [], { prepend: true });
 		renderTimeline({ scrollToBottom: false });
 	} catch (err) {
+		if (reqSeq !== state.threadLoadSeq || requestedThreadKey !== state.activeThreadKey) {
+			return;
+		}
 		showToast(err.message || "Failed to load earlier events.", "error");
 	} finally {
 		el.loadMoreBtn.disabled = false;
@@ -967,16 +1004,21 @@ async function syncThreadDelta() {
 		state.pendingDeltaSync = true;
 		return;
 	}
+	const requestedThreadKey = state.activeThreadKey;
+	const reqSeq = state.threadLoadSeq;
 	state.isSyncingDelta = true;
 	state.pendingDeltaSync = false;
 	try {
 		const lastEv = state.events.length ? state.events[state.events.length - 1].name : null;
 		const knownVer = state.activeThread ? Number(state.activeThread.projection_version || 0) : 0;
 		const res = await getThreadDelta({
-			thread_key: state.activeThreadKey,
+			thread_key: requestedThreadKey,
 			after_event: lastEv,
 			known_projection_version: knownVer,
 		});
+		if (reqSeq !== state.threadLoadSeq || requestedThreadKey !== state.activeThreadKey) {
+			return;
+		}
 
 		if (res.thread) {
 			state.activeThread = res.thread;

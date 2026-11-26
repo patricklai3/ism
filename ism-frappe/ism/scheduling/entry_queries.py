@@ -57,6 +57,7 @@ VEHICLE_CONFLICT_FIELDS: Tuple[str, ...] = (
 
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 _NON_DIGIT_RE = re.compile(r"\D+")
+_FIELDNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GENERIC_CUSTOMER_NAMES = frozenset({"guest", "walk-in", "walk in", "unknown", "customer"})
 
 
@@ -220,6 +221,7 @@ def fetch_blocking_entries(
 	fields: Optional[Sequence[str]] = None,
 	lookback_days: int = 30,
 	statuses: Sequence[str] = NON_BLOCKING_ENTRY_STATUSES,
+	use_current_read: bool = False,
 ) -> List[Dict[str, Any]]:
 	"""Fetch non-blocking Schedule Entry rows potentially overlapping [start_date, end_date]."""
 	start_dt = getdate(normalize_date(start_date) or start_date)
@@ -236,6 +238,54 @@ def fetch_blocking_entries(
 		return []
 
 	select_fields = list(fields or DEFAULT_BLOCKING_FIELDS)
+	if use_current_read:
+		for fname in select_fields:
+			if not isinstance(fname, str) or not _FIELDNAME_RE.fullmatch(fname):
+				frappe.throw(f"Invalid Schedule Entry field: {fname}", frappe.ValidationError)
+
+		select_cols = ", ".join(f"`{fname}`" for fname in select_fields)
+		conditions = [
+			"`scheduled_date` <= %s",
+			"(`completion_date` >= %s OR (`completion_date` IS NULL AND `scheduled_date` >= %s))",
+		]
+		params: List[Any] = [end_str, start_str, lookback_str]
+
+		status_tuple = tuple(statuses)
+		if status_tuple:
+			conditions.append("`status` NOT IN %s")
+			params.append(status_tuple)
+
+		if service_bay:
+			conditions.append("`service_bay` = %s")
+			params.append(service_bay)
+		elif bay_list is not None:
+			conditions.append("`service_bay` IN %s")
+			params.append(tuple(bay_list))
+
+		if assigned_technician:
+			conditions.append("`assigned_technician` = %s")
+			params.append(assigned_technician)
+		elif tech_list is not None:
+			conditions.append("`assigned_technician` IN %s")
+			params.append(tuple(tech_list))
+
+		if exclude_entry:
+			conditions.append("`name` != %s")
+			params.append(exclude_entry)
+
+		where_sql = " AND ".join(conditions)
+		return frappe.db.sql(
+			f"""
+			SELECT {select_cols}
+			FROM `tabSchedule Entry`
+			WHERE {where_sql}
+			ORDER BY `name` ASC
+			LOCK IN SHARE MODE
+			""",
+			tuple(params),
+			as_dict=True,
+		)
+
 	se = frappe.qb.DocType("Schedule Entry")
 	query = (
 		frappe.qb.from_(se)
@@ -272,6 +322,7 @@ def find_conflicting_bay_entries(
 	exclude_entry: Optional[str] = None,
 	fields: Optional[Sequence[str]] = None,
 	is_holiday_fn: Optional[Callable[[date], bool]] = None,
+	use_current_read: bool = False,
 ) -> List[Dict[str, Any]]:
 	"""Return blocking Schedule Entry rows whose continuous span overlaps a proposed bay window."""
 	span = calculate_working_span(
@@ -287,6 +338,7 @@ def find_conflicting_bay_entries(
 		service_bay=service_bay,
 		exclude_entry=exclude_entry,
 		fields=fields,
+		use_current_read=use_current_read,
 	)
 	conflicts: List[Dict[str, Any]] = []
 	for entry in entries:
@@ -1006,6 +1058,7 @@ def fetch_queue_entries_for_date(
 		or_filters=or_filters,
 		fields=select_fields,
 		order_by="scheduled_date asc, scheduled_time asc",
+		limit_page_length=1000,
 	)
 
 	projected: List[Dict[str, Any]] = []

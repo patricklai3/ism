@@ -573,6 +573,7 @@ def _cmd_batch(
 ) -> dict[str, Any]:
 	"""Execute a JSON array of CLI commands in-process reusing a single client."""
 	items = _load_batch_items(a)
+	validate_batch_step_references(items, is_batch=True)
 	results: list[dict[str, Any]] = []
 	for idx, item in enumerate(items):
 		cmd_label: Optional[str] = None

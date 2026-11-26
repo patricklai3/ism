@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import re
 import threading
 import urllib.error
@@ -14,6 +15,7 @@ from typing import Any, Optional
 from .config import IsmConfig
 
 _DEFAULT_URLOPEN = urllib.request.urlopen
+_LOGGER = logging.getLogger(__name__)
 _MAX_POOL_PER_HOST = 8
 _METHOD_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
 
@@ -41,21 +43,24 @@ class FrappeTransport:
 			conns = [c for bucket in self._pool.values() for c in bucket]
 			self._pool.clear()
 		for conn in conns:
-			try:
-				conn.close()
-			except Exception:
-				pass
+			_close_connection_quietly(conn, "transport pool shutdown")
 
 	def _acquire_connection(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
 		key = (scheme, host, port)
-		with self._pool_lock:
-			bucket = self._pool.get(key)
-			if bucket:
+		while True:
+			with self._pool_lock:
+				bucket = self._pool.get(key)
+				if not bucket:
+					break
 				conn = bucket.pop()
-				conn.timeout = self.config.timeout
-				if conn.sock is not None:
+			conn.timeout = self.config.timeout
+			if conn.sock is not None:
+				try:
 					conn.sock.settimeout(self.config.timeout)
-				return conn
+				except OSError:
+					_close_connection_quietly(conn, "stale pooled connection acquisition")
+					continue
+			return conn
 		if scheme == "https":
 			return http.client.HTTPSConnection(host, port, timeout=self.config.timeout)
 		return http.client.HTTPConnection(host, port, timeout=self.config.timeout)
@@ -69,10 +74,7 @@ class FrappeTransport:
 		reusable: bool,
 	) -> None:
 		if not reusable:
-			try:
-				conn.close()
-			except Exception:
-				pass
+			_close_connection_quietly(conn, "non-reusable connection release")
 			return
 		key = (scheme, host, port)
 		with self._pool_lock:
@@ -80,10 +82,7 @@ class FrappeTransport:
 			if len(bucket) < _MAX_POOL_PER_HOST:
 				bucket.append(conn)
 				return
-		try:
-			conn.close()
-		except Exception:
-			pass
+		_close_connection_quietly(conn, "full connection pool eviction")
 
 	def call_rest_method(self, method: str, args: dict[str, Any]) -> Any:
 		"""Invoke a whitelisted Frappe method over POST /api/method/{method}."""
@@ -188,8 +187,9 @@ class FrappeTransport:
 			path = f"{path}?{parsed.query}"
 
 		for attempt in range(2):
-			conn = self._acquire_connection(scheme, host, port)
+			conn: Optional[http.client.HTTPConnection] = None
 			try:
+				conn = self._acquire_connection(scheme, host, port)
 				conn.request(http_method, path, body=data, headers=headers)
 				resp = conn.getresponse()
 				raw_bytes = resp.read()
@@ -203,16 +203,26 @@ class FrappeTransport:
 
 				return _decode_json_body(raw_bytes, resp.status, safe_url)
 			except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
-				self._release_connection(scheme, host, port, conn, reusable=False)
+				if conn is not None:
+					self._release_connection(scheme, host, port, conn, reusable=False)
 				if attempt == 0:
 					continue
 				raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
 			except IsmApiError:
 				raise
 			except (OSError, http.client.HTTPException) as exc:
-				self._release_connection(scheme, host, port, conn, reusable=False)
+				if conn is not None:
+					self._release_connection(scheme, host, port, conn, reusable=False)
 				raise IsmApiError(f"Connection failed to {safe_url}: {exc}", status_code=503) from exc
 		return {}
+
+
+def _close_connection_quietly(conn: http.client.HTTPConnection, context: str) -> None:
+	"""Close an HTTPConnection, logging expected socket/HTTP cleanup errors."""
+	try:
+		conn.close()
+	except (OSError, http.client.HTTPException) as exc:
+		_LOGGER.debug("Failed to close HTTP connection during %s: %s", context, exc, exc_info=True)
 
 
 def _encode_part(value: str) -> str:

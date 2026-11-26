@@ -606,7 +606,41 @@ class TestSimRunner(unittest.TestCase):
 		self.assertIn("-Serve start", joined_calls[5])
 		self.assertIn("-Serve stop", joined_calls[6])
 
-		self.assertTrue(all(e and e["FRAPPE_URL"] == "http://localhost:8004" and e["FRAPPE_API_KEY"] == "k123" for e in cli_envs))
+		self.assertTrue(
+			all(
+				e
+				and e["FRAPPE_URL"] == "http://localhost:8004"
+				and e["FRAPPE_SITE"] == "wt4.localhost"
+				and e["FRAPPE_API_KEY"] == "k123"
+				for e in cli_envs
+			)
+		)
+
+	def test_test_in_slot_ps1_path_exists(self) -> None:
+		self.assertTrue(sim_runner._TEST_IN_SLOT_PS1.is_file())
+
+	def test_eval_nl_loop_tokenize_preserves_windows_backslash_paths(self) -> None:
+		tokens = eval_nl_loop._tokenize_segment(
+			r'"C:\Program Files\Python\python.exe" tools\cli.py book --notes "brake noise"'
+		)
+		self.assertEqual(
+			tokens,
+			[r"C:\Program Files\Python\python.exe", r"tools\cli.py", "book", "--notes", "brake noise"],
+		)
+		self.assertEqual(
+			eval_nl_loop._extract_cli_argv_from_tokens(tokens),
+			["book", "--notes", "brake noise"],
+		)
+
+		unquoted = eval_nl_loop._tokenize_segment(r"C:\venv\Scripts\python.exe -m tools.cli status")
+		self.assertEqual(unquoted, [r"C:\venv\Scripts\python.exe", "-m", "tools.cli", "status"])
+		self.assertEqual(eval_nl_loop._extract_cli_argv_from_tokens(unquoted), ["status"])
+
+		exe_tokens = eval_nl_loop._tokenize_segment(r"'C:\Users\dev\ism-agent-os.exe' status --date 2027-02-18")
+		self.assertEqual(
+			eval_nl_loop._extract_cli_argv_from_tokens(exe_tokens),
+			["status", "--date", "2027-02-18"],
+		)
 
 	def test_strict_failure_exit_code_on_probe_failure(self) -> None:
 		mc_manifest = sim_runner.default_offline_monte_carlo_manifest(seed=9, target_date="2027-11-01")

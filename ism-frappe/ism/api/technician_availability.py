@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
-from frappe.utils import add_days, getdate
+from frappe.utils import add_days, cint, getdate
 
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
@@ -145,6 +145,7 @@ def get_technician_pool_availability(
 	duration_minutes: Union[int, float],
 	exclude_entry: Optional[str] = None,
 	required_skills: Optional[Any] = None,
+	use_current_read: bool = False,
 ) -> Dict[str, Any]:
 	"""
 	Pool-level capacity gating function.
@@ -225,6 +226,7 @@ def get_technician_pool_availability(
 		max(seg_dates),
 		exclude_entry=exclude_entry,
 		fields=["name", "assigned_technician", "scheduled_date", "scheduled_time", "estimated_duration"],
+		use_current_read=bool(cint(use_current_read)),
 	)
 
 	eligible_set = set(eligible_tech_ids)

@@ -63,6 +63,8 @@ _HEADER_ALIASES = {
 	"uom": "stock_uom",
 	"supplier": "supplier",
 	"supplier_part_no": "supplier_part_no",
+	"service_package": "service_package",
+	"package": "service_package",
 	"tesla_price": "tesla_oem_price",
 	"tesla_oem_price": "tesla_oem_price",
 	"oem_price": "tesla_oem_price",
@@ -429,6 +431,12 @@ def _extract_row(
 		"oem_num": get("oem_num", ""),
 		"tesla_oem_price": _clean_number(get("tesla_oem_price", ""), default=""),
 		"default_bin_location": get("default_bin_location", ""),
+		"brand": get("brand", ""),
+		"warranty_period": get("warranty_period", ""),
+		"stock_uom": get("stock_uom", ""),
+		"supplier": get("supplier", ""),
+		"supplier_part_no": get("supplier_part_no", ""),
+		"service_package": get("service_package", ""),
 	}
 
 

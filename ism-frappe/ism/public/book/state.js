@@ -162,12 +162,12 @@ export function createBookingStore(bootConfig) {
 			return () => listeners.delete(listener);
 		},
 
-		setStep(step) {
+		setStep(step, { preserveError = false } = {}) {
 			const clamped = Math.min(5, Math.max(1, Number(step) || 1));
 			setState((prev) => ({
 				...prev,
 				step: clamped,
-				errorBanner: null,
+				errorBanner: preserveError ? prev.errorBanner : null,
 			}));
 		},
 

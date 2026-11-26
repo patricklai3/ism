@@ -2092,6 +2092,303 @@ class TestPartsManagement(ISMTestCase):
 		self.assertEqual(match["default_bin_location"], bin_a)
 		self.assertEqual(len(match["bin_locations"]), 2)
 
+	def test_get_repair_order_procurement_data_no_20_row_truncation(self):
+		"""CH-612: Verify get_repair_order_procurement_data returns >20 stock parts without 20-row truncation."""
+		company = self._get_company()
+		customer = self.create_test_customer()
+		vehicle = self.create_test_vehicle(customer=customer.name)
+		tag = frappe.generate_hash(length=5)
+
+		item_codes = []
+		parts_json_rows = []
+		for idx in range(25):
+			code = f"{TEST_PREFIX}PROC25-{tag}-{idx:02d}"
+			item = frappe.get_doc({
+				"doctype": "Item",
+				"item_code": code,
+				"item_name": f"Bulk Proc Part {idx:02d}",
+				"item_group": "All Item Groups",
+				"stock_uom": "Nos",
+				"is_stock_item": 1,
+				"standard_rate": 10.0 + idx,
+			}).insert(ignore_permissions=True)
+			self.track(item)
+			item_codes.append(code)
+			parts_json_rows.append({"item_code": code, "item_name": item.item_name, "qty": 1.0, "rate": 10.0 + idx})
+
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"company": company,
+			"customer": customer.name,
+			"vehicle": vehicle.name,
+			"odometer_in": 15000,
+			"approval_status": "Approved",
+			"services": [
+				{
+					"service_title": "Large Parts List Service",
+					"status": "Approved",
+					"labor_hours": 1.0,
+					"labor_rate": 100.0,
+					"labor_amount": 100.0,
+					"parts": json.dumps(parts_json_rows),
+					"parts_total": sum(r["rate"] for r in parts_json_rows),
+					"total_amount": 100.0 + sum(r["rate"] for r in parts_json_rows),
+				}
+			],
+		}).insert(ignore_permissions=True)
+		self.track(ro)
+
+		res = get_repair_order_procurement_data(ro.name)
+		returned_codes = {p["item_code"] for p in res["parts"]}
+		self.assertEqual(len(res["parts"]), 25)
+		self.assertEqual(returned_codes, set(item_codes))
+
+	def test_get_component_alternates_no_20_row_truncation(self):
+		"""CH-612: Verify get_component_alternates returns and enriches >20 alternates without truncation."""
+		tag = frappe.generate_hash(length=5)
+		shared_oem = f"{TEST_PREFIX}OEM25-{tag}"
+		item_codes = []
+		for idx in range(25):
+			code = f"{TEST_PREFIX}ALT25-{tag}-{idx:02d}"
+			item = frappe.get_doc({
+				"doctype": "Item",
+				"item_code": code,
+				"item_name": f"Alternate Part {idx:02d}",
+				"item_group": "All Item Groups",
+				"stock_uom": "Nos",
+				"is_stock_item": 1,
+				"oem_part_number": shared_oem,
+				"part_source": "OEM" if idx % 2 == 0 else "Aftermarket",
+				"part_condition": "New",
+				"standard_rate": 25.0 + idx,
+			}).insert(ignore_permissions=True)
+			self.track(item)
+			item_codes.append(code)
+
+		alts = get_component_alternates(oem_part_number=shared_oem)
+		self.assertEqual(len(alts), 25)
+		self.assertEqual({a["item_code"] for a in alts}, set(item_codes))
+		for alt in alts:
+			self.assertIn(alt.get("part_source"), ("OEM", "Aftermarket"))
+			self.assertEqual(alt.get("stock_uom"), "Nos")
+
+	def test_purchase_uom_conversion_factor_resolution(self):
+		"""CH-615: Verify PO and RFQ resolve non-stock UOM conversion_factor from Item.uoms and reject unconfigured UOMs."""
+		company = self._get_company()
+		tag = frappe.generate_hash(length=5)
+		for uom_name in ("Box", "Pair"):
+			if not frappe.db.exists("UOM", uom_name):
+				uom_doc = frappe.get_doc({"doctype": "UOM", "uom_name": uom_name}).insert(ignore_permissions=True)
+				self.track(uom_doc)
+
+		item_code = f"{TEST_PREFIX}UOM-{tag}"
+		item = frappe.get_doc({
+			"doctype": "Item",
+			"item_code": item_code,
+			"item_name": "Boxed Fastener Kit",
+			"item_group": "All Item Groups",
+			"stock_uom": "Nos",
+			"is_stock_item": 1,
+			"standard_rate": 10.0,
+			"uoms": [
+				{"uom": "Nos", "conversion_factor": 1.0},
+				{"uom": "Box", "conversion_factor": 12.0},
+			],
+		}).insert(ignore_permissions=True)
+		self.track(item)
+
+		sup = f"{TEST_PREFIX}UOM_Sup_{tag}"
+		res = submit_procurement_orders(
+			repair_order=None,
+			parts_data=[
+				{
+					"item_code": item_code,
+					"qty": 2,
+					"rate": 100.0,
+					"uom": "Box",
+					"supplier": sup,
+					"order_mode": "Purchase Order",
+				},
+				{
+					"item_code": item_code,
+					"qty": 3,
+					"uom": "Box",
+					"supplier": sup,
+					"order_mode": "Request for Quotation",
+				},
+			],
+			submit=False,
+			company=company,
+		)
+		self.track("Supplier", sup)
+		po = frappe.get_doc("Purchase Order", res["purchase_orders"][0])
+		self.track(po)
+		rfq = frappe.get_doc("Request for Quotation", res["rfqs"][0])
+		self.track(rfq)
+
+		self.assertEqual(po.items[0].uom, "Box")
+		self.assertEqual(po.items[0].stock_uom, "Nos")
+		self.assertAlmostEqual(flt(po.items[0].conversion_factor), 12.0, places=4)
+		self.assertAlmostEqual(flt(po.items[0].stock_qty), 24.0, places=4)
+
+		self.assertEqual(rfq.items[0].uom, "Box")
+		self.assertEqual(rfq.items[0].stock_uom, "Nos")
+		self.assertAlmostEqual(flt(rfq.items[0].conversion_factor), 12.0, places=4)
+		self.assertAlmostEqual(flt(rfq.items[0].stock_qty), 36.0, places=4)
+
+		# Unconfigured non-stock UOM must raise ValidationError for PO and RFQ
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=None,
+				parts_data=[
+					{
+						"item_code": item_code,
+						"qty": 1,
+						"rate": 20.0,
+						"uom": "Pair",
+						"supplier": sup,
+						"order_mode": "Purchase Order",
+					}
+				],
+				submit=False,
+				company=company,
+			)
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=None,
+				parts_data=[
+					{
+						"item_code": item_code,
+						"qty": 1,
+						"uom": "Pair",
+						"supplier": sup,
+						"order_mode": "Request for Quotation",
+					}
+				],
+				submit=False,
+				company=company,
+			)
+
+	def test_purchase_payment_and_invoice_acquire_row_locks(self):
+		"""CH-613: Verify FOR UPDATE row locks are acquired before loading target docs in purchase payment and PO-backed invoice."""
+		company = self._get_company()
+		tag = frappe.generate_hash(length=5)
+		part = quick_create_part(part_number=f"{TEST_PREFIX}LCK-{tag}", part_name="Lock Test Part", unit_rate=100.0)
+		self.track(frappe.get_doc("Item", part["item_code"]))
+
+		sup = f"{TEST_PREFIX}Lock_Sup_{tag}"
+		po_res = submit_procurement_orders(
+			repair_order=None,
+			parts_data=[
+				{
+					"item_code": part["item_code"],
+					"qty": 2,
+					"rate": 100.0,
+					"supplier": sup,
+					"order_mode": "Purchase Order",
+				}
+			],
+			submit=True,
+			company=company,
+		)
+		self.track("Supplier", sup)
+		po_name = po_res["purchase_orders"][0]
+		self.track("Purchase Order", po_name)
+
+		real_sql = frappe.db.sql
+		real_get_doc = frappe.get_doc
+		events = []
+
+		def spy_sql(*args, **kwargs):
+			query = args[0] if args else kwargs.get("query")
+			values = args[1] if len(args) > 1 else kwargs.get("values")
+			if isinstance(query, str) and "FOR UPDATE" in query:
+				events.append(("lock", query, values))
+			return real_sql(*args, **kwargs)
+
+		def spy_get_doc(*args, **kwargs):
+			if len(args) >= 2 and args[0] in ("Purchase Order", "Purchase Invoice"):
+				events.append(("get_doc", args[0], args[1]))
+			return real_get_doc(*args, **kwargs)
+
+		# 1. PO-backed advance payment must lock Purchase Order before loading it
+		events.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql), patch.object(frappe, "get_doc", side_effect=spy_get_doc):
+			pe_po = create_purchase_payment(purchase_order=po_name, payment_method="Cash", paid_amount=50.0)
+		self.track("Payment Entry", pe_po["payment_entry"])
+		lock_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "lock" and "`tabPurchase Order`" in e[1] and e[2] == (po_name,)),
+			None,
+		)
+		get_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "get_doc" and e[1] == "Purchase Order" and e[2] == po_name),
+			None,
+		)
+		self.assertIsNotNone(lock_idx, "Expected FOR UPDATE lock on Purchase Order in create_purchase_payment")
+		self.assertIsNotNone(get_idx)
+		self.assertLess(lock_idx, get_idx)
+
+		# 2. PO-backed Purchase Invoice must lock Purchase Order before loading it
+		events.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql), patch.object(frappe, "get_doc", side_effect=spy_get_doc):
+			pi_res = create_purchase_invoice(
+				purchase_order=po_name,
+				update_stock=False,
+				attach_advances=True,
+				bill_no=f"BILL-{tag}",
+			)
+		pi_name = pi_res["purchase_invoice"]
+		self.track("Purchase Invoice", pi_name)
+		lock_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "lock" and "`tabPurchase Order`" in e[1] and e[2] == (po_name,)),
+			None,
+		)
+		get_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "get_doc" and e[1] == "Purchase Order" and e[2] == po_name),
+			None,
+		)
+		self.assertIsNotNone(lock_idx, "Expected FOR UPDATE lock on Purchase Order in create_purchase_invoice")
+		self.assertIsNotNone(get_idx)
+		self.assertLess(lock_idx, get_idx)
+
+		# 3. Purchase Invoice payment must lock Purchase Invoice before loading it
+		events.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql), patch.object(frappe, "get_doc", side_effect=spy_get_doc):
+			pe_pi = create_purchase_payment(purchase_invoice=pi_name, payment_method="Cash")
+		self.track("Payment Entry", pe_pi["payment_entry"])
+		lock_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "lock" and "`tabPurchase Invoice`" in e[1] and e[2] == (pi_name,)),
+			None,
+		)
+		get_idx = next(
+			(i for i, e in enumerate(events) if e[0] == "get_doc" and e[1] == "Purchase Invoice" and e[2] == pi_name),
+			None,
+		)
+		self.assertIsNotNone(lock_idx, "Expected FOR UPDATE lock on Purchase Invoice in create_purchase_payment")
+		self.assertIsNotNone(get_idx)
+		self.assertLess(lock_idx, get_idx)
+
+		# 4. Simulated stale REPEATABLE READ get_doc snapshot must be overridden by FOR UPDATE current read
+		def stale_get_doc(*args, **kwargs):
+			doc = real_get_doc(*args, **kwargs)
+			if len(args) >= 2 and args[0] == "Purchase Order" and args[1] == po_name:
+				doc.advance_paid = 0.0
+				doc.per_billed = 0.0
+			elif len(args) >= 2 and args[0] == "Purchase Invoice" and args[1] == pi_name:
+				doc.outstanding_amount = 100.0
+			return doc
+
+		# PO is already 100% billed in DB; even if get_doc returns stale per_billed=0, FOR UPDATE rejects it
+		with patch.object(frappe, "get_doc", side_effect=stale_get_doc):
+			with self.assertRaises(frappe.ValidationError):
+				create_purchase_invoice(purchase_order=po_name, update_stock=False)
+			with self.assertRaises(frappe.ValidationError):
+				create_purchase_payment(purchase_order=po_name, payment_method="Cash", paid_amount=10.0)
+			# PI is already fully paid (outstanding_amount=0) in DB; stale get_doc must still be rejected
+			with self.assertRaises(frappe.ValidationError):
+				create_purchase_payment(purchase_invoice=pi_name, payment_method="Cash", paid_amount=10.0)
+
 
 
 

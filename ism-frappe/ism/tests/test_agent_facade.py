@@ -2761,4 +2761,92 @@ class TestAgentFacade(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=False)
 
+	def test_toggle_service_completion_terminal_lock_docstatus1_and_realtime(self):
+		"""toggle_service_completion enforces terminal-status lock, handles docstatus=1, and emits realtime updates."""
+		from unittest.mock import patch
+
+		q_res = create_quote(
+			customer_name=self.customer, vehicle_identifier=self.vehicle_vin, odometer_in=43100,
+			services=[{"service_title": "Brake Inspection", "labor_hours": 0.5, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+		row_id = q_res["data"]["services"][0]["name"]
+
+		ro_doc = frappe.get_doc("Repair Order", ro_name)
+		ro_doc.approval_status, ro_doc.status, ro_doc.services[0].status = "Approved", "Authorized - In Progress", "Approved"
+		ro_doc.save(ignore_permissions=True)
+		update_job_status(repair_order=ro_name, action="start")
+		try:
+			frappe.db.set_value("Repair Order", ro_name, "docstatus", 1, update_modified=False)
+			with patch("ism.api.agent_quotes._publish_ro_execution_updated") as mock_pub:
+				res = toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+				self.assertTrue(res["success"])
+				self.assertEqual(res["data"]["services"][0]["is_completed"], 1)
+				self.assertEqual(frappe.db.get_value("Repair Order Service", row_id, "is_completed"), 1)
+				self.assertEqual(mock_pub.call_count, 1)
+
+			for terminal_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", terminal_status, update_modified=False)
+				with self.assertRaises(frappe.ValidationError):
+					toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=False)
+		finally:
+			frappe.db.set_value("Repair Order", ro_name, {"docstatus": 0, "status": "Authorized - In Progress"}, update_modified=False)
+
+	def test_find_available_slots_excludes_past_dates_and_clamps_today_min_start_time(self):
+		"""CH-487: include_past=False skips past dates and clamps today's min_start_time to now."""
+		from datetime import datetime
+
+		today_str = today()
+		past_start = add_days(today_str, -2)
+		fixed_now = datetime.strptime(f"{today_str} 11:10:00", "%Y-%m-%d %H:%M:%S")
+
+		with patch("ism.api.agent.now_datetime", return_value=fixed_now):
+			# Past start_date with include_past=False must omit past dates and elapsed today slots
+			spanning = find_available_slots(
+				duration_minutes=30,
+				start_date=past_start,
+				days_ahead=5,
+				include_past=False,
+			)
+			self.assertTrue(spanning["data"]["slots"])
+			self.assertTrue(all(s["date"] >= today_str for s in spanning["data"]["slots"]))
+			today_slots = [s for s in spanning["data"]["slots"] if s["date"] == today_str]
+			for s in today_slots:
+				self.assertGreaterEqual(s["start_time"], "11:10")
+
+			# Earlier min_start_time on today must be clamped up to now_time_str when include_past=False
+			clamped = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="08:00:00",
+				include_past=False,
+			)
+			self.assertTrue(clamped["data"]["slots"])
+			self.assertGreaterEqual(clamped["data"]["slots"][0]["start_time"], "11:30")
+
+			# Later min_start_time on today is preserved
+			later = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="14:00:00",
+				include_past=False,
+			)
+			self.assertTrue(later["data"]["slots"])
+			self.assertGreaterEqual(later["data"]["slots"][0]["start_time"], "14:00")
+
+			# include_past=True continues to allow elapsed today slots
+			allowed_past = find_available_slots(
+				duration_minutes=30,
+				start_date=today_str,
+				days_ahead=1,
+				min_start_time="08:00:00",
+				include_past=True,
+			)
+			self.assertTrue(allowed_past["data"]["slots"])
+			self.assertEqual(allowed_past["data"]["slots"][0]["start_time"], "08:00")
+
+
 

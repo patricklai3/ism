@@ -324,6 +324,57 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 			self.assertTrue(r3["success"])
 		self.client._tx.close()
 
+	def test_transport_cleanup_logs_expected_errors_and_propagates_unexpected(self) -> None:
+		tx = transport_mod.FrappeTransport(self.cfg)
+		key = ("http", "localhost", 8000)
+
+		class _StubConn:
+			def __init__(self, exc: BaseException | None = None) -> None:
+				self.exc = exc
+				self.closed = False
+
+			def close(self) -> None:
+				self.closed = True
+				if self.exc is not None:
+					raise self.exc
+
+		# CH-454: FrappeTransport.close logs OSError/HTTPException and keeps closing remaining connections
+		c_os = _StubConn(OSError("broken socket"))
+		c_http = _StubConn(http.client.HTTPException("bad state"))
+		c_ok = _StubConn()
+		tx._pool[key] = [c_os, c_http, c_ok]  # type: ignore[list-item]
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx.close()
+		self.assertTrue(c_os.closed and c_http.closed and c_ok.closed)
+		self.assertEqual(tx._pool, {})
+		self.assertEqual(len(logs.output), 2)
+		self.assertIn("transport pool shutdown", logs.output[0])
+
+		# CH-455: _release_connection(reusable=False) logs expected errors
+		c_non_reusable = _StubConn(OSError("reset by peer"))
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx._release_connection("http", "localhost", 8000, c_non_reusable, reusable=False)  # type: ignore[arg-type]
+		self.assertTrue(c_non_reusable.closed)
+		self.assertIn("non-reusable connection release", logs.output[0])
+
+		# CH-456: _release_connection(reusable=True) when pool is full logs expected errors
+		tx._pool[key] = [_StubConn() for _ in range(transport_mod._MAX_POOL_PER_HOST)]  # type: ignore[list-item]
+		c_overflow = _StubConn(http.client.HTTPException("close failed"))
+		with self.assertLogs(transport_mod.__name__, level="DEBUG") as logs:
+			tx._release_connection("http", "localhost", 8000, c_overflow, reusable=True)  # type: ignore[arg-type]
+		self.assertTrue(c_overflow.closed)
+		self.assertIn("full connection pool eviction", logs.output[0])
+
+		# Unexpected errors are not swallowed in any of the three cleanup paths
+		tx._pool[key] = [_StubConn(RuntimeError("unexpected close bug"))]  # type: ignore[list-item]
+		with self.assertRaises(RuntimeError):
+			tx.close()
+		with self.assertRaises(RuntimeError):
+			tx._release_connection("http", "localhost", 8000, _StubConn(RuntimeError("boom")), reusable=False)  # type: ignore[arg-type]
+		tx._pool[key] = [_StubConn() for _ in range(transport_mod._MAX_POOL_PER_HOST)]  # type: ignore[list-item]
+		with self.assertRaises(RuntimeError):
+			tx._release_connection("http", "localhost", 8000, _StubConn(RuntimeError("boom")), reusable=True)  # type: ignore[arg-type]
+
 	def test_new_contract_payload_serialization(self) -> None:
 		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True}})) as mock_open:
 			self.client.import_tesla_procedure(
@@ -389,6 +440,46 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True}})) as mock_open:
 			self.client.toggle_service_completion("RO-1", service_row_ids=["r1", "r2"])
 		self.assertEqual(json.loads(mock_open.call_args[0][0].data.decode("utf-8"))["service_row_ids"], ["r1", "r2"])
+
+	def test_acquire_connection_skips_dead_pooled_socket_and_wraps_errors(self) -> None:
+		tx = transport_mod.FrappeTransport(self.cfg)
+		key = ("http", "localhost", 8000)
+
+		class _DeadSock:
+			def settimeout(self, _timeout: float) -> None:
+				raise OSError("bad file descriptor")
+
+		class _DeadConn:
+			def __init__(self) -> None:
+				self.timeout = 1.0
+				self.sock = _DeadSock()
+				self.closed = False
+
+			def close(self) -> None:
+				self.closed = True
+
+		class _HealthySock:
+			def settimeout(self, timeout: float) -> None:
+				self.timeout = timeout
+
+		class _HealthyConn:
+			def __init__(self) -> None:
+				self.timeout = 1.0
+				self.sock = _HealthySock()
+
+		dead_conn = _DeadConn()
+		healthy_conn = _HealthyConn()
+		tx._pool[key] = [healthy_conn, dead_conn]  # type: ignore[list-item]
+
+		acquired = tx._acquire_connection("http", "localhost", 8000)
+		self.assertIs(acquired, healthy_conn)
+		self.assertTrue(dead_conn.closed)
+
+		with patch.object(tx, "_acquire_connection", side_effect=OSError("socket init failed")):
+			with patch.object(transport_mod.urllib.request, "urlopen", transport_mod._DEFAULT_URLOPEN):
+				with self.assertRaises(IsmApiError) as ctx:
+					tx.request_json("http://localhost:8000/api/method/ping", "GET")
+		self.assertEqual(ctx.exception.status_code, 503)
 
 
 class TestCli(unittest.TestCase):
@@ -1030,6 +1121,47 @@ class TestCli(unittest.TestCase):
 		standalone_dry = json.loads(out.getvalue())
 		self.assertTrue(standalone_dry["ready"])
 		self.assertEqual(standalone_dry["missing_required"], [])
+
+		# Batch --dry-run allows valid step-chained refs and rejects out-of-bounds/non-batch refs
+		with patch("urllib.request.urlopen") as mock_open, \
+			patch("sys.stdout", new_callable=io.StringIO) as out:
+			code = cli.main([
+				"--json",
+				"--dry-run",
+				"batch",
+				"--cmd",
+				"quote --customer Rob --vehicle 5YJ3E1EA1PF200101 --odometer-in 48250 --service 'Brake Check'",
+				"--cmd",
+				"book --repair-order @step0 --date @prev.date --time @prev.time",
+			])
+		self.assertEqual(code, 0)
+		mock_open.assert_not_called()
+		chained_dry = json.loads(out.getvalue())
+		self.assertTrue(chained_dry["ready"])
+		self.assertEqual(chained_dry["missing_required"], [])
+
+		with patch("urllib.request.urlopen") as mock_open, \
+			patch("sys.stderr", new_callable=io.StringIO) as err:
+			code = cli.main([
+				"batch",
+				"--dry-run",
+				"--cmd",
+				"book --repair-order @step1 --date 2026-11-20 --time 10:00",
+			])
+		self.assertEqual(code, 1)
+		mock_open.assert_not_called()
+		self.assertIn("@step1", err.getvalue())
+
+		for non_batch_argv in (
+			["--dry-run", "book", "--repair-order", "@prev", "--date", "2026-11-20", "--time", "10:00"],
+			["book", "--repair-order", "@step0", "--date", "2026-11-20", "--time", "10:00"],
+		):
+			with patch("urllib.request.urlopen") as mock_open, \
+				patch("sys.stderr", new_callable=io.StringIO) as err:
+				code = cli.main(non_batch_argv)
+			self.assertEqual(code, 1)
+			mock_open.assert_not_called()
+			self.assertIn("only supported inside 'batch'", err.getvalue())
 
 	def test_config_validation_and_transport_security_guards(self) -> None:
 		bad_cfg = IsmConfig(url="ftp://user:pw@evil.local\n", api_key="k\r1", api_secret="s1", site="bad\nsite")

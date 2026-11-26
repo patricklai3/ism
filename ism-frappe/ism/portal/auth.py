@@ -79,6 +79,7 @@ __all__ = [
 ]
 
 _PORTAL_AUTH_RL_PREFIX = "ism:portal_auth_rl"
+_PORTAL_INVOICE_PDF_RL_PREFIX = "ism:portal_invoice_pdf_rl"
 _PORTAL_NOOP_OTP_PREFIX = "ism:portal:noop_otp"
 _PORTAL_DEMO_OTP_PREFIX = "ism:portal:demo_otp"
 _DEMO_PORTAL_CHALLENGES: dict[str, str] = {}
@@ -225,17 +226,22 @@ def _generic_otp_verify_failure(challenge_id: str | None = None) -> dict[str, An
 
 
 def clear_portal_auth_rate_limits() -> None:
-	"""Clear portal auth link-exchange, noop OTP, and P1 comms rate-limit keys (for hermetic tests)."""
+	"""Clear portal auth link-exchange, noop OTP, invoice PDF, and P1 comms rate-limit keys (for hermetic tests)."""
 	clear_comms_rate_limits()
 	cache = _cache_or_none()
 	if cache is None:
 		return
-	for prefix in (_PORTAL_AUTH_RL_PREFIX, _PORTAL_NOOP_OTP_PREFIX):
+	for prefix in (_PORTAL_AUTH_RL_PREFIX, _PORTAL_NOOP_OTP_PREFIX, _PORTAL_INVOICE_PDF_RL_PREFIX):
 		try:
 			if hasattr(cache, "delete_keys"):
 				cache.delete_keys(f"{prefix}:*")
-		except Exception:
-			pass
+		except Exception as exc:
+			frappe.logger("ism.portal.auth").warning(
+				"Failed to clear portal rate-limit keys for prefix %s: %s",
+				prefix,
+				exc,
+				exc_info=True,
+			)
 
 
 def create_booking_portal_link(schedule_entry: str) -> str:

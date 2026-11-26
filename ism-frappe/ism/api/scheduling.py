@@ -99,6 +99,7 @@ def check_bay_availability(
 	start_time: Union[str, time, timedelta],
 	duration_minutes: Union[int, float],
 	exclude_entry: Optional[str] = None,
+	use_current_read: bool = False,
 ) -> bool:
 	"""Check if service_bay is available for proposed date, start_time, and duration.
 
@@ -132,6 +133,7 @@ def check_bay_availability(
 			"completion_time",
 		],
 		is_holiday_fn=holiday_fn,
+		use_current_read=bool(cint(use_current_read)),
 	)
 	return not conflicts
 
@@ -195,6 +197,7 @@ def get_available_bays(
 	start_time: Union[str, time, timedelta],
 	duration_minutes: Union[int, float],
 	required_tags: Optional[Union[str, List[str]]] = None,
+	use_current_read: bool = False,
 ) -> List[Dict[str, Any]]:
 	"""Return active Service Bays matching required equipment tags and free during interval."""
 	_ensure_schedule_read_permission(include_bays=True)
@@ -225,6 +228,7 @@ def get_available_bays(
 			"completion_date",
 			"completion_time",
 		],
+		use_current_read=bool(cint(use_current_read)),
 	)
 	occupied_bays = set()
 	for entry in entries:
@@ -1469,6 +1473,7 @@ def allocate_schedule_entry(
 					exclude_entry=clean_entry_name if is_update else None,
 					candidate_employee_ids=active_techs,
 					settings=settings,
+					use_current_read=True,
 				)
 
 				# Multi-service auto-split when no single technician holds all required skills
@@ -1497,6 +1502,7 @@ def allocate_schedule_entry(
 								cur_time,
 								grp_dur,
 								required_tags=grp_tags or None,
+								use_current_read=True,
 							)
 							avail_bay_names = [b["bay_name"] for b in avail_bays]
 							if g_idx == 0 and effective_bay and effective_bay in avail_bay_names:
@@ -1515,6 +1521,7 @@ def allocate_schedule_entry(
 								entry_type=entry_type,
 								candidate_employee_ids=active_techs,
 								settings=settings,
+								use_current_read=True,
 							)
 							grp_tech = grp_sel.get("assigned_technician")
 							grp_mode = grp_sel.get("assignment_mode") or ("Auto" if grp_tech else "Unassigned")
@@ -1784,7 +1791,7 @@ def _resolve_provisional_vehicle_for_entry(
 	return None
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_repair_order_from_schedule_entry(
 	schedule_entry: str,
 	odometer_in: Optional[int] = None,
@@ -1808,15 +1815,29 @@ def create_repair_order_from_schedule_entry(
 		frappe.throw(_("Vehicle color must be a string."), frappe.ValidationError)
 	if license_plate is not None and not isinstance(license_plate, str):
 		frappe.throw(_("License plate must be a string."), frappe.ValidationError)
-	if not schedule_entry or not isinstance(schedule_entry, str) or not frappe.db.exists("Schedule Entry", schedule_entry):
+	if not schedule_entry or not isinstance(schedule_entry, str):
+		frappe.throw(_("Schedule Entry {0} does not exist.").format(schedule_entry), frappe.DoesNotExistError)
+
+	locked_rows = frappe.db.sql(
+		"""
+		SELECT `name`, `repair_order`
+		FROM `tabSchedule Entry`
+		WHERE `name` = %s
+		FOR UPDATE
+		""",
+		(schedule_entry,),
+		as_dict=True,
+	)
+	if not locked_rows:
 		frappe.throw(_("Schedule Entry {0} does not exist.").format(schedule_entry), frappe.DoesNotExistError)
 
 	se = frappe.get_doc("Schedule Entry", schedule_entry)
 	se.check_permission("write")
-	if se.repair_order:
+	existing_ro = locked_rows[0].get("repair_order") or se.repair_order
+	if existing_ro:
 		frappe.throw(
 			_("Schedule Entry {0} is already linked to Repair Order {1}.").format(
-				schedule_entry, se.repair_order
+				schedule_entry, existing_ro
 			)
 		)
 
@@ -1885,68 +1906,76 @@ def create_repair_order_from_schedule_entry(
 			)
 		frappe.throw(_("Schedule Entry must have a Vehicle to create a Repair Order."), frappe.ValidationError)
 
-	if resolved_updates:
-		se.db_set(resolved_updates)
-
-	# Fill missing or updated vehicle color & license plate on Repair Vehicle before check-in validation
-	clean_color = normalize_vehicle_color(vehicle_color)
-	clean_plate = normalize_license_plate(license_plate)
-	veh_row = frappe.db.get_value(
-		"Repair Vehicle",
-		se.repair_vehicle,
-		["color", "license_plate"],
-		as_dict=True,
-	) or {}
-	existing_color = normalize_vehicle_color(veh_row.get("color"))
-	existing_plate = normalize_license_plate(veh_row.get("license_plate"))
-	fallback_color = normalize_vehicle_color(getattr(se, "provisional_vehicle_color", None))
-	fallback_plate = normalize_license_plate(getattr(se, "provisional_license_plate", None))
-
-	target_color = clean_color or (fallback_color if not existing_color else None)
-	target_plate = clean_plate or (fallback_plate if not existing_plate else None)
-	needs_color_update = bool(target_color and target_color != existing_color)
-	needs_plate_update = bool(target_plate and target_plate != existing_plate)
-	if needs_color_update or needs_plate_update:
-		veh_doc = frappe.get_doc("Repair Vehicle", se.repair_vehicle)
-		veh_doc.check_permission("write")
-		if needs_color_update:
-			veh_doc.color = target_color
-		if needs_plate_update:
-			veh_doc.license_plate = target_plate
-		veh_doc.save()
-
-	vehicle_info = validate_repair_vehicle_ready_for_check_in(se.repair_vehicle)
-
-	ro_data["customer"] = se.customer
-	ro_data["vehicle"] = se.repair_vehicle
-
-	if hasattr(frappe.get_meta("Repair Order"), "has_field") and frappe.get_meta("Repair Order").has_field("origin_schedule_entry"):
-		ro_data["origin_schedule_entry"] = se.name
-
-	ro = frappe.get_doc(ro_data)
-	ro.insert()
-
-	se.db_set("repair_order", ro.name)
+	sp = f"ism_create_ro_se_{frappe.generate_hash(length=8)}"
+	frappe.db.savepoint(sp)
 	try:
-		from ism.scheduling.rebalancer import on_repair_order_lock_assignments
+		if resolved_updates:
+			se.db_set(resolved_updates)
 
-		on_repair_order_lock_assignments(ro)
-	except ImportError:
-		pass
-	try:
-		from ism.portal.pin_vault import transfer_schedule_entry_pin_to_ro
+		# Fill missing or updated vehicle color & license plate on Repair Vehicle before check-in validation
+		clean_color = normalize_vehicle_color(vehicle_color)
+		clean_plate = normalize_license_plate(license_plate)
+		veh_row = frappe.db.get_value(
+			"Repair Vehicle",
+			se.repair_vehicle,
+			["color", "license_plate"],
+			as_dict=True,
+		) or {}
+		existing_color = normalize_vehicle_color(veh_row.get("color"))
+		existing_plate = normalize_license_plate(veh_row.get("license_plate"))
+		fallback_color = normalize_vehicle_color(getattr(se, "provisional_vehicle_color", None))
+		fallback_plate = normalize_license_plate(getattr(se, "provisional_license_plate", None))
 
-		transfer_schedule_entry_pin_to_ro(se.name, ro.name)
-	except ImportError:
-		pass
-	try:
-		from ism.portal.phone_key_vault import transfer_schedule_entry_phone_key_to_ro
+		target_color = clean_color or (fallback_color if not existing_color else None)
+		target_plate = clean_plate or (fallback_plate if not existing_plate else None)
+		needs_color_update = bool(target_color and target_color != existing_color)
+		needs_plate_update = bool(target_plate and target_plate != existing_plate)
+		if needs_color_update or needs_plate_update:
+			veh_doc = frappe.get_doc("Repair Vehicle", se.repair_vehicle)
+			veh_doc.check_permission("write")
+			if needs_color_update:
+				veh_doc.color = target_color
+			if needs_plate_update:
+				veh_doc.license_plate = target_plate
+			veh_doc.save()
 
-		transfer_schedule_entry_phone_key_to_ro(se.name, ro.name)
-	except ImportError:
-		pass
-	if hasattr(ro, "sync_schedule_entries"):
-		ro.sync_schedule_entries()
+		vehicle_info = validate_repair_vehicle_ready_for_check_in(se.repair_vehicle)
+
+		ro_data["customer"] = se.customer
+		ro_data["vehicle"] = se.repair_vehicle
+
+		if hasattr(frappe.get_meta("Repair Order"), "has_field") and frappe.get_meta("Repair Order").has_field("origin_schedule_entry"):
+			ro_data["origin_schedule_entry"] = se.name
+
+		ro = frappe.get_doc(ro_data)
+		ro.insert()
+
+		se.db_set("repair_order", ro.name)
+		try:
+			from ism.scheduling.rebalancer import on_repair_order_lock_assignments
+
+			on_repair_order_lock_assignments(ro)
+		except ImportError:
+			pass
+		try:
+			from ism.portal.pin_vault import transfer_schedule_entry_pin_to_ro
+
+			transfer_schedule_entry_pin_to_ro(se.name, ro.name)
+		except ImportError:
+			pass
+		try:
+			from ism.portal.phone_key_vault import transfer_schedule_entry_phone_key_to_ro
+
+			transfer_schedule_entry_phone_key_to_ro(se.name, ro.name)
+		except ImportError:
+			pass
+		if hasattr(ro, "sync_schedule_entries"):
+			ro.sync_schedule_entries()
+	except Exception:
+		_rollback_savepoint_safe(sp)
+		raise
+	else:
+		_release_savepoint_safe(sp)
 
 	return {
 		"repair_order": ro.name,

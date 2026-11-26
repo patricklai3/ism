@@ -675,7 +675,11 @@ def validate_write_command_args(args: argparse.Namespace, *, allow_step_refs: bo
 	return missing
 
 
-def build_pre_dispatch_summary(parsed_items: list[argparse.Namespace]) -> dict[str, Any]:
+def build_pre_dispatch_summary(
+	parsed_items: list[argparse.Namespace],
+	*,
+	allow_step_refs: bool = False,
+) -> dict[str, Any]:
 	"""Build a structured ISM Pre-Dispatch Summary envelope without executing HTTP writes."""
 	item_summaries: list[dict[str, Any]] = []
 	all_missing: list[str] = []
@@ -688,9 +692,9 @@ def build_pre_dispatch_summary(parsed_items: list[argparse.Namespace]) -> dict[s
 		is_write = cmd not in READ_ONLY_COMMANDS
 		if is_write:
 			has_writes = True
-		missing = validate_write_command_args(sub_args)
+		missing = validate_write_command_args(sub_args, allow_step_refs=allow_step_refs)
 		if cmd in READ_ONLY_COMMANDS:
-			missing.extend(validate_temporal_args(sub_args))
+			missing.extend(validate_temporal_args(sub_args, allow_step_refs=allow_step_refs))
 		all_missing.extend(f"{cmd}:{m}" for m in missing)
 
 		fields_list = meta["fields"] if meta else tuple(
