@@ -63,6 +63,8 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 			"customer_journey_demo_mode": 0,
 		})
 		clear_mock_sms_outbox()
+		self._had_request_ip = hasattr(frappe.local, "request_ip")
+		self._prev_request_ip = getattr(frappe.local, "request_ip", None)
 		self.customer = self.create_test_customer(mobile_no="+14165550199")
 		self.vehicle = self.create_test_vehicle(customer=self.customer.name)
 
@@ -72,6 +74,10 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		self._update_settings(self._saved_settings)
 		if hasattr(frappe.local, "request"):
 			frappe.local.request = None
+		if self._had_request_ip:
+			frappe.local.request_ip = self._prev_request_ip
+		elif hasattr(frappe.local, "request_ip"):
+			delattr(frappe.local, "request_ip")
 		super().tearDown()
 
 	def _update_settings(self, updates: dict) -> None:

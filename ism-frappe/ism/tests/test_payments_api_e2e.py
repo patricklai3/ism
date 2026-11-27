@@ -1107,6 +1107,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 
 		# square_webhook per-IP rate limit -> HTTP 429 on excess, isolated per IP
 		payments_api.clear_payment_rate_limits()
+		frappe.local.request_ip = None
 		with patch.object(payments_api, "_WEBHOOK_RATE_LIMIT_PER_MIN", 2):
 			for _ in range(2):
 				code, _body = self._invoke_webhook(b"{}", signature=None)
@@ -1117,6 +1118,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 
 			# Different IP is not throttled by the first IP's counter
 			frappe.local.request = _FakeWebhookRequest(raw_body=b"{}", headers={}, remote_addr="198.51.100.99")
+			frappe.local.request_ip = None
 			frappe.local.response = frappe._dict()
 			frappe.set_user("Guest")
 			try:

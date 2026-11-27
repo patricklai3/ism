@@ -1439,7 +1439,8 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		# Simulate closed/cancelled state with residual __Auth ciphertext (bypassing on_update hook)
 		frappe.db.set_value("Repair Order", ro.name, "status", "Closed / Released", update_modified=False)
 		frappe.db.set_value("Schedule Entry", se.name, "status", "Cancelled", update_modified=False)
-		frappe.db.commit()
+		# Test-only commit establishing baseline before PermissionError rollback assertion (CH-496)
+		frappe.db.commit()  # nosemgrep
 
 		prev_in_test = getattr(frappe.flags, "in_test", False)
 		frappe.flags.in_test = False

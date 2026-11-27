@@ -123,7 +123,8 @@ def _get_vault_fernet():
 def _commit_defensive_purge() -> None:
 	"""Persist a defensive Phone Key purge before raising PermissionError so request rollback cannot restore __Auth ciphertext."""
 	if not getattr(frappe.flags, "in_test", False):
-		frappe.db.commit()
+		# Intentional commit so defensive purge survives PermissionError rollback (CH-496)
+		frappe.db.commit()  # nosemgrep
 
 
 def _set_secret_no_store_headers() -> None:
