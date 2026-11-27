@@ -336,22 +336,6 @@ function renderToolbar(view) {
     capMeta.textContent = `${bays} Bays · ${techs} Techs${freeHrs}`;
   }
 
-  const policyPill = document.getElementById("policyModePill");
-  if (policyPill) {
-    const mode = String(
-      (view && (view.assignment_policy_mode || (view.swimlane && view.swimlane.assignment_policy_mode))) ||
-        "Tiered Waterfall"
-    );
-    policyPill.textContent = mode;
-    const modeTone =
-      mode === "Equal Balance"
-        ? "cockpit-pill--green"
-        : mode === "Weighted Share"
-          ? "cockpit-pill--amber"
-          : "cockpit-pill--sky";
-    policyPill.className = `cockpit-pill ${modeTone}`;
-  }
-
   const tagGroup = document.getElementById("tagSaturationGroup");
   if (tagGroup) {
     const tagSat = cap.tag_saturation && typeof cap.tag_saturation === "object" ? cap.tag_saturation : {};
@@ -851,18 +835,6 @@ function renderSwimlane(view) {
               )}</span>`
             : "";
 
-        const hasFairness = lane.fairness_load_pct != null || lane.assigned_frt_hours_7d != null;
-        const fairnessPct = Math.max(0, Math.min(100, Number(lane.fairness_load_pct || 0)));
-        const frtHours7d = Number(lane.assigned_frt_hours_7d || 0).toFixed(1);
-        const availHours7d = Number(lane.available_shift_hours_7d || 0).toFixed(1);
-        const fairnessTone = fairnessPct >= 85 ? "cockpit-fill--amber" : "cockpit-fill--green";
-        const fairnessHtml = hasFairness
-          ? `<div class="cockpit-fairness-row" title="7-day normalized FRT load: ${esc(fairnessPct.toFixed(0))}% (${esc(frtHours7d)}h / ${esc(availHours7d)}h)">` +
-            `<div class="cockpit-fairness-track"><div class="cockpit-fairness-fill ${fairnessTone}" style="width:${fairnessPct}%"></div></div>` +
-            `<span class="cockpit-fairness-label">7d: ${esc(Math.round(fairnessPct))}% · ${esc(frtHours7d)}h</span>` +
-            `</div>`
-          : "";
-
         return (
           `<div class="cockpit-lane-meta">` +
           `<div class="cockpit-lane-name">` +
@@ -870,7 +842,6 @@ function renderSwimlane(view) {
           badge +
           `</div>` +
           (tierHtml ? `<div class="cockpit-lane-tags">${tierHtml}</div>` : "") +
-          fairnessHtml +
           `</div>` +
           `<div class="cockpit-lane-track ${collidingIndices.size ? "cockpit-lane-track--collision" : ""}">` +
           renderLaneBlocksHtml(blocks, swim) +
@@ -1172,7 +1143,6 @@ function bindEvents() {
   const todayBtn = document.getElementById("todayBtn");
   const refreshBtn = document.getElementById("refreshBtn");
   const openMatrixBtn = document.getElementById("openMatrixBtn");
-  const rebalanceDayBtn = document.getElementById("rebalanceDayBtn");
   const swimBody = document.getElementById("swimBody");
   const statusTabs = document.getElementById("queueStatusTabs");
   const priorityFilters = document.getElementById("priorityFilters");
@@ -1190,10 +1160,6 @@ function bindEvents() {
 
   if (openMatrixBtn) {
     openMatrixBtn.addEventListener("click", () => matrixControls.openMatrixModal());
-  }
-
-  if (rebalanceDayBtn) {
-    rebalanceDayBtn.addEventListener("click", () => matrixControls.openRebalanceModal());
   }
 
   if (swimBody) {

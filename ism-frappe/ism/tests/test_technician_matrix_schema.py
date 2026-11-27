@@ -106,15 +106,10 @@ class TestTechnicianMatrixSchema(ISMTestCase):
 			"sb_technician_assignment",
 			"assignment_policy_mode",
 			"fairness_window_days",
-			"tier_spillover_threshold_pct",
 			"fairness_weight",
-			"skill_conservation_weight",
-			"skill_preference_weight",
-			"schedule_packing_weight",
 			"enable_morning_auto_rebalance",
-			"auto_rebalance_skew_threshold_pct",
 		):
-			self.assertTrue(settings_meta.has_field(fname), f"Missing ISM Settings.{fname}")
+			self.assertFalse(settings_meta.has_field(fname), f"Legacy ISM Settings.{fname} should be removed")
 
 		setup_leave_custom_fields()
 		self.assertTrue(frappe.db.has_column("Leave Application", "ism_half_day_period"))
@@ -148,29 +143,6 @@ class TestTechnicianMatrixSchema(ISMTestCase):
 			"Tires & Maintenance",
 		)
 		self.assertFalse(frappe.db.get_value("Schedule Entry Type", "Meeting", "default_skill"))
-
-		# Verify get_shop_settings() hydrates all 9 keys and preserves explicit zero values
-		shop = get_shop_settings()
-		self.assertEqual(shop["assignment_policy_mode"], "Tiered Waterfall")
-		self.assertEqual(shop["fairness_window_days"], 7)
-		self.assertAlmostEqual(flt(shop["tier_spillover_threshold_pct"]), 85.0, places=2)
-		self.assertAlmostEqual(flt(shop["fairness_weight"]), 0.55, places=2)
-		self.assertAlmostEqual(flt(shop["skill_conservation_weight"]), 0.25, places=2)
-		self.assertAlmostEqual(flt(shop["skill_preference_weight"]), 0.12, places=2)
-		self.assertAlmostEqual(flt(shop["schedule_packing_weight"]), 0.08, places=2)
-		self.assertEqual(shop["enable_morning_auto_rebalance"], 0)
-		self.assertAlmostEqual(flt(shop["auto_rebalance_skew_threshold_pct"]), 25.0, places=2)
-
-		settings_doc = frappe.get_single("ISM Settings")
-		orig_pack = settings_doc.schedule_packing_weight
-		try:
-			settings_doc.schedule_packing_weight = 0.0
-			settings_doc.save(ignore_permissions=True)
-			hydrated = get_shop_settings()
-			self.assertEqual(hydrated["schedule_packing_weight"], 0.0)
-		finally:
-			settings_doc.schedule_packing_weight = orig_pack
-			settings_doc.save(ignore_permissions=True)
 
 		# Verify Layer 1 canonical Technician Profiles and Service Package skills
 		manifest = self.get_manifest()

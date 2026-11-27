@@ -252,7 +252,7 @@ class TestCrossTrackSeams(ISMTestCase):
 			self.track("Shop Board Event", ev_name)
 
 	def test_seam1_ism_settings_sections_and_seed_idempotency(self) -> None:
-		"""Verify ISM Settings schema has the canonical 15 sections and seed setup is idempotent."""
+		"""Verify ISM Settings schema has the canonical 14 sections and seed setup is idempotent."""
 		settings_path = (
 			Path(frappe.get_app_path("ism"))
 			/ "ism"
@@ -278,12 +278,11 @@ class TestCrossTrackSeams(ISMTestCase):
 			"sb_board_ai",
 			"sb_customer_portal",
 			"sb_inventory_dimensions",
-			"sb_technician_assignment",
 		]
 
 		self.assertEqual(len(fieldnames), len(set(fieldnames)))
 		self.assertEqual(sections, expected_sections)
-		self.assertEqual(len(sections), 15)
+		self.assertEqual(len(sections), 14)
 
 		self._save_settings(
 			{

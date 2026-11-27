@@ -2847,12 +2847,13 @@ class TestAgentFacade(ISMTestCase):
 			self.assertTrue(allowed_past["data"]["slots"])
 			self.assertEqual(allowed_past["data"]["slots"][0]["start_time"], "08:00")
 
-	def test_agent_facade_signature_parity_and_rebalance_forwarding(self):
+	def test_agent_facade_signature_parity_and_assignment_forwarding(self):
 		"""CH-627: ism.api.agent exposes every whitelisted agent_*.py endpoint with matching signatures."""
 		import inspect
 
 		import ism.api.agent as agent_mod
 		from ism.api import (
+			agent_assignment,
 			agent_calibration,
 			agent_fleet,
 			agent_monitoring,
@@ -2862,6 +2863,7 @@ class TestAgentFacade(ISMTestCase):
 		)
 
 		for submod in (
+			agent_assignment,
 			agent_calibration,
 			agent_fleet,
 			agent_monitoring,
@@ -2892,9 +2894,21 @@ class TestAgentFacade(ISMTestCase):
 		mock_co.assert_called_once()
 		self.assertIs(mock_co.call_args.kwargs["phone_key_removed_confirmed"], True)
 
-		with patch("ism.api.agent._rebalance_schedule_day_impl", return_value={"success": True}) as mock_reb:
-			agent_mod.rebalance_schedule_day(target_date="2026-12-01", dry_run=False, include_summary=True)
-		mock_reb.assert_called_once_with(target_date="2026-12-01", dry_run=False, include_summary=True)
+		with patch("ism.api.agent._get_rebalance_inputs_impl", return_value={"success": True}) as mock_in:
+			agent_mod.get_rebalance_inputs(target_date="2026-12-01", fairness_window_days=14, include_summary=True)
+		mock_in.assert_called_once_with(target_date="2026-12-01", fairness_window_days=14, include_summary=True)
+
+		with patch("ism.api.agent._apply_rebalance_assignments_impl", return_value={"success": True}) as mock_app:
+			agent_mod.apply_rebalance_assignments(
+				target_date="2026-12-01",
+				assignments=[{"schedule_entry": "SE-1", "to_tech": "HR-EMP-0001"}],
+				include_summary=True,
+			)
+		mock_app.assert_called_once_with(
+			target_date="2026-12-01",
+			assignments=[{"schedule_entry": "SE-1", "to_tech": "HR-EMP-0001"}],
+			include_summary=True,
+		)
 
 	def test_technician_blocked_from_advisor_only_agent_quotes_and_fleet_endpoints(self):
 		"""CH-481: ISM Technician cannot bypass /tech zero-pricing & isolation via ism.api.agent.* endpoints."""

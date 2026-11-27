@@ -1285,6 +1285,36 @@ class IsmAgentClient:
 			overlap_groups=overlap_groups,
 		)
 
+	# --- Technician Assignment Rebalancing (Agent OS Off-Server Optimizer) ---
+
+	def get_rebalance_inputs(
+		self,
+		target_date: str | None = None,
+		fairness_window_days: int = 7,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Fetch batched technician profiles, skills, leaves, window entries, and RO context."""
+		return self._call_agent(
+			"get_rebalance_inputs",
+			include_summary=include_summary,
+			target_date=target_date,
+			fairness_window_days=fairness_window_days,
+		)
+
+	def apply_rebalance_assignments(
+		self,
+		target_date: str,
+		assignments: list[dict[str, Any]] | str,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Atomically apply Agent OS technician reassignments in Frappe under canonical locks."""
+		return self._call_agent(
+			"apply_rebalance_assignments",
+			include_summary=include_summary,
+			target_date=target_date,
+			assignments=assignments,
+		)
+
 	# --- Generic Frappe Operations ---
 
 	def call_method(self, method: str, args: Optional[dict[str, Any]] = None) -> Any:

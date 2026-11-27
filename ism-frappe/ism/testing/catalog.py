@@ -1537,15 +1537,6 @@ def seed_accounting_and_settings(manifest: SimManifest) -> SimManifest:
 		"cost_tolerance_flat_amount": 20.0,
 		"authorization_token_expiry_hours": 48,
 		"sms_gateway_provider": "Disabled",
-		"assignment_policy_mode": "Tiered Waterfall",
-		"fairness_window_days": 7,
-		"tier_spillover_threshold_pct": 85.0,
-		"fairness_weight": 0.55,
-		"skill_conservation_weight": 0.25,
-		"skill_preference_weight": 0.12,
-		"schedule_packing_weight": 0.08,
-		"enable_morning_auto_rebalance": 0,
-		"auto_rebalance_skew_threshold_pct": 25.0,
 	}
 	for fieldname, val in canonical_settings.items():
 		settings.set(fieldname, val)

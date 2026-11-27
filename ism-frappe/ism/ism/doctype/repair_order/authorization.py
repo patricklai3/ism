@@ -516,7 +516,7 @@ def authorize_repair_order_jobs(
 
 	ro.save(ignore_permissions=is_public_portal)
 	try:
-		from ism.scheduling.rebalancer import on_repair_order_lock_assignments
+		from ism.scheduling.assignment import on_repair_order_lock_assignments
 
 		on_repair_order_lock_assignments(ro)
 	except ImportError:

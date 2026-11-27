@@ -31,6 +31,7 @@ from .cli_validation import (
 from .client import IsmAgentClient, IsmApiError
 from .monitoring import build_cockpit_view
 from .pricing import calculate_part_price, load_pricing_config
+from .technician_assignment import load_technician_assignment_config, run_rebalance_analysis
 from .time_calibration import load_time_calibration_config, run_time_calibration_analysis
 
 try:
@@ -261,6 +262,59 @@ def _cmd_apply_calibration(a: argparse.Namespace, c: IsmAgentClient, s: bool) ->
 	return c.apply_time_calibration(
 		packages=packages,
 		overlap_groups=overlap_groups,
+		include_summary=s,
+	)
+
+
+def _cmd_rebalance_day(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
+	cfg = load_technician_assignment_config(getattr(a, "config", None))
+	window_days = getattr(a, "window_days", None)
+	effective_window = window_days if window_days is not None else cfg.fairness_window_days
+	if window_days is not None:
+		from dataclasses import replace
+
+		cfg = replace(cfg, fairness_window_days=int(window_days))
+		cfg.validate()
+
+	entry_names = _parse_json_opt(getattr(a, "entries_json", None), expected_type=list)
+	dataset = c.get_rebalance_inputs(
+		target_date=getattr(a, "date", None),
+		fairness_window_days=effective_window,
+		include_summary=s,
+	)
+	report = run_rebalance_analysis(
+		dataset,
+		config=cfg,
+		policy_mode=getattr(a, "policy_mode", None),
+		entry_names=entry_names,
+	)
+	output_path = getattr(a, "output", None)
+	if output_path:
+		dest = Path(output_path)
+		dest.parent.mkdir(parents=True, exist_ok=True)
+		dest.write_text(json.dumps(report["apply_payload"], indent=2), encoding="utf-8")
+		report["apply_payload_file"] = str(dest)
+	return report
+
+
+def _cmd_apply_rebalance(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
+	payload = _parse_json_opt(getattr(a, "payload_json", None), expected_type=dict)
+	if isinstance(payload, dict) and isinstance(payload.get("apply_payload"), dict):
+		payload = payload["apply_payload"]
+	assignments = _parse_json_opt(getattr(a, "assignments_json", None), expected_type=list)
+	target_date = getattr(a, "date", None)
+	if isinstance(payload, dict):
+		if assignments is None:
+			assignments = payload.get("assignments")
+		if not target_date:
+			target_date = payload.get("target_date") or payload.get("date")
+	if not target_date:
+		raise ValueError("Provide --date or include target_date in --payload-json.")
+	if not assignments:
+		raise ValueError("Provide --payload-json or --assignments-json with at least one assignment.")
+	return c.apply_rebalance_assignments(
+		target_date=str(target_date),
+		assignments=assignments,
 		include_summary=s,
 	)
 
@@ -979,6 +1033,8 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 	"publish-score": _cmd_publish_score,
 	"calibrate-times": _cmd_calibrate_times,
 	"apply-calibration": _cmd_apply_calibration,
+	"rebalance-day": _cmd_rebalance_day,
+	"apply-rebalance": _cmd_apply_rebalance,
 	"ingest-parts": _cmd_ingest_parts,
 	"price-part": _cmd_price_part,
 	"alternates": lambda a, c, s: c.get_component_alternates(

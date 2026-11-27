@@ -34,6 +34,7 @@ READ_ONLY_COMMANDS = frozenset({
 	"cockpit",
 	"pnl-digest",
 	"calibrate-times",
+	"rebalance-day",
 	"list-docs",
 	"get-doc",
 	"action-cards",
@@ -74,6 +75,8 @@ _AT_FILE_JSON_ATTRS = (
 	"payload_json",
 	"packages_json",
 	"overlap_groups_json",
+	"entries_json",
+	"assignments_json",
 )
 
 
@@ -486,6 +489,16 @@ WRITE_COMMAND_META: dict[str, dict[str, Any]] = {
 			(
 				("payload_json", "packages_json", "overlap_groups_json"),
 				"--payload-json, --packages-json, or --overlap-groups-json",
+			),
+		),
+	},
+	"apply-rebalance": {
+		"target": "ism.api.agent.apply_rebalance_assignments -> Schedule Entry",
+		"fields": ("date", "payload_json", "assignments_json"),
+		"any_of": (
+			(
+				("payload_json", "assignments_json"),
+				"--payload-json or --assignments-json",
 			),
 		),
 	},

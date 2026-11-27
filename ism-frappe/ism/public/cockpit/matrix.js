@@ -1,4 +1,4 @@
-// ISM Shop OS — Technician Assignment Matrix & Rebalance Preview Modals (Vanilla ES Module)
+// ISM Shop OS — Technician Assignment Skill & Shift Matrix Modal (Vanilla ES Module)
 // Consumes ism.api.technician_matrix.* endpoints.
 
 const WEEK_DAYS = [
@@ -55,11 +55,6 @@ export function initMatrixModals({
     saving: false,
   };
 
-  const rebalanceState = {
-    preview: null,
-    applying: false,
-  };
-
   function getModalEl(id) {
     return document.getElementById(id);
   }
@@ -85,7 +80,6 @@ export function initMatrixModals({
 
   function closeAllModals() {
     closeModal("matrixModal");
-    closeModal("rebalanceModal");
   }
 
   function renderCellBadgeHtml(cell) {
@@ -200,34 +194,8 @@ export function initMatrixModals({
       dateBadge.textContent = data.date || getSelectedDate() || "Today";
     }
 
-    const policy = data.policy || {};
     const skills = Array.isArray(data.skills) ? data.skills : [];
     const technicians = Array.isArray(data.technicians) ? data.technicians : [];
-
-    const modeOptions = ["Tiered Waterfall", "Equal Balance", "Weighted Share"]
-      .map((m) => `<option value="${esc(m)}" ${policy.assignment_policy_mode === m ? "selected" : ""}>${esc(m)}</option>`)
-      .join("");
-
-    const policyBarHtml =
-      `<form id="matrixPolicyForm" class="cockpit-policy-bar">` +
-      `<label class="cockpit-policy-field">` +
-      `<span>Policy Mode</span>` +
-      `<select id="policyModeSelect" class="cockpit-select">${modeOptions}</select>` +
-      `</label>` +
-      `<label class="cockpit-policy-field">` +
-      `<span>Spillover %</span>` +
-      `<input id="policySpilloverInput" class="cockpit-input cockpit-input--sm" type="number" min="10" max="100" step="1" value="${esc(policy.tier_spillover_threshold_pct ?? 85)}">` +
-      `</label>` +
-      `<label class="cockpit-policy-field">` +
-      `<span>Fairness Days</span>` +
-      `<input id="policyWindowInput" class="cockpit-input cockpit-input--sm" type="number" min="1" max="30" step="1" value="${esc(policy.fairness_window_days ?? 7)}">` +
-      `</label>` +
-      `<label class="cockpit-policy-check">` +
-      `<input id="policyAutoRebalanceCheck" type="checkbox" ${Number(policy.enable_morning_auto_rebalance) ? "checked" : ""}>` +
-      `<span>Morning Auto-Rebalance</span>` +
-      `</label>` +
-      `<button type="submit" id="savePolicyBtn" class="cockpit-btn cockpit-btn--primary cockpit-btn--sm">Save Policy</button>` +
-      `</form>`;
 
     const skillHeadersHtml = skills
       .map((s) => {
@@ -240,9 +208,6 @@ export function initMatrixModals({
     const rowsHtml = technicians.length
       ? technicians
           .map((tech) => {
-            const fairness = tech.fairness || {};
-            const loadPct = Math.round(Number(fairness.normalized_load || 0) * 100);
-            const frtHrs = Number(fairness.assigned_frt_hours || 0).toFixed(1);
             const tierVal = Number(tech.assignment_tier || 1);
             const weightVal = Number(tech.target_load_weight ?? 1.0);
             const isExpanded = matrixState.expandedShiftTechs.has(tech.employee);
@@ -286,7 +251,6 @@ export function initMatrixModals({
               `<th scope="row" class="cockpit-matrix-tech-cell">` +
               `<div class="cockpit-matrix-tech-top">` +
               `<span class="cockpit-matrix-tech-name">${esc(tech.employee_name || tech.employee)}</span>` +
-              `<span class="cockpit-pill cockpit-pill--sky cockpit-pill--xs" title="Rolling fairness load">${esc(loadPct)}% · ${esc(frtHrs)}h</span>` +
               `</div>` +
               `<div class="cockpit-matrix-tech-controls">` +
               tierSelectHtml +
@@ -303,7 +267,6 @@ export function initMatrixModals({
       : `<tr><td colspan="${Math.max(2, skills.length + 1)}"><div class="cockpit-empty-state cockpit-empty-state--neutral">No active technician profiles configured.</div></td></tr>`;
 
     body.innerHTML =
-      policyBarHtml +
       renderMatrixPopoverHtml() +
       `<div class="cockpit-matrix-wrap">` +
       `<table class="cockpit-matrix-table">` +
@@ -359,101 +322,6 @@ export function initMatrixModals({
         renderMatrixModalBody();
       }
       showError(err.message || "Failed to save matrix cell.");
-    }
-  }
-
-  function renderRebalanceModalBody() {
-    const body = getModalEl("rebalanceModalBody");
-    const dateBadge = getModalEl("rebalanceModalDateBadge");
-    if (!body) return;
-
-    const data = rebalanceState.preview;
-    if (!data) {
-      body.innerHTML = `<div class="cockpit-empty-state cockpit-empty-state--neutral">Analyzing schedule load &amp; unlocked entries…</div>`;
-      return;
-    }
-
-    if (dateBadge) {
-      dateBadge.textContent = data.date || getSelectedDate() || "Today";
-    }
-
-    const beforePct = Number(data.before_spread_pct || 0).toFixed(1);
-    const afterPct = Number(data.after_spread_pct || 0).toFixed(1);
-    const lockedCount = Number(data.locked_count || 0);
-    const unlockedCount = Number(data.unlocked_count || 0);
-    const changes = Array.isArray(data.changes) ? data.changes : [];
-
-    const summaryHtml =
-      `<div class="cockpit-rebalance-summary">` +
-      `<div class="cockpit-rebalance-stat">` +
-      `<span class="cockpit-rebalance-stat__label">Load Spread</span>` +
-      `<span class="cockpit-rebalance-stat__val">${esc(beforePct)}% &rarr; ${esc(afterPct)}%</span>` +
-      `</div>` +
-      `<div class="cockpit-rebalance-stat">` +
-      `<span class="cockpit-rebalance-stat__label">Entries</span>` +
-      `<span class="cockpit-rebalance-stat__val">${esc(lockedCount)} Locked · ${esc(unlockedCount)} Unlocked</span>` +
-      `</div>` +
-      `</div>`;
-
-    if (!changes.length) {
-      body.innerHTML =
-        summaryHtml +
-        `<div class="cockpit-empty-state">` +
-        `<strong>Already Balanced</strong><br>` +
-        `No beneficial technician swaps found among unlocked entries for ${esc(data.date || "this date")}.` +
-        `</div>` +
-        `<div class="cockpit-modal__foot">` +
-        `<button type="button" class="cockpit-btn" data-close-modal="rebalanceModal">Close</button>` +
-        `</div>`;
-      return;
-    }
-
-    const rowsHtml = changes
-      .map(
-        (c) =>
-          `<tr>` +
-          `<td><code>${esc(c.scheduled_time || "—")}</code></td>` +
-          `<td><strong>${esc(c.schedule_entry || "—")}</strong>${c.repair_order ? `<div class="cockpit-rebalance-ro">${esc(c.repair_order)}</div>` : ""}</td>` +
-          `<td><span class="cockpit-pill cockpit-pill--muted">${esc(c.from_tech || "Unassigned")}</span> &rarr; <span class="cockpit-pill cockpit-pill--green">${esc(c.to_tech || "—")}</span></td>` +
-          `<td>${esc(c.reason || "")}</td>` +
-          `</tr>`
-      )
-      .join("");
-
-    body.innerHTML =
-      summaryHtml +
-      `<div class="cockpit-matrix-wrap">` +
-      `<table class="cockpit-rebalance-table">` +
-      `<thead><tr><th>Time</th><th>Entry / RO</th><th>From &rarr; To</th><th>Reason</th></tr></thead>` +
-      `<tbody>${rowsHtml}</tbody>` +
-      `</table>` +
-      `</div>` +
-      `<div class="cockpit-modal__foot">` +
-      `<button type="button" class="cockpit-btn" data-close-modal="rebalanceModal">Cancel</button>` +
-      `<button type="button" id="confirmRebalanceBtn" class="cockpit-btn cockpit-btn--primary" ${rebalanceState.applying ? "disabled" : ""}>` +
-      `${rebalanceState.applying ? "Applying…" : `Confirm Rebalance (${changes.length})`}` +
-      `</button>` +
-      `</div>`;
-  }
-
-  async function openRebalanceModal() {
-    openModal("rebalanceModal");
-    rebalanceState.preview = null;
-    rebalanceState.applying = false;
-    renderRebalanceModalBody();
-    try {
-      const targetDate = getSelectedDate();
-      const res = await apiGet("ism.api.technician_matrix.preview_rebalance", {
-        target_date: targetDate,
-      });
-      rebalanceState.preview = res;
-      renderRebalanceModalBody();
-    } catch (err) {
-      const body = getModalEl("rebalanceModalBody");
-      if (body) {
-        body.innerHTML = `<div class="cockpit-banner cockpit-banner--error">${esc(err.message || "Failed to preview rebalance.")}</div>`;
-      }
-      showError(err.message || "Failed to preview rebalance.");
     }
   }
 
@@ -561,27 +429,6 @@ export function initMatrixModals({
         return;
       }
     }
-
-    const confirmRebalBtn = ev.target.closest("#confirmRebalanceBtn");
-    if (confirmRebalBtn && rebalanceState.preview && !rebalanceState.applying) {
-      const changes = Array.isArray(rebalanceState.preview.changes) ? rebalanceState.preview.changes : [];
-      if (!changes.length) return;
-      rebalanceState.applying = true;
-      renderRebalanceModalBody();
-      try {
-        await apiPost("ism.api.technician_matrix.apply_rebalance", {
-          target_date: rebalanceState.preview.date || getSelectedDate(),
-          entry_names: changes.map((c) => c.schedule_entry),
-        });
-        showToast(`Rebalanced ${changes.length} schedule ${changes.length === 1 ? "entry" : "entries"}.`);
-        closeModal("rebalanceModal");
-        onDashboardRefreshNeeded();
-      } catch (err) {
-        rebalanceState.applying = false;
-        renderRebalanceModalBody();
-        showError(err.message || "Failed to apply rebalance.");
-      }
-    }
   });
 
   document.addEventListener("change", async (ev) => {
@@ -623,38 +470,6 @@ export function initMatrixModals({
     }
   });
 
-  document.addEventListener("submit", async (ev) => {
-    if (ev.target && ev.target.id === "matrixPolicyForm") {
-      ev.preventDefault();
-      const mode = document.getElementById("policyModeSelect")?.value || "Tiered Waterfall";
-      const spillover = Number(document.getElementById("policySpilloverInput")?.value ?? 85);
-      const windowDays = Number(document.getElementById("policyWindowInput")?.value ?? 7);
-      const autoRebal = document.getElementById("policyAutoRebalanceCheck")?.checked ? 1 : 0;
-      const btn = document.getElementById("savePolicyBtn");
-      if (btn) btn.disabled = true;
-      try {
-        await apiPost("ism.api.technician_matrix.save_assignment_policy", {
-          assignment_policy_mode: mode,
-          tier_spillover_threshold_pct: spillover,
-          fairness_window_days: windowDays,
-          enable_morning_auto_rebalance: autoRebal,
-        });
-        if (matrixState.data && matrixState.data.policy) {
-          matrixState.data.policy.assignment_policy_mode = mode;
-          matrixState.data.policy.tier_spillover_threshold_pct = spillover;
-          matrixState.data.policy.fairness_window_days = windowDays;
-          matrixState.data.policy.enable_morning_auto_rebalance = autoRebal;
-        }
-        showToast(`Assignment policy saved (${mode}).`);
-        onDashboardRefreshNeeded();
-      } catch (err) {
-        showError(err.message || "Failed to save assignment policy.");
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-  });
-
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       if (matrixState.activePopover) {
@@ -668,7 +483,6 @@ export function initMatrixModals({
 
   return {
     openMatrixModal,
-    openRebalanceModal,
     closeAllModals,
   };
 }

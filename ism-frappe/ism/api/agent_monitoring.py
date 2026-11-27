@@ -28,11 +28,12 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
+from ism.api.agent_assignment import detect_leave_conflicts_for_entries
 from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, load_bay_tags_map
 from ism.scheduling.entry_queries import build_holiday_checker
 from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_duration
-from ism.scheduling.fairness import compute_fairness_ledger
+from ism.scheduling.shifts import fetch_leaves_with_period
 from ism.scheduling.skills import load_active_technician_profiles
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
 
@@ -111,7 +112,6 @@ def _load_ism_monitoring_settings() -> Dict[str, Any]:
 		"buffer_padding_minutes": max(0, buffer_minutes),
 		"default_labor_rate": default_labor_rate,
 		"authorization_token_expiry_hours": max(1, expiry_hours),
-		"assignment_policy_mode": str(shop.get("assignment_policy_mode") or "Tiered Waterfall"),
 	}
 
 
@@ -351,11 +351,6 @@ def get_cockpit_snapshot(
 	tech_overview = get_daily_technician_overview(target_date)
 	next_open_techs = get_active_technicians(next_open_date)
 
-	assignment_policy_mode = str(settings.get("assignment_policy_mode") or "Tiered Waterfall")
-	try:
-		fairness_ledger = compute_fairness_ledger(target_date)
-	except Exception:
-		fairness_ledger = {}
 	try:
 		raw_profiles = load_active_technician_profiles()
 	except Exception:
@@ -410,6 +405,30 @@ def get_cockpit_snapshot(
 		order_by="scheduled_date asc, scheduled_time asc",
 		limit_page_length=0,
 	)
+
+	leave_conflicts: list[dict[str, Any]] = []
+	try:
+		today_raw_entries = [
+			e for e in raw_entries if str(e.get("scheduled_date") or "") == target_date and e.get("assigned_technician")
+		]
+		if today_raw_entries and raw_profiles:
+			emp_ids = sorted(raw_profiles.keys())
+			max_conflict_date = max(
+				[target_date, next_open_date]
+				+ [str(e.get("completion_date")) for e in today_raw_entries if e.get("completion_date")]
+			)
+			leaves_by_emp = fetch_leaves_with_period(emp_ids, target_date, max_conflict_date)
+			if leaves_by_emp:
+				is_holiday_fn = build_holiday_checker(settings.get("holiday_list"), target_date)
+				leave_conflicts = detect_leave_conflicts_for_entries(
+					today_raw_entries,
+					profiles=raw_profiles,
+					leaves_by_emp=leaves_by_emp,
+					settings=settings,
+					is_holiday_fn=is_holiday_fn,
+				)
+	except Exception:
+		leave_conflicts = []
 
 	active_ros_raw = frappe.get_list(
 		"Repair Order",
@@ -746,9 +765,8 @@ def get_cockpit_snapshot(
 			"next_open_date": next_open_date,
 			"server_now": _fmt_dt(server_now),
 			"settings": settings,
-			"assignment_policy_mode": assignment_policy_mode,
-			"fairness_ledger": fairness_ledger,
 			"technician_profiles": technician_profiles,
+			"leave_conflicts": leave_conflicts,
 			"bays": bays,
 			"technician_overview": tech_overview,
 			"next_open_technicians": next_open_techs,

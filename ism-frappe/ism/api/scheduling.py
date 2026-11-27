@@ -1952,7 +1952,7 @@ def create_repair_order_from_schedule_entry(
 
 		se.db_set("repair_order", ro.name)
 		try:
-			from ism.scheduling.rebalancer import on_repair_order_lock_assignments
+			from ism.scheduling.assignment import on_repair_order_lock_assignments
 
 			on_repair_order_lock_assignments(ro)
 		except ImportError:

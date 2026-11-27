@@ -8,6 +8,10 @@ from typing import Any, Dict, List, Optional, Union
 import frappe
 from frappe.utils import now_datetime
 
+from ism.api.agent_assignment import (
+	apply_rebalance_assignments as _apply_rebalance_assignments_impl,
+	get_rebalance_inputs as _get_rebalance_inputs_impl,
+)
 from ism.api.agent_calibration import (
 	apply_time_calibration as _apply_time_calibration_impl,
 	get_time_calibration_inputs as _get_time_calibration_inputs_impl,
@@ -100,7 +104,6 @@ from ism.api.agent_scheduling import (
 	get_tech_overview as _get_tech_overview_impl,
 	get_unscheduled_services as _get_unscheduled_services_impl,
 	intake_and_find_slots as _intake_and_find_slots_impl,
-	rebalance_schedule_day as _rebalance_schedule_day_impl,
 	reschedule_appointment as _reschedule_appointment_impl,
 	update_appointment_status as _update_appointment_status_impl,
 )
@@ -144,6 +147,7 @@ __all__ = [
 	"adjust_bin_stock",
 	"amend_quote",
 	"apply_inspection_template",
+	"apply_rebalance_assignments",
 	"apply_time_calibration",
 	"book_appointment",
 	"check_parts_stock",
@@ -166,6 +170,7 @@ __all__ = [
 	"get_deferred_services",
 	"get_inspection_template",
 	"get_pnl_digest_inputs",
+	"get_rebalance_inputs",
 	"get_shop_floor_status",
 	"get_tech_overview",
 	"get_time_calibration_inputs",
@@ -180,7 +185,6 @@ __all__ = [
 	"list_shop_action_items",
 	"now_datetime",
 	"publish_health_snapshot",
-	"rebalance_schedule_day",
 	"receive_purchase_order",
 	"record_check_in_inspection",
 	"record_ro_deposit",
@@ -1283,15 +1287,29 @@ def apply_time_calibration(
 	)
 
 
-@frappe.whitelist(methods=["POST"])
-def rebalance_schedule_day(
+@frappe.whitelist(methods=["GET"])
+def get_rebalance_inputs(
 	target_date: str | None = None,
-	dry_run: Any = True,
+	fairness_window_days: int = 7,
 	include_summary: Any = False,
 ) -> dict[str, Any]:
-	"""Preview or apply soft-assignment rebalancing for unlocked Schedule Entries on target_date."""
-	return _rebalance_schedule_day_impl(
+	"""Return batched technician profiles, skills, leaves, fairness-window entries, and RO context."""
+	return _get_rebalance_inputs_impl(
 		target_date=target_date,
-		dry_run=dry_run,
+		fairness_window_days=fairness_window_days,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_rebalance_assignments(
+	target_date: str,
+	assignments: list[dict[str, Any]] | str,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Atomically apply Agent OS technician reassignments under canonical locks and hard invariants."""
+	return _apply_rebalance_assignments_impl(
+		target_date=target_date,
+		assignments=assignments,
 		include_summary=include_summary,
 	)

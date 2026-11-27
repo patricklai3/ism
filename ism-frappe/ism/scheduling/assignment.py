@@ -1,7 +1,11 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""4-stage deterministic technician assignment engine and multi-service RO splitter."""
+"""Hard-invariant technician assignment picker, RO lock trigger, and multi-service RO splitter.
+
+Rolling fairness ledgers, multi-objective scoring, and schedule rebalancing live in
+`ism-agent-os` (`tools/technician_assignment.py`), connected via `ism.api.agent_assignment`.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from typing import Any, Optional, Union
 import frappe
 from frappe.utils import cint, flt, getdate
 
+from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, NON_BLOCKING_ENTRY_STATUSES
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
@@ -21,14 +26,9 @@ from ism.scheduling.entry_queries import (
 	intervals_overlap,
 	span_datetimes,
 )
-from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_duration, get_sigma_for_item
-from ism.scheduling.fairness import (
-	compute_fairness_ledger,
-	fetch_leaves_with_period,
-	load_active_technician_employee_ids,
-)
 from ism.scheduling.shifts import (
 	apply_leave_to_shift_window,
+	fetch_leaves_with_period,
 	get_technician_shift_window,
 	is_interval_within_shift,
 )
@@ -36,6 +36,7 @@ from ism.scheduling.skills import (
 	get_required_skills_for_repair_order,
 	get_required_skills_for_schedule_entry,
 	is_technician_qualified,
+	load_active_technician_employee_ids,
 	load_active_technician_profiles,
 	load_package_skills_map,
 	normalize_skill_requirements,
@@ -43,52 +44,150 @@ from ism.scheduling.skills import (
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
-	effective_end_time,
 	get_shop_settings,
 	normalize_date,
 	normalize_time,
 	to_timedelta,
 )
 
-_TIER_LABELS: dict[int, str] = {
-	1: "Workhorse",
-	2: "Buffer",
-	3: "Reserve",
-}
+REBALANCEABLE_STATUSES: tuple[str, ...] = ("Draft", "Scheduled", "Confirmed")
+
+LOCK_RO_STATUSES: tuple[str, ...] = (
+	"Checked In",
+	"Authorized - In Progress",
+	"Work Completed",
+	"Billed / Paid",
+	"Closed / Released",
+)
+
+LOCK_RO_APPROVAL_STATUSES: tuple[str, ...] = ("Approved", "Partially Approved")
 
 
-def _tier_label(tier: int) -> str:
-	return _TIER_LABELS.get(tier, f"Tier {tier}")
+def acquire_canonical_rebalance_locks(target_date: str, settings: dict[str, Any]) -> None:
+	"""Acquire ISM canonical lock order: Schedule Entry -> Service Bay -> Employee (ORDER BY name ASC)."""
+	frappe.db.sql(
+		"""
+		SELECT `name`
+		FROM `tabSchedule Entry`
+		WHERE `scheduled_date` <= %s
+		  AND (`completion_date` >= %s OR `completion_date` IS NULL)
+		  AND `status` NOT IN %s
+		ORDER BY `name` ASC
+		FOR UPDATE
+		""",
+		(target_date, target_date, tuple(NON_BLOCKING_ENTRY_STATUSES)),
+	)
 
-
-def _load_skill_scarcity_weights(all_profiles: Mapping[str, dict[str, Any]]) -> dict[str, float]:
-	"""Combine Technician Skill.scarcity_weight with dynamic inverse-holder scarcity across active profiles."""
-	db_weights: dict[str, float] = {}
-	if frappe.db.exists("DocType", "Technician Skill"):
-		rows = frappe.get_all(
-			"Technician Skill",
-			fields=["name", "scarcity_weight"],
-			ignore_permissions=True,
+	if frappe.db.exists("DocType", "Service Bay"):
+		sb = frappe.qb.DocType("Service Bay")
+		(
+			frappe.qb.from_(sb)
+			.select(sb.name)
+			.where(sb.is_active == 1)
+			.orderby(sb.name)
+			.for_update()
+			.run()
 		)
-		for row in rows:
-			name = (row.get("name") or "").strip()
-			if name:
-				db_weights[name] = max(0.1, flt(row.get("scarcity_weight") or 1.0))
 
-	holder_counts: dict[str, int] = {}
-	for prof in all_profiles.values():
-		for skill_name, comp in (prof.get("skills") or {}).items():
-			if cint(comp.get("max_difficulty") or 0) > 0:
-				holder_counts[skill_name] = holder_counts.get(skill_name, 0) + 1
+	if frappe.db.exists("DocType", "Employee"):
+		designation = (settings.get("technician_designation") or "Technician").strip()
+		emp = frappe.qb.DocType("Employee")
+		(
+			frappe.qb.from_(emp)
+			.select(emp.name)
+			.where(emp.designation == designation)
+			.where(emp.status == "Active")
+			.orderby(emp.name)
+			.for_update()
+			.run()
+		)
 
-	total_techs = max(1, len(all_profiles))
-	all_skill_names = set(db_weights.keys()) | set(holder_counts.keys())
-	weights: dict[str, float] = {}
-	for skill_name in all_skill_names:
-		base = db_weights.get(skill_name, 1.0)
-		dynamic = total_techs / max(1, holder_counts.get(skill_name, 0))
-		weights[skill_name] = round(base * dynamic, 4)
-	return weights
+
+def sync_entry_assignment_to_related(
+	se_name: str,
+	ro_name: str | None,
+	new_tech: str,
+	service_bay: str | None,
+	scheduled_date: str,
+) -> None:
+	"""Sync reassigned technician to linked Repair Order Service rows, RO schedule table, board thread, and realtime."""
+	if ro_name:
+		if (
+			frappe.db.exists("DocType", "Repair Order Service")
+			and frappe.db.has_column("Repair Order Service", "schedule_entry")
+		):
+			frappe.db.set_value(
+				"Repair Order Service",
+				{"parent": ro_name, "parenttype": "Repair Order", "schedule_entry": se_name},
+				"assigned_technician",
+				new_tech,
+				update_modified=False,
+			)
+		sync_repair_order_schedule_entries(ro_name)
+
+		if (
+			frappe.db.exists("DocType", "Shop Board Thread")
+			and frappe.db.has_column("Shop Board Thread", "assigned_technician")
+		):
+			thread_name = frappe.db.get_value("Shop Board Thread", {"repair_order": ro_name}, "name")
+			if thread_name:
+				frappe.db.set_value(
+					"Shop Board Thread",
+					thread_name,
+					"assigned_technician",
+					new_tech,
+					update_modified=False,
+				)
+
+	try:
+		# Broadcast calendar refresh to all connected /cockpit & Calendar sessions
+		frappe.publish_realtime(  # nosemgrep
+			"ism_calendar_update",
+			{"schedule_entry": se_name, "bay": service_bay, "date": scheduled_date},
+		)
+	except Exception:
+		pass
+
+
+def on_repair_order_lock_assignments(doc: Any, method: str | None = None) -> None:
+	"""Lock non-cancelled linked Schedule Entry rows when RO checks in, authorizes, or is picked up."""
+	if not doc or not getattr(doc, "name", None):
+		return
+	if not frappe.db.has_column("Schedule Entry", "assignment_locked"):
+		return
+
+	status = (getattr(doc, "status", None) or "").strip()
+	approval_status = (getattr(doc, "approval_status", None) or "").strip()
+	picked_up_at = getattr(doc, "picked_up_at", None)
+
+	should_lock = (
+		status in LOCK_RO_STATUSES
+		or approval_status in LOCK_RO_APPROVAL_STATUSES
+		or bool(picked_up_at)
+	)
+	if not should_lock:
+		return
+
+	entry_names = frappe.get_all(
+		"Schedule Entry",
+		filters={
+			"repair_order": doc.name,
+			"status": ["not in", ["Cancelled", "No Show"]],
+			"assignment_locked": 0,
+		},
+		pluck="name",
+		ignore_permissions=True,
+	)
+	if not entry_names:
+		return
+
+	frappe.db.set_value(
+		"Schedule Entry",
+		{"name": ["in", entry_names]},
+		"assignment_locked",
+		1,
+		update_modified=False,
+	)
 
 
 def _resolve_sticky_candidates(
@@ -144,7 +243,6 @@ def _resolve_sticky_candidates(
 		)
 		ros_rows = [r for r in ros_rows if (r.get("status") or "").strip() != "Declined"]
 
-	# (a) Comeback from RO service rows if not explicitly passed
 	for row in ros_rows:
 		if cint(row.get("is_comeback") or 0) and (row.get("original_technician") or "").strip():
 			_add("comeback", "Comeback Rework", row.get("original_technician"))
@@ -186,7 +284,6 @@ def _resolve_sticky_candidates(
 		if (r.get("assigned_technician") or "").strip()
 	]
 
-	# (b) Parts-Hold Resume / prior repair work continuity
 	if is_parts_hold:
 		for e in prior_entries:
 			if (e.get("assigned_technician") or "").strip():
@@ -199,162 +296,10 @@ def _resolve_sticky_candidates(
 	elif ros_techs and not prior_diag_entries:
 		_add("parts_hold_resume", "Parts-Hold Resume", ros_techs[0])
 
-	# (c) Diagnostic -> Repair follow-up
 	if prior_diag_entries:
 		_add("diagnostic_followup", "Diagnostic -> Repair", prior_diag_entries[0].get("assigned_technician"))
 
 	return candidates
-
-
-def _compute_overqualification_raw(
-	profile: dict[str, Any],
-	reqs: Sequence[tuple[str, int]],
-	skill_weights: Mapping[str, float],
-) -> float:
-	"""Measure capability headroom: required-skill difficulty surplus + unused scarce high-level skills."""
-	skills_map = profile.get("skills") or {}
-	req_map = dict(reqs)
-	score = 0.0
-
-	for skill_name, req_diff in reqs:
-		comp = skills_map.get(skill_name) or {}
-		max_diff = cint(comp.get("max_difficulty") or 0)
-		surplus = max(0, max_diff - req_diff)
-		if surplus > 0:
-			score += surplus * flt(skill_weights.get(skill_name, 1.0))
-
-	for skill_name, comp in skills_map.items():
-		if skill_name in req_map:
-			continue
-		max_diff = cint(comp.get("max_difficulty") or 0)
-		if max_diff > 0:
-			# Weight higher difficulty levels nonlinearly so L3 specialists are conserved over generalists.
-			score += (max_diff ** 1.35) * flt(skill_weights.get(skill_name, 1.0))
-
-	return round(score, 6)
-
-
-def _compute_preference_cost(
-	profile: dict[str, Any],
-	reqs: Sequence[tuple[str, int]],
-) -> float:
-	"""Return 0.0 if all required skills are Preferred, 0.5 if mixed, 1.0 if all Standard/Backup."""
-	if not reqs:
-		return 0.0
-	skills_map = profile.get("skills") or {}
-	roles = [((skills_map.get(skill) or {}).get("skill_role") or "Standard").strip() for skill, _ in reqs]
-	if all(r == "Preferred" for r in roles):
-		return 0.0
-	if any(r == "Preferred" for r in roles):
-		return 0.5
-	return 1.0
-
-
-def _net_gap_minutes(
-	gap_start: timedelta,
-	gap_end: timedelta,
-	break_start: Optional[timedelta],
-	break_end: Optional[timedelta],
-) -> float:
-	"""Gap duration in minutes between two intervals, excluding any embedded break window."""
-	if gap_end <= gap_start:
-		return 0.0
-	gap_secs = (gap_end - gap_start).total_seconds()
-	if break_start is not None and break_end is not None and break_end > break_start:
-		ov_start = max(gap_start, break_start)
-		ov_end = min(gap_end, break_end)
-		if ov_end > ov_start:
-			gap_secs -= (ov_end - ov_start).total_seconds()
-	return max(0.0, gap_secs / 60.0)
-
-
-def _compute_packing_and_waiter_cost(
-	*,
-	iso_date: str,
-	cand_start_td: timedelta,
-	cand_end_td: timedelta,
-	eff_shift: Optional[dict[str, Any]],
-	tech_day_entries: Sequence[dict[str, Any]],
-	waiter_preference: str,
-) -> tuple[float, bool]:
-	"""Return (pack_cost in [0.0, 1.0], waiter_spillover_risk).
-
-	Penalizes 15-30m orphan gaps adjacent to existing blocks, and when waiter_preference == 'Waiter',
-	strongly penalizes slots immediately following an entry whose P80 end time overlaps start_time.
-	"""
-	if not tech_day_entries:
-		return 0.0, False
-
-	bs = eff_shift.get("break_start") if eff_shift else None
-	be = eff_shift.get("break_end") if eff_shift else None
-	target_d = getdate(iso_date)
-
-	prev_entry: Optional[dict[str, Any]] = None
-	prev_end_td: Optional[timedelta] = None
-	next_start_td: Optional[timedelta] = None
-
-	for item in tech_day_entries:
-		ex_start_dt: datetime = item["start_dt"]
-		ex_end_dt: datetime = item["end_dt"]
-
-		# Project entry bounds onto iso_date
-		if ex_end_dt.date() == target_d:
-			item_end_td = timedelta(
-				hours=ex_end_dt.hour, minutes=ex_end_dt.minute, seconds=ex_end_dt.second
-			)
-			if item_end_td <= cand_start_td:
-				if prev_end_td is None or item_end_td > prev_end_td:
-					prev_end_td = item_end_td
-					prev_entry = item
-
-		if ex_start_dt.date() == target_d:
-			item_start_td = timedelta(
-				hours=ex_start_dt.hour, minutes=ex_start_dt.minute, seconds=ex_start_dt.second
-			)
-			if item_start_td >= cand_end_td:
-				if next_start_td is None or item_start_td < next_start_td:
-					next_start_td = item_start_td
-
-	gap_penalty = 0.0
-	if prev_end_td is not None:
-		gap_before = _net_gap_minutes(prev_end_td, cand_start_td, bs, be)
-		if 15.0 <= gap_before <= 30.0:
-			gap_penalty += 0.35
-		elif 0.0 < gap_before < 15.0:
-			gap_penalty += 0.25
-
-	if next_start_td is not None:
-		gap_after = _net_gap_minutes(cand_end_td, next_start_td, bs, be)
-		if 15.0 <= gap_after <= 30.0:
-			gap_penalty += 0.35
-		elif 0.0 < gap_after < 15.0:
-			gap_penalty += 0.25
-
-	gap_penalty = min(0.5, gap_penalty)
-
-	waiter_risk = False
-	waiter_penalty = 0.0
-	if (waiter_preference or "").strip() == "Waiter" and prev_entry is not None and prev_end_td is not None:
-		entry_dict = prev_entry["entry"]
-		base_mins = max(1.0, flt(entry_dict.get("estimated_duration") or 60.0))
-		sigma = get_sigma_for_item(entry_dict.get("entry_type"), default_sigma=DEFAULT_SIGMA)
-		p80_mins = estimate_duration(base_mins, sigma=sigma, percentile=0.80)
-
-		ex_start_dt = prev_entry["start_dt"]
-		if ex_start_dt.date() == target_d:
-			prev_start_td = timedelta(
-				hours=ex_start_dt.hour, minutes=ex_start_dt.minute, seconds=ex_start_dt.second
-			)
-			p80_end_td = effective_end_time(prev_start_td, p80_mins, break_start=bs, break_end=be)
-		else:
-			overrun_mins = max(0.0, p80_mins - base_mins)
-			p80_end_td = effective_end_time(prev_end_td, overrun_mins, break_start=bs, break_end=be)
-
-		if p80_end_td > cand_start_td:
-			waiter_risk = True
-			waiter_penalty = 1.0
-
-	return round(min(1.0, gap_penalty + waiter_penalty), 6), waiter_risk
 
 
 def _extract_ro_service_items(
@@ -481,12 +426,10 @@ def plan_multi_service_split(
 			"assignable": bool(qual),
 		}
 
-	# Check if a single technician can handle all services together
 	all_reqs = normalize_skill_requirements([pair for it in items for pair in it["required_skills"]])
 	if _qualified_for(all_reqs):
 		return [_build_group(items, 1)]
 
-	# Separate unassignable items (no active tech qualifies even individually)
 	assignable_items: list[dict[str, Any]] = []
 	unassignable_items: list[dict[str, Any]] = []
 	item_qual: dict[int, set[str]] = {}
@@ -504,14 +447,12 @@ def plan_multi_service_split(
 		assignable_indices = {it["idx"] for it in assignable_items}
 		by_idx = {it["idx"]: it for it in assignable_items}
 
-		# Coverage map: tech -> set of assignable item indices tech can perform
 		tech_cover: dict[str, set[int]] = {}
 		for e in emp_ids:
 			covered = {idx for idx in assignable_indices if e in item_qual[idx]}
 			if covered:
 				tech_cover[e] = covered
 
-		# Exact check for 2-tech minimal cover (optimal for all 2-way splits)
 		best_pair: Optional[tuple[str, str]] = None
 		for t1, t2 in combinations(sorted(tech_cover.keys()), 2):
 			if (tech_cover[t1] | tech_cover[t2]) == assignable_indices:
@@ -519,7 +460,7 @@ def plan_multi_service_split(
 				break
 
 		if best_pair is not None:
-			t1, t2 = best_pair
+			t1, _t2 = best_pair
 			g1_idxs = sorted(tech_cover[t1])
 			g2_idxs = sorted(assignable_indices - tech_cover[t1])
 			if g1_idxs:
@@ -527,7 +468,6 @@ def plan_multi_service_split(
 			if g2_idxs:
 				groups_raw.append([by_idx[i] for i in g2_idxs])
 		else:
-			# Deterministic greedy set cover by largest remaining coverage
 			uncovered = set(assignable_indices)
 			while uncovered:
 				best_tech = max(
@@ -543,9 +483,34 @@ def plan_multi_service_split(
 	for it in unassignable_items:
 		groups_raw.append([it])
 
-	# Order groups deterministically by earliest service idx
 	groups_raw.sort(key=lambda grp: min(it["idx"] for it in grp))
 	return [_build_group(grp, idx) for idx, grp in enumerate(groups_raw, start=1)]
+
+
+def _entry_day_minutes(entry: dict[str, Any], target_date_str: str, is_holiday_fn: Any = None) -> int:
+	"""Return scheduled working minutes an entry occupies on target_date_str."""
+	sched_str = normalize_date(entry.get("scheduled_date")) or str(entry.get("scheduled_date") or "")
+	comp_raw = entry.get("completion_date")
+	comp_str = (normalize_date(comp_raw) or str(comp_raw)) if comp_raw else sched_str
+	if not sched_str or comp_str < target_date_str or sched_str > target_date_str:
+		return 0
+
+	dur_mins = max(0.0, flt(entry.get("estimated_duration") or 0.0))
+	if sched_str == target_date_str and comp_str == target_date_str:
+		return round(dur_mins)
+
+	span = calculate_working_span(
+		sched_str,
+		entry.get("scheduled_time") or "08:00:00",
+		dur_mins or 60.0,
+		is_holiday_fn=is_holiday_fn,
+	)
+	day_mins = sum(
+		flt(seg.get("duration") or 0.0)
+		for seg in (span.get("segments") or ())
+		if seg.get("date") == target_date_str
+	)
+	return round(day_mins)
 
 
 def _select_technician_with_context(
@@ -566,20 +531,16 @@ def _select_technician_with_context(
 	all_profiles_override: Optional[dict[str, dict[str, Any]]] = None,
 	leaves_override: Optional[dict[str, list[dict[str, Any]]]] = None,
 	blocking_entries_override: Optional[list[dict[str, Any]]] = None,
-	ledger_override: Optional[dict[str, dict[str, Any]]] = None,
-	skill_weights_override: Optional[dict[str, float]] = None,
 	is_holiday_fn_override: Any = None,
-	prefer_current_tech: Optional[str] = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
-	"""Core 4-stage assignment pipeline with optional preloaded/simulated context for rebalancing."""
+	"""Deterministic live initial picker: Hard Feasibility Gate -> Sticky Continuity -> Least-Loaded Qualified."""
+	del waiter_preference  # Soft waiter packing heuristics live in ism-agent-os
 	shop = settings if settings is not None else get_shop_settings()
-	policy_mode = (shop.get("assignment_policy_mode") or "Tiered Waterfall").strip()
 	iso_date = normalize_date(scheduled_date) or str(getdate(scheduled_date))
 	norm_time = normalize_time(scheduled_time) or "08:00:00"
 	dur_mins = max(1.0, flt(duration_minutes or shop.get("default_diagnostic_duration") or 60.0))
 
-	# Resolve required skills
 	if required_skills is not None:
 		reqs = normalize_skill_requirements(required_skills)
 	else:
@@ -598,7 +559,6 @@ def _select_technician_with_context(
 	span_dates = sorted({seg["date"] for seg in segments}) if segments else [iso_date]
 	min_span_date, max_span_date = span_dates[0], span_dates[-1]
 
-	# Load active technician profiles
 	if all_profiles_override is not None:
 		all_active_profiles = all_profiles_override
 	else:
@@ -615,7 +575,6 @@ def _select_technician_with_context(
 
 	emp_list = sorted(profiles.keys())
 
-	# Detect needs_split when RO has multiple services whose union no single active tech holds
 	needs_split = False
 	if repair_order and reqs:
 		if not any(is_technician_qualified(p, reqs) for p in all_active_profiles.values()):
@@ -630,7 +589,6 @@ def _select_technician_with_context(
 			"assignment_reason": "Unassigned: no active technician profiles available",
 			"reason_details": {
 				"stage": "hard_gate",
-				"policy_mode": policy_mode,
 				"required_skills": reqs,
 				"feasible_count": 0,
 				"excluded": {},
@@ -685,10 +643,9 @@ def _select_technician_with_context(
 			"end_dt": ex_end_dt,
 		})
 
-	# --- STAGE 1: Hard Feasibility Gate ---
+	# --- 1. Hard Feasibility Gate ---
 	feasible_ids: list[str] = []
 	excluded_reasons: dict[str, str] = {}
-	target_eff_shifts: dict[str, Optional[dict[str, Any]]] = {}
 
 	for emp_id in emp_list:
 		profile = profiles[emp_id]
@@ -707,8 +664,6 @@ def _select_technician_with_context(
 				break
 			raw_shift = get_technician_shift_window(profile, seg_date, settings=shop)
 			eff_shift = apply_leave_to_shift_window(raw_shift, emp_leaves, seg_date)
-			if seg_date == iso_date:
-				target_eff_shifts[emp_id] = eff_shift
 			if not is_interval_within_shift(
 				to_timedelta(seg["start_time"]),
 				to_timedelta(seg["end_time"]),
@@ -721,10 +676,6 @@ def _select_technician_with_context(
 		if not shift_ok:
 			excluded_reasons[emp_id] = shift_reason
 			continue
-
-		if iso_date not in {seg["date"] for seg in segments}:
-			raw_shift = get_technician_shift_window(profile, iso_date, settings=shop)
-			target_eff_shifts[emp_id] = apply_leave_to_shift_window(raw_shift, emp_leaves, iso_date)
 
 		has_overlap = any(
 			intervals_overlap(prop_start_dt, prop_end_dt, item["start_dt"], item["end_dt"])
@@ -748,7 +699,6 @@ def _select_technician_with_context(
 			"assignment_reason": reason_msg,
 			"reason_details": {
 				"stage": "hard_gate",
-				"policy_mode": policy_mode,
 				"required_skills": reqs,
 				"feasible_count": 0,
 				"excluded": excluded_reasons,
@@ -757,7 +707,7 @@ def _select_technician_with_context(
 			"needs_split": needs_split,
 		}
 
-	# --- STAGE 2: Sticky Continuity Check ---
+	# --- 2. Sticky Continuity ---
 	sticky_candidates = _resolve_sticky_candidates(
 		repair_order=repair_order,
 		is_comeback=bool(is_comeback),
@@ -776,7 +726,6 @@ def _select_technician_with_context(
 				"assignment_reason": f"Sticky Continuity ({sticky_label}) -> {tech_name}",
 				"reason_details": {
 					"stage": "sticky_continuity",
-					"policy_mode": policy_mode,
 					"sticky_type": sticky_type,
 					"sticky_label": sticky_label,
 					"sticky_tech": sticky_tech,
@@ -793,207 +742,45 @@ def _select_technician_with_context(
 			"reason": excluded_reasons.get(sticky_tech, "not_in_candidate_pool"),
 		})
 
-	# --- STAGE 3: Role Gate + Policy Stratification ---
-	if ledger_override is not None:
-		ledger = {e: ledger_override[e] for e in feasible_ids if e in ledger_override}
-		missing = [e for e in feasible_ids if e not in ledger]
-		if missing:
-			ledger.update(
-				compute_fairness_ledger(iso_date, employee_ids=missing, exclude_entry=exclude_entry, settings=shop)
-			)
+	# --- 3. Deterministic Least-Loaded Qualified Tech (Primary before Backup) ---
+	primary_ids = [
+		emp_id
+		for emp_id in feasible_ids
+		if worst_skill_role(profiles[emp_id], reqs) in ("Preferred", "Standard")
+	]
+	if primary_ids:
+		active_pool = primary_ids
+		role_group = "Primary"
 	else:
-		ledger = compute_fairness_ledger(
-			iso_date,
-			employee_ids=feasible_ids,
-			exclude_entry=exclude_entry,
-			settings=shop,
-		)
+		active_pool = feasible_ids
+		role_group = "Backup"
 
-	primary_ids: list[str] = []
-	backup_ids: list[str] = []
-	for emp_id in feasible_ids:
-		w_role = worst_skill_role(profiles[emp_id], reqs)
-		if w_role in ("Preferred", "Standard"):
-			primary_ids.append(emp_id)
-		else:
-			backup_ids.append(emp_id)
-
-	shop_cap = flt(shop.get("tier_spillover_threshold_pct", 85.0))
-
-	def _under_soft_cap(emp_id: str) -> bool:
-		prof = profiles[emp_id]
-		raw_cap = prof.get("daily_soft_cap_pct")
-		cap = flt(raw_cap) if (raw_cap is not None and flt(raw_cap) > 0.0) else shop_cap
-		util = flt(ledger[emp_id]["target_day_util_pct"])
-		return util < cap
-
-	active_pool: list[str] = []
-	role_group = "Primary"
-	selected_tier: Optional[int] = None
-	spillover_used = False
-	cap_bypassed = False
-
-	if policy_mode == "Tiered Waterfall":
-		if primary_ids:
-			primary_tiers = sorted({profiles[e]["assignment_tier"] for e in primary_ids})
-			min_primary_tier = primary_tiers[0]
-			for tier in primary_tiers:
-				tier_cands = [e for e in primary_ids if profiles[e]["assignment_tier"] == tier and _under_soft_cap(e)]
-				if tier_cands:
-					active_pool = tier_cands
-					selected_tier = tier
-					role_group = "Primary"
-					spillover_used = tier > min_primary_tier
-					break
-			if not active_pool:
-				for tier in primary_tiers:
-					tier_cands = [e for e in primary_ids if profiles[e]["assignment_tier"] == tier]
-					if tier_cands:
-						active_pool = tier_cands
-						selected_tier = tier
-						role_group = "Primary"
-						cap_bypassed = True
-						break
-		if not active_pool and backup_ids:
-			role_group = "Backup"
-			backup_tiers = sorted({profiles[e]["assignment_tier"] for e in backup_ids})
-			for tier in backup_tiers:
-				tier_cands = [e for e in backup_ids if profiles[e]["assignment_tier"] == tier and _under_soft_cap(e)]
-				if tier_cands:
-					active_pool = tier_cands
-					selected_tier = tier
-					break
-			if not active_pool:
-				for tier in backup_tiers:
-					tier_cands = [e for e in backup_ids if profiles[e]["assignment_tier"] == tier]
-					if tier_cands:
-						active_pool = tier_cands
-						selected_tier = tier
-						cap_bypassed = True
-						break
-	else:
-		# Equal Balance or Weighted Share: Primary group competes across all tiers; Backup only if Primary empty
-		if primary_ids:
-			active_pool = list(primary_ids)
-			role_group = "Primary"
-		else:
-			active_pool = list(backup_ids)
-			role_group = "Backup"
-
-	# --- STAGE 4: Blended Deterministic Scoring (Lower Cost Wins) ---
-	w_f = max(0.0, flt(shop.get("fairness_weight", 0.55)))
-	w_c = max(0.0, flt(shop.get("skill_conservation_weight", 0.25)))
-	w_p = max(0.0, flt(shop.get("skill_preference_weight", 0.12)))
-	w_k = max(0.0, flt(shop.get("schedule_packing_weight", 0.08)))
-
-	load_metric_key = "weighted_load" if policy_mode == "Weighted Share" else "normalized_load"
-	raw_loads = {e: flt(ledger[e][load_metric_key]) for e in active_pool}
-	min_load = min(raw_loads.values())
-	max_load = max(raw_loads.values())
-	load_span = max_load - min_load
-
-	skill_weights = (
-		skill_weights_override
-		if skill_weights_override is not None
-		else _load_skill_scarcity_weights(all_active_profiles)
-	)
-	raw_overquals = {e: _compute_overqualification_raw(profiles[e], reqs, skill_weights) for e in active_pool}
-	min_oq = min(raw_overquals.values())
-	max_oq = max(raw_overquals.values())
-	oq_span = max_oq - min_oq
-
-	day_segs = [seg for seg in segments if seg["date"] == iso_date]
-	if day_segs:
-		cand_start_td = to_timedelta(day_segs[0]["start_time"])
-		cand_end_td = to_timedelta(day_segs[-1]["end_time"])
-	else:
-		cand_start_td = to_timedelta(norm_time)
-		cand_end_td = cand_start_td + timedelta(minutes=dur_mins)
-
-	scored_candidates: list[dict[str, Any]] = []
+	day_minutes_by_emp: dict[str, int] = {}
 	for emp_id in active_pool:
-		norm_load = 0.0 if load_span <= 1e-9 else (raw_loads[emp_id] - min_load) / load_span
-		overqual_cost = 0.0 if oq_span <= 1e-9 else (raw_overquals[emp_id] - min_oq) / oq_span
-		pref_cost = _compute_preference_cost(profiles[emp_id], reqs)
-		pack_cost, waiter_risk = _compute_packing_and_waiter_cost(
-			iso_date=iso_date,
-			cand_start_td=cand_start_td,
-			cand_end_td=cand_end_td,
-			eff_shift=target_eff_shifts.get(emp_id),
-			tech_day_entries=entries_by_emp[emp_id],
-			waiter_preference=waiter_preference,
+		day_minutes_by_emp[emp_id] = sum(
+			_entry_day_minutes(item["entry"], iso_date, is_holiday_fn=is_holiday_fn)
+			for item in entries_by_emp[emp_id]
 		)
 
-		total_cost = w_f * norm_load + w_c * overqual_cost + w_p * pref_cost + w_k * pack_cost
-		scored_candidates.append({
-			"employee": emp_id,
-			"employee_name": profiles[emp_id].get("employee_name") or emp_id,
-			"assignment_tier": profiles[emp_id]["assignment_tier"],
-			"role_group": role_group,
-			"raw_load": round(raw_loads[emp_id], 6),
-			"norm_load": round(norm_load, 6),
-			"overqual_raw": round(raw_overquals[emp_id], 4),
-			"overqual_cost": round(overqual_cost, 6),
-			"pref_cost": round(pref_cost, 6),
-			"pack_cost": round(pack_cost, 6),
-			"waiter_spillover_risk": waiter_risk,
-			"total_cost": round(total_cost, 6),
-			"assigned_frt_hours": ledger[emp_id]["assigned_frt_hours"],
-			"available_shift_hours": ledger[emp_id]["available_shift_hours"],
-			"target_day_util_pct": ledger[emp_id]["target_day_util_pct"],
-			"last_assigned_at": ledger[emp_id]["last_assigned_at"],
-		})
-
-	def _sort_key(cand: dict[str, Any]) -> tuple[Any, ...]:
-		if prefer_current_tech:
-			return (
-				round(cand["total_cost"], 6),
-				0 if cand["employee"] == prefer_current_tech else 1,
-				cand["last_assigned_at"] or "",
-				cand["employee"],
-			)
-		return (
-			round(cand["total_cost"], 6),
-			cand["last_assigned_at"] or "",
-			cand["employee"],
-		)
-
-	scored_candidates.sort(key=_sort_key)
-	winner = scored_candidates[0]
-	winner_id = winner["employee"]
-	winner_tier = winner["assignment_tier"]
-	load_pct = round(flt(winner["raw_load"]) * 100.0, 1)
-
-	tags: list[str] = [role_group]
-	if spillover_used:
-		tags.append("Tier Spillover")
-	if cap_bypassed:
-		tags.append("Over Cap")
-	if (waiter_preference or "").strip() == "Waiter" and not winner["waiter_spillover_risk"]:
-		tags.append("Waiter Safe")
-
-	reason_str = (
-		f"Tier {winner_tier} {_tier_label(winner_tier)} ({policy_mode}) · "
-		f"load {load_pct}% ({winner['assigned_frt_hours']:.1f}h/{winner['available_shift_hours']:.1f}h) · "
-		f"cost {winner['total_cost']:.3f} [{', '.join(tags)}]"
+	ranked = sorted(
+		active_pool,
+		key=lambda emp_id: (day_minutes_by_emp[emp_id], emp_id),
 	)
+	winner_id = ranked[0]
+	winner_mins = day_minutes_by_emp[winner_id]
+	tech_name = profiles[winner_id].get("employee_name") or winner_id
 
 	return {
 		"assigned_technician": winner_id,
 		"assignment_mode": "Auto",
-		"assignment_reason": reason_str,
+		"assignment_reason": f"Initial pick ({role_group}, {winner_mins}m booked today) -> {tech_name}",
 		"reason_details": {
-			"stage": "scored",
-			"policy_mode": policy_mode,
+			"stage": "least_loaded",
 			"role_group": role_group,
-			"selected_tier": selected_tier if selected_tier is not None else winner_tier,
-			"spillover_used": spillover_used,
-			"cap_bypassed": cap_bypassed,
+			"day_minutes": winner_mins,
 			"required_skills": reqs,
 			"sticky_bypassed": sticky_bypassed,
 			"feasible_count": len(feasible_ids),
-			"winner": winner,
-			"candidates": scored_candidates,
 			"needs_split": needs_split,
 		},
 		"needs_split": needs_split,
@@ -1016,7 +803,7 @@ def select_technician_for_slot(
 	settings: Optional[dict[str, Any]] = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
-	"""Run 4-stage technician assignment pipeline for a candidate slot."""
+	"""Run deterministic live technician picker (hard gate -> sticky -> least-loaded qualified)."""
 	return _select_technician_with_context(
 		scheduled_date=scheduled_date,
 		scheduled_time=scheduled_time,

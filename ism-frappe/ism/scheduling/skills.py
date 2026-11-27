@@ -12,6 +12,8 @@ from typing import Any, Optional
 import frappe
 from frappe.utils import cint, flt
 
+from ism.scheduling.time_utils import get_shop_settings
+
 SkillRequirement = tuple[str, int]
 
 _ROLE_RANK: dict[str, int] = {
@@ -336,6 +338,39 @@ def get_required_skills_for_schedule_entry(entry: Any) -> list[tuple[str, int]]:
 			)
 
 	return []
+
+
+def load_active_technician_employee_ids(
+	employee_ids: Sequence[str] | None = None,
+	settings: dict[str, Any] | None = None,
+) -> list[str]:
+	"""Return active Employee IDs eligible as technicians.
+
+	When employee_ids is provided, filters that explicit set to status='Active'.
+	When omitted, queries active Employees matching ISM Settings.technician_designation.
+	"""
+	if not frappe.db.exists("DocType", "Employee"):
+		return []
+
+	filters: dict[str, Any] = {"status": "Active"}
+	if employee_ids is not None:
+		clean_ids = list(dict.fromkeys(str(e).strip() for e in employee_ids if str(e or "").strip()))
+		if not clean_ids:
+			return []
+		filters["name"] = ["in", clean_ids]
+	else:
+		shop = settings if settings is not None else get_shop_settings()
+		designation = (shop.get("technician_designation") or "Technician").strip()
+		filters["designation"] = designation
+
+	rows = frappe.get_all(
+		"Employee",
+		filters=filters,
+		pluck="name",
+		order_by="name asc",
+		ignore_permissions=True,
+	)
+	return [str(name) for name in rows if name]
 
 
 def load_active_technician_profiles(employee_ids: Optional[Sequence[str]] = None) -> dict[str, dict[str, Any]]:

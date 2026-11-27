@@ -94,9 +94,6 @@ class TestAssignmentBookingE2E(ISMTestCase):
 			self_serve_horizon_days=30,
 			enable_waiter_preference=1,
 			buffer_padding_minutes=0,
-			assignment_policy_mode="Tiered Waterfall",
-			tier_spillover_threshold_pct=85.0,
-			auto_rebalance_skew_threshold_pct=25.0,
 		)
 		self.now_anchor = datetime.combine(getdate(today()), time(9, 0, 0))
 
@@ -109,7 +106,6 @@ class TestAssignmentBookingE2E(ISMTestCase):
 			settings_doc.save(ignore_permissions=True)
 			self._saved_settings.clear()
 			invalidate_shop_settings_cache()
-		frappe.flags.ism_rebalancing = False
 		super().tearDown()
 
 	def _set_ism_settings(self, **kwargs: Any) -> None:
@@ -615,11 +611,13 @@ class TestAssignmentBookingE2E(ISMTestCase):
 		self.assertEqual(cint(se_extra.assignment_locked), 1)
 
 	# ------------------------------------------------------------------
-	# 5. Leave Application submit hook: rebalance unlocked + alert locked
+	# 5. Leave Application conflict visibility via Agent OS rebalance inputs
 	# ------------------------------------------------------------------
 
-	def test_leave_application_submit_hook_rebalances_unlocked_and_alerts_locked(self):
-		"""Submitting approved Leave Application fires hooks.py to rebalance unlocked SE and alert locked SE."""
+	def test_leave_application_surfaces_conflicts_in_rebalance_inputs(self):
+		"""Submitting approved Leave Application does not mutate SEs synchronously; get_rebalance_inputs flags conflicts."""
+		from ism.api.agent_assignment import get_rebalance_inputs
+
 		target_date = self._next_workdays(count=1, start_offset=22)[0]
 		veh2 = self.create_test_vehicle(customer=self.customer)
 
@@ -682,7 +680,6 @@ class TestAssignmentBookingE2E(ISMTestCase):
 		}).insert(ignore_permissions=True)
 		self.track(se_locked)
 
-		# Ensure a Leave Type exists and submit a real Leave Application so hooks.py on_submit fires
 		leave_type = frappe.db.get_value("Leave Type", {"allow_negative": 1}, "name")
 		if not leave_type:
 			lt = frappe.get_doc({
@@ -711,78 +708,17 @@ class TestAssignmentBookingE2E(ISMTestCase):
 		leave.flags.ignore_validate = True
 		leave.submit()
 
-		# Unlocked SE automatically rebalanced away from Marcus + synced onto RO Service
+		# No synchronous ERP hook mutation on Leave Application submit
 		se_unlocked.reload()
-		self.assertIsNotNone(se_unlocked.assigned_technician)
-		self.assertNotEqual(se_unlocked.assigned_technician, self.marcus)
-		self.assertEqual(se_unlocked.assignment_mode, "Rebalanced")
-		self.assertEqual(
-			frappe.db.get_value("Repair Order Service", svc_u, "assigned_technician"),
-			se_unlocked.assigned_technician,
-		)
-
-		# Locked SE stays on Marcus + deduplicated Shop Action Item created
 		se_locked.reload()
+		self.assertEqual(se_unlocked.assigned_technician, self.marcus)
 		self.assertEqual(se_locked.assigned_technician, self.marcus)
-		self.assertEqual(cint(se_locked.assignment_locked), 1)
-		action_item_name = frappe.db.get_value(
-			"Shop Action Item",
-			{"dedup_key": f"leave_conflict:locked:{se_locked.name}:{leave.name}"},
-			"name",
-		)
-		self.assertTrue(action_item_name, "Expected Shop Action Item for locked SE leave conflict")
-		if action_item_name:
-			self.track(frappe.get_doc("Shop Action Item", action_item_name))
 
-	# ------------------------------------------------------------------
-	# 6. Cancellation hook skew trigger
-	# ------------------------------------------------------------------
-
-	def test_cancellation_hook_triggers_skew_rebalance(self):
-		"""Cancelling a Schedule Entry triggers hooks.py on_schedule_entry_change to rebalance unlocked skew."""
-		target_date = self._next_workdays(count=1, start_offset=26)[0]
-		self._set_ism_settings(
-			assignment_policy_mode="Equal Balance",
-			auto_rebalance_skew_threshold_pct=15.0,
-		)
-		skew_skill = self._make_custom_skill("SkewHook")
-		tech_x, _ = self._make_custom_tech(
-			"SkewX",
-			skills=[{"skill": skew_skill, "max_difficulty": 2, "skill_role": "Preferred"}],
-		)
-		tech_y, _ = self._make_custom_tech(
-			"SkewY",
-			skills=[{"skill": skew_skill, "max_difficulty": 2, "skill_role": "Preferred"}],
-		)
-
-		# Give tech_x 2 locked morning blocks (240m) + 1 unlocked afternoon block (120m)
-		# Give tech_y 1 large block (240m) that gets cancelled -> skew spikes -> unlocked block moves to tech_y!
-		def _mk(sched_time: str, dur: int, tech: str, bay: str, locked: int):
-			doc = frappe.get_doc({
-				"doctype": "Schedule Entry",
-				"entry_type": "Maintenance",
-				"status": "Scheduled",
-				"scheduled_date": target_date,
-				"scheduled_time": sched_time,
-				"estimated_duration": dur,
-				"service_bay": bay,
-				"assigned_technician": tech,
-				"assignment_mode": "Manual Override" if locked else "Auto",
-				"assignment_locked": locked,
-				"required_skills_json": json.dumps([[skew_skill, 2]]),
-			})
-			doc.flags.ignore_validate = True
-			doc.insert(ignore_permissions=True)
-			return self.track(doc)
-
-		_mk("08:00:00", 240, tech_x, self.bay_main, locked=1)
-		se_unlocked = _mk("13:00:00", 120, tech_x, self.bay_main, locked=0)
-		se_to_cancel = _mk("08:00:00", 240, tech_y, self.bay_tire, locked=0)
-
-		# Cancel se_to_cancel via normal save() so hooks.py Schedule Entry.on_update fires
-		se_to_cancel.status = "Cancelled"
-		se_to_cancel.save(ignore_permissions=True)
-
-		se_unlocked.reload()
-		self.assertEqual(se_unlocked.assigned_technician, tech_y)
-		self.assertEqual(se_unlocked.assignment_mode, "Rebalanced")
+		# Both conflicts surfaced in get_rebalance_inputs for Agent OS resolution
+		inputs = get_rebalance_inputs(target_date=target_date)
+		self.assertTrue(inputs["success"])
+		conflicts_by_se = {c["schedule_entry"]: c for c in inputs["data"]["leave_conflicts"]}
+		self.assertIn(se_unlocked.name, conflicts_by_se)
+		self.assertEqual(conflicts_by_se[se_unlocked.name]["assignment_locked"], 0)
+		self.assertIn(se_locked.name, conflicts_by_se)
+		self.assertEqual(conflicts_by_se[se_locked.name]["assignment_locked"], 1)

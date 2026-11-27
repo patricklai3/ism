@@ -14,22 +14,18 @@ from frappe.utils import cint, flt, today
 
 from ism.api._validation import optional_str, require_int, require_str
 from ism.permissions import is_manager_or_advisor
-from ism.scheduling.fairness import (
-	compute_fairness_ledger,
-	load_active_technician_employee_ids,
-)
-from ism.scheduling.rebalancer import apply_rebalance_day, preview_rebalance_day
 from ism.scheduling.shifts import DAY_NAMES
-from ism.scheduling.skills import load_active_technician_profiles
+from ism.scheduling.skills import (
+	load_active_technician_employee_ids,
+	load_active_technician_profiles,
+)
 from ism.scheduling.time_utils import (
 	get_shop_settings,
-	invalidate_shop_settings_cache,
 	normalize_date,
 	normalize_time,
 )
 
 _MATRIX_WRITE_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
-_VALID_POLICY_MODES: tuple[str, ...] = ("Tiered Waterfall", "Equal Balance", "Weighted Share")
 _VALID_SKILL_ROLES: tuple[str, ...] = ("Preferred", "Standard", "Backup")
 _VALID_DAYS_OF_WEEK: tuple[str, ...] = DAY_NAMES
 
@@ -59,22 +55,6 @@ def _assert_matrix_manager() -> None:
 			_("Only ISM Manager or System Manager may modify the Technician Assignment Matrix or policy."),
 			frappe.PermissionError,
 		)
-
-
-def _extract_policy_dict(shop: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-	"""Return all 9 frozen assignment policy settings keys."""
-	s = shop if shop is not None else get_shop_settings()
-	return {
-		"assignment_policy_mode": str(s.get("assignment_policy_mode") or "Tiered Waterfall"),
-		"fairness_window_days": cint(s.get("fairness_window_days") or 7),
-		"tier_spillover_threshold_pct": flt(s.get("tier_spillover_threshold_pct", 85.0)),
-		"fairness_weight": flt(s.get("fairness_weight", 0.55)),
-		"skill_conservation_weight": flt(s.get("skill_conservation_weight", 0.25)),
-		"skill_preference_weight": flt(s.get("skill_preference_weight", 0.12)),
-		"schedule_packing_weight": flt(s.get("schedule_packing_weight", 0.08)),
-		"enable_morning_auto_rebalance": 1 if cint(s.get("enable_morning_auto_rebalance", 0)) else 0,
-		"auto_rebalance_skew_threshold_pct": flt(s.get("auto_rebalance_skew_threshold_pct", 25.0)),
-	}
 
 
 def _fmt_time_or_none(val: Any) -> Optional[str]:
@@ -164,7 +144,7 @@ def _get_or_init_profile(emp_id: str) -> tuple[Any, bool]:
 
 @frappe.whitelist(methods=["GET"])
 def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
-	"""Return the full Technician Assignment Matrix, policy settings, skills, and rolling fairness metrics."""
+	"""Return the Technician Skill & Shift Matrix (skills, technician profiles, competencies, weekly shifts)."""
 	_assert_manager_or_advisor()
 
 	raw_date = optional_str(target_date, "target_date")
@@ -203,12 +183,10 @@ def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
 			emp_name_map[str(row["name"])] = str(row.get("employee_name") or row["name"])
 
 	profiles = load_active_technician_profiles(emp_ids) if emp_ids else {}
-	ledger = compute_fairness_ledger(iso_date, employee_ids=emp_ids, settings=shop) if emp_ids else {}
 
 	technicians: list[dict[str, Any]] = []
 	for emp_id in emp_ids:
 		profile = profiles.get(emp_id)
-		f_row = ledger.get(emp_id) or {}
 		emp_name = (profile.get("employee_name") if profile else None) or emp_name_map.get(emp_id) or emp_id
 
 		cells: dict[str, dict[str, Any]] = {}
@@ -231,12 +209,6 @@ def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
 			"daily_soft_cap_pct": profile.get("daily_soft_cap_pct") if profile else None,
 			"cells": cells,
 			"weekly_schedule": weekly_schedule,
-			"fairness": {
-				"assigned_frt_hours": round(flt(f_row.get("assigned_frt_hours") or 0.0), 2),
-				"available_shift_hours": round(flt(f_row.get("available_shift_hours") or 0.0), 2),
-				"normalized_load": round(flt(f_row.get("normalized_load") or 0.0), 4),
-				"target_day_util_pct": round(flt(f_row.get("target_day_util_pct") or 0.0), 1),
-			},
 		})
 
 	technicians.sort(key=lambda t: (int(t["assignment_tier"]), str(t["employee_name"]).lower(), str(t["employee"])))
@@ -244,7 +216,6 @@ def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
 	return {
 		"ok": True,
 		"date": iso_date,
-		"policy": _extract_policy_dict(shop),
 		"skills": skills,
 		"technicians": technicians,
 	}
@@ -393,139 +364,6 @@ def update_technician_profile(
 		"employee": emp_id,
 		"profile": _serialize_profile_summary(doc),
 	}
-
-
-@frappe.whitelist(methods=["POST"])
-def save_assignment_policy(
-	assignment_policy_mode: Optional[str] = None,
-	fairness_window_days: Optional[int] = None,
-	tier_spillover_threshold_pct: Optional[float] = None,
-	fairness_weight: Optional[float] = None,
-	skill_conservation_weight: Optional[float] = None,
-	skill_preference_weight: Optional[float] = None,
-	schedule_packing_weight: Optional[float] = None,
-	enable_morning_auto_rebalance: Optional[int] = None,
-	auto_rebalance_skew_threshold_pct: Optional[float] = None,
-) -> dict[str, Any]:
-	"""Validate and persist Technician Assignment Policy fields onto ISM Settings."""
-	_assert_matrix_manager()
-
-	doc = frappe.get_single("ISM Settings")
-
-	if assignment_policy_mode is not None and str(assignment_policy_mode).strip() != "":
-		mode = str(assignment_policy_mode).strip()
-		if mode not in _VALID_POLICY_MODES:
-			frappe.throw(
-				_("Invalid assignment_policy_mode '{0}'. Expected one of: {1}.").format(
-					mode, ", ".join(_VALID_POLICY_MODES)
-				),
-				frappe.ValidationError,
-			)
-		doc.assignment_policy_mode = mode
-
-	if fairness_window_days is not None and str(fairness_window_days).strip() != "":
-		window = require_int(fairness_window_days, "fairness_window_days")
-		if window < 1 or window > 30:
-			frappe.throw(_("fairness_window_days must be between 1 and 30."), frappe.ValidationError)
-		doc.fairness_window_days = window
-
-	if tier_spillover_threshold_pct is not None and str(tier_spillover_threshold_pct).strip() != "":
-		spillover = _parse_float_strict(tier_spillover_threshold_pct, "tier_spillover_threshold_pct")
-		if spillover < 0 or spillover > 100:
-			frappe.throw(_("tier_spillover_threshold_pct must be between 0 and 100."), frappe.ValidationError)
-		doc.tier_spillover_threshold_pct = spillover
-
-	for field_name, raw_val in (
-		("fairness_weight", fairness_weight),
-		("skill_conservation_weight", skill_conservation_weight),
-		("skill_preference_weight", skill_preference_weight),
-		("schedule_packing_weight", schedule_packing_weight),
-	):
-		if raw_val is not None and str(raw_val).strip() != "":
-			w_val = _parse_float_strict(raw_val, field_name)
-			if w_val < 0:
-				frappe.throw(_("{0} must be 0 or greater.").format(field_name), frappe.ValidationError)
-			setattr(doc, field_name, w_val)
-
-	if enable_morning_auto_rebalance is not None and str(enable_morning_auto_rebalance).strip() != "":
-		if isinstance(enable_morning_auto_rebalance, bool):
-			rebal_flag = 1 if enable_morning_auto_rebalance else 0
-		else:
-			rebal_flag = require_int(enable_morning_auto_rebalance, "enable_morning_auto_rebalance")
-			if rebal_flag not in (0, 1):
-				frappe.throw(_("enable_morning_auto_rebalance must be 0 or 1."), frappe.ValidationError)
-		doc.enable_morning_auto_rebalance = rebal_flag
-
-	if auto_rebalance_skew_threshold_pct is not None and str(auto_rebalance_skew_threshold_pct).strip() != "":
-		skew = _parse_float_strict(auto_rebalance_skew_threshold_pct, "auto_rebalance_skew_threshold_pct")
-		if skew < 0 or skew > 100:
-			frappe.throw(
-				_("auto_rebalance_skew_threshold_pct must be between 0 and 100."),
-				frappe.ValidationError,
-			)
-		doc.auto_rebalance_skew_threshold_pct = skew
-
-	doc.save(ignore_permissions=True)
-	invalidate_shop_settings_cache()
-
-	return {
-		"ok": True,
-		"policy": _extract_policy_dict(),
-	}
-
-
-@frappe.whitelist(methods=["GET"])
-def preview_rebalance(target_date: str) -> dict[str, Any]:
-	"""Dry-run rebalance of unlocked future/today Schedule Entries on target_date."""
-	_assert_manager_or_advisor()
-
-	iso_date = normalize_date(require_str(target_date, "target_date"))
-	preview = preview_rebalance_day(iso_date)
-	return {"ok": True, **preview}
-
-
-@frappe.whitelist(methods=["POST"])
-def apply_rebalance(
-	target_date: str,
-	entry_names: Optional[Any] = None,
-) -> dict[str, Any]:
-	"""Apply rebalanced technician assignments on target_date and broadcast calendar refresh."""
-	_assert_manager_or_advisor()
-
-	iso_date = normalize_date(require_str(target_date, "target_date"))
-	parsed_names: Optional[list[str]] = None
-	if entry_names is not None:
-		if isinstance(entry_names, str):
-			text = entry_names.strip()
-			if text:
-				try:
-					decoded = json.loads(text)
-					if isinstance(decoded, list):
-						parsed_names = [str(n).strip() for n in decoded if str(n or "").strip()]
-					else:
-						frappe.throw(_("entry_names JSON must be a list."), frappe.ValidationError)
-				except (TypeError, ValueError):
-					parsed_names = [n.strip() for n in text.split(",") if n.strip()]
-		elif isinstance(entry_names, (list, tuple, set)):
-			parsed_names = [str(n).strip() for n in entry_names if str(n or "").strip()]
-		else:
-			frappe.throw(_("entry_names must be a list of Schedule Entry names."), frappe.ValidationError)
-
-	result = apply_rebalance_day(iso_date, entry_names=parsed_names)
-
-	try:
-		frappe.publish_realtime(
-			"ism_calendar_update",
-			{
-				"date": iso_date,
-				"rebalanced": True,
-				"applied_count": result.get("applied_count", 0),
-			},
-		)
-	except Exception:
-		pass
-
-	return {"ok": True, **result}
 
 
 @frappe.whitelist(methods=["POST"])

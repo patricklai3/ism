@@ -163,14 +163,6 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("self_serve_booking_ip_rate_limit_per_hour", 15),
 	("self_serve_booking_phone_rate_limit_per_day", 3),
 	("max_concurrent_bookings_per_phone", 2),
-	("assignment_policy_mode", "Tiered Waterfall"),
-	("fairness_window_days", 7),
-	("tier_spillover_threshold_pct", 85.0),
-	("fairness_weight", 0.55),
-	("skill_conservation_weight", 0.25),
-	("skill_preference_weight", 0.12),
-	("schedule_packing_weight", 0.08),
-	("auto_rebalance_skew_threshold_pct", 25.0),
 )
 
 _ISM_SETTINGS_NONE_DEFAULTS = (
@@ -189,7 +181,6 @@ _ISM_SETTINGS_NONE_DEFAULTS = (
 	("customer_journey_demo_mode", 0),
 	("self_serve_require_email", 0),
 	("self_serve_honeypot_enabled", 1),
-	("enable_morning_auto_rebalance", 0),
 )
 
 

@@ -1852,7 +1852,7 @@ class TestSelfServeScheduling(ISMTestCase):
 
 			ro_count_before = frappe.db.count("Repair Order", {"vehicle": self.vehicle})
 			with patch(
-				"ism.scheduling.rebalancer.on_repair_order_lock_assignments",
+				"ism.scheduling.assignment.on_repair_order_lock_assignments",
 				side_effect=RuntimeError("simulated post-insert failure"),
 			):
 				with self.assertRaisesRegex(RuntimeError, "simulated post-insert failure"):

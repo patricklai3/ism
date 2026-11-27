@@ -333,6 +333,29 @@ def _register_floor_and_action_parsers(sub: argparse._SubParsersAction) -> None:
 		help="JSON array of Service Overlap Group calibration updates (or @file.json)",
 	)
 
+	p_reb = sub.add_parser(
+		"rebalance-day",
+		help="Fetch schedule inputs and run off-server multi-objective technician rebalance simulation",
+	)
+	p_reb.add_argument("--date", help="Target date to rebalance (ISO YYYY-MM-DD, defaults to today)")
+	p_reb.add_argument(
+		"--policy-mode",
+		choices=("Tiered Waterfall", "Equal Balance", "Weighted Share"),
+		help="Optional assignment policy mode override",
+	)
+	p_reb.add_argument("--window-days", type=int, help="Optional rolling fairness window override (1-30)")
+	p_reb.add_argument("--config", help="Optional path to custom technician_assignment.json policy/weights")
+	p_reb.add_argument("--output", help="Optional path to write apply_payload JSON for apply-rebalance")
+	p_reb.add_argument("--entries-json", help="Optional JSON array of Schedule Entry IDs to scope rebalancing (or @file.json)")
+
+	p_areb = sub.add_parser(
+		"apply-rebalance",
+		help="Write Agent OS technician reassignment payload back to Frappe under canonical locks",
+	)
+	p_areb.add_argument("--date", help="Target date (ISO YYYY-MM-DD; optional if included in --payload-json)")
+	p_areb.add_argument("--payload-json", help="Combined JSON object with target_date and assignments (or @file.json)")
+	p_areb.add_argument("--assignments-json", help="JSON array of {schedule_entry, to_tech, reason?} objects (or @file.json)")
+
 
 def _register_vehicle_and_inspection_parsers(sub: argparse._SubParsersAction) -> None:
 	p_dv = sub.add_parser("decode-vin", help="Decode a 17-character Tesla VIN")

@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, Optional, Union
 
+import frappe
 from frappe.utils import add_days, cint, getdate
 
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, to_timedelta
@@ -253,3 +254,40 @@ def calculate_technician_available_hours(
 		curr = add_days(curr, 1)
 
 	return round(total_minutes / 60.0, 4)
+
+
+def fetch_leaves_with_period(
+	employees: Sequence[str],
+	min_date: str | date | datetime,
+	max_date: str | date | datetime,
+) -> dict[str, list[dict[str, Any]]]:
+	"""Batch-fetch approved Leave Applications overlapping [min_date, max_date], including ism_half_day_period."""
+	min_str = normalize_date(min_date) or str(min_date or "")
+	max_str = normalize_date(max_date) or str(max_date or "")
+	emp_list = list(dict.fromkeys(str(e).strip() for e in (employees or ()) if str(e or "").strip()))
+	if not emp_list or not min_str or not max_str or not frappe.db.exists("DocType", "Leave Application"):
+		return {}
+
+	fields = ["name", "employee", "from_date", "to_date", "half_day", "half_day_date"]
+	if frappe.db.has_column("Leave Application", "ism_half_day_period"):
+		fields.append("ism_half_day_period")
+
+	rows = frappe.get_all(
+		"Leave Application",
+		filters=[
+			["employee", "in", emp_list],
+			["status", "=", "Approved"],
+			["docstatus", "=", 1],
+			["from_date", "<=", max_str],
+			["to_date", ">=", min_str],
+		],
+		fields=fields,
+		ignore_permissions=True,
+	)
+
+	leaves_by_emp: dict[str, list[dict[str, Any]]] = {}
+	for row in rows:
+		emp_id = row.get("employee")
+		if emp_id:
+			leaves_by_emp.setdefault(str(emp_id), []).append(dict(row))
+	return leaves_by_emp
