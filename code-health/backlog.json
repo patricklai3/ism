@@ -14799,7 +14799,7 @@
       "line_hint": 295,
       "symbol": "get_public_portal_branding",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "small",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14810,7 +14810,13 @@
       "evidence": "portal/auth.py:295-296 reads ISM Settings.enable_customer_portal solely to populate branding['portal_enabled']. Unlike api/booking.py:_preflight_booking_enabled (which fails closed with HTTP 503 when booking is disabled), zero endpoints in api/portal.py (exchange_portal_link, request_login_otp, verify_login_otp, get_portal_hub, submit_portal_quote_approval, submit_pin_to_drive, submit_tesla_phone_key, get_reschedule_options, reschedule_appointment, submit_portal_payment, download_invoice_pdf, email_invoice_copy) and neither /portal nor /quote-approval enforce enable_customer_portal == 1. Turning off the Customer Portal in ISM Settings leaves all portal auth, PII reads, quote approvals, PIN/Phone Key writes, reschedules, and Square payments fully operational.",
       "proposed_fix": "Add assert_portal_enabled() in portal/auth.py (failing closed unless enable_customer_portal == 1 or demo_mode is active) and enforce it in exchange_portal_link, request_login_otp, verify_login_otp, require_portal_session, www/portal.py, and templates/pages/quote_approval.py while keeping get_portal_bootstrap returning {'authenticated': False, 'shop': {'portal_enabled': False, ...}}. [Verifier note: api/portal.py:161-182 (get_portal_bootstrap) calls get_active_portal_session directly rather than require_portal_session, so it must also short-circuit to {'authenticated': False, 'shop': branding} when portal_enabled is False.]",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_pages_and_ssr",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-27T05:27:28Z",
+          "text": "Approved Option A (fail-closed assert_portal_enabled across portal/auth, api/portal, SSR routes, api/approval guest endpoints, and portal SPA unavailable state; exempt sign_out, staff reveal_*, demo_mode)"
+        }
+      ],
+      "updated_at": "2026-11-27T05:27:28Z"
     },
     {
       "id": "CH-495",
@@ -14827,7 +14833,7 @@
       "line_hint": 821,
       "symbol": "verify_portal_login_otp",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "small",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14838,7 +14844,13 @@
       "evidence": "portal/auth.py:719-720 and L817 aim to prevent customer phone enumeration, but two deterministic response divergences leak customer existence with 100% accuracy: (1) in verify_portal_login_otp (auth.py:821-831), unknown-phone noop challenges delete the cache marker after max_attempts and return error_code='INVALID_CODE' without locked_until, whereas known-phone challenges (auth.py:857-865, forwarded verbatim by api/portal.py:274-277) return error_code='LOCKED_OUT' with locked_until on the 5th bad guess; (2) in request_portal_login_otp (auth.py:709-717 vs 719-789), known phones that are locked out or opted out return LOCKED_OUT/OPTED_OUT/DELIVERY_FAILED whereas unknown phones skip both checks and return success=True.",
       "proposed_fix": "Track per-phone synthetic lockout state in Redis for unknown-phone noop challenges (returning identical LOCKED_OUT + locked_until after max_attempts and enforcing it in request_portal_login_otp), and make unknown/known request_portal_login_otp responses uniform when opted out or locked out.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_portal_visit_hub_and_features",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-27T05:27:28Z",
+          "text": "Approved Option A (Redis synthetic noop lockout parity + pre-branch UNCONFIGURED check + silent-success masking on OPTED_OUT and DELIVERY_FAILED in portal/auth.py)"
+        }
+      ],
+      "updated_at": "2026-11-27T05:27:28Z"
     },
     {
       "id": "CH-496",
@@ -14855,7 +14867,7 @@
       "line_hint": 525,
       "symbol": "get_ro_pin_for_staff",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "small",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14866,7 +14878,13 @@
       "evidence": "In pin_vault.py:525-532 (get_ro_pin_for_staff), pin_vault.py:932-939 (get_schedule_entry_pin_for_staff), phone_key_vault.py:490-501 (get_ro_phone_key_for_staff), and phone_key_vault.py:872-879 (get_schedule_entry_phone_key_for_staff), when a Closed/Released or Cancelled doc still has residual __Auth ciphertext, the function invokes purge_*() and immediately raises frappe.throw(..., frappe.PermissionError). In real HTTP requests, Frappe's exception handler rolls back the DB transaction on PermissionError, undoing the __Auth row deletion, status transition to Purged/Released, and audit Comment. Unit test test_portal_pin_vault.py:534-544 missed this because it calls Python directly without HTTP rollback.",
       "proposed_fix": "Commit the defensive purge before throwing (when not inside a unit-test transaction, or via a dedicated commit helper matching www/portal.py) so residual __Auth ciphertext stays permanently deleted even after raising PermissionError, and add a rollback-simulating regression test.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_pin_vault,ism.tests.test_portal_phone_key_vault",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-27T05:27:28Z",
+          "text": "Approved Option A (_commit_defensive_purge guarded by in_test with # nosemgrep before PermissionError across all 4 RO/SE PIN and Phone Key reveal paths + rollback-simulating tests)"
+        }
+      ],
+      "updated_at": "2026-11-27T05:27:28Z"
     },
     {
       "id": "CH-497",
@@ -14884,7 +14902,7 @@
       "line_hint": 610,
       "symbol": "reveal_ro_pin_desk",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "small",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14895,7 +14913,13 @@
       "evidence": "Unlike api/portal.py:781-802 (which enforces allow_guest=False, methods=['POST']), the four Desk-whitelisted endpoints—pin_vault.py:610 (reveal_ro_pin_desk), pin_vault.py:1021 (reveal_schedule_entry_pin_desk), phone_key_vault.py:580 (reveal_ro_phone_key_desk), and phone_key_vault.py:961 (reveal_schedule_entry_phone_key_desk)—use bare @frappe.whitelist() without methods=['POST']. This allows GET requests that mutate audit state (incrementing *_view_count and inserting Comments without Frappe POST CSRF protection) and risk caching plaintext 4-digit PINs and Tesla Phone Key URLs in browser/proxy caches. Moreover, none of the 8 staff reveal endpoints set Cache-Control: private, no-store, max-age=0. [Verifier severity confirmation: Frappe does not auto-commit DB writes on HTTP GET, so GET requests to *_desk return plaintext PIN/Phone Key while silently dropping the *_view_count increment and audit Comment.]",
       "proposed_fix": "Restrict all four *_desk reveal endpoints to @frappe.whitelist(methods=['POST']) (verifying Desk callers use POST) and set Cache-Control: private, no-store, max-age=0 and Pragma: no-cache on frappe.local.response_headers inside get_ro_pin_for_staff, get_schedule_entry_pin_for_staff, get_ro_phone_key_for_staff, and get_schedule_entry_phone_key_for_staff.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_pin_vault,ism.tests.test_portal_phone_key_vault,ism.tests.test_portal_visit_hub_and_features",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-27T05:27:28Z",
+          "text": "Approved Option A (POST-only across all 6 GET-permitting reveal endpoints in pin_vault, phone_key_vault, and api/board; shared apply_no_store_response_headers on frappe.local.response_headers across all 4 get_*_for_staff; api/portal.py already fixed in CH-931)"
+        }
+      ],
+      "updated_at": "2026-11-27T05:27:28Z"
     },
     {
       "id": "CH-498",
