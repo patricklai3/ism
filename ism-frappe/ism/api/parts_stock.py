@@ -100,17 +100,42 @@ def get_default_warehouse(company=None):
 	return _resolve_default_warehouse(company)
 
 
-def _get_items_stock_qty_map(item_codes, warehouse=None):
+def _get_items_stock_qty_map(item_codes, warehouse=None, *, use_current_read: bool = False):
 	"""Batch fetch summed actual_qty from Bin for all requested item_codes."""
 	codes = [c for c in dict.fromkeys(item_codes or []) if c]
 	stock_map = {code: 0.0 for code in codes}
 	if not codes:
 		return stock_map
 	try:
-		filters = {"item_code": ["in", codes]}
-		if warehouse:
-			filters["warehouse"] = warehouse
-		bins = frappe.get_all("Bin", filters=filters, fields=["item_code", "actual_qty"])
+		if use_current_read:
+			if warehouse:
+				bins = frappe.db.sql(
+					"""
+					SELECT item_code, actual_qty
+					FROM `tabBin`
+					WHERE item_code IN %s
+					  AND warehouse = %s
+					LOCK IN SHARE MODE
+					""",
+					(tuple(codes), warehouse),
+					as_dict=True,
+				)
+			else:
+				bins = frappe.db.sql(
+					"""
+					SELECT item_code, actual_qty
+					FROM `tabBin`
+					WHERE item_code IN %s
+					LOCK IN SHARE MODE
+					""",
+					(tuple(codes),),
+					as_dict=True,
+				)
+		else:
+			filters = {"item_code": ["in", codes]}
+			if warehouse:
+				filters["warehouse"] = warehouse
+			bins = frappe.get_all("Bin", filters=filters, fields=["item_code", "actual_qty"])
 		for row in bins:
 			code = row.get("item_code")
 			if code in stock_map:
@@ -119,6 +144,48 @@ def _get_items_stock_qty_map(item_codes, warehouse=None):
 		frappe.log_error(message=frappe.get_traceback(), title="Parts Stock Query Error")
 		raise
 	return stock_map
+
+
+def _lock_warehouse_item_stock(item_codes: list[str], warehouse: str) -> dict[str, float]:
+	"""Acquire deterministic FOR UPDATE row locks on Bin (and Item when no Bin exists) and return locked actual_qty."""
+	sorted_codes = sorted({c for c in (item_codes or []) if c})
+	if not sorted_codes:
+		return {}
+
+	locked_qty_map: dict[str, float] = {code: 0.0 for code in sorted_codes}
+	bin_rows = frappe.db.sql(
+		"""
+		SELECT item_code, actual_qty
+		FROM `tabBin`
+		WHERE item_code IN %s
+		  AND warehouse = %s
+		ORDER BY item_code ASC
+		FOR UPDATE
+		""",
+		(tuple(sorted_codes), warehouse),
+		as_dict=True,
+	)
+	found_codes: set[str] = set()
+	for row in bin_rows:
+		code = row.get("item_code")
+		if code in locked_qty_map:
+			found_codes.add(code)
+			locked_qty_map[code] = flt(locked_qty_map[code] + flt(row.get("actual_qty")), 6)
+
+	missing_codes = [c for c in sorted_codes if c not in found_codes]
+	if missing_codes:
+		frappe.db.sql(
+			"""
+			SELECT item_code
+			FROM `tabItem`
+			WHERE name IN %s
+			ORDER BY item_code ASC
+			FOR UPDATE
+			""",
+			(tuple(missing_codes),),
+		)
+
+	return locked_qty_map
 
 
 def _get_item_stock_qty(item_code, warehouse=None):
@@ -266,6 +333,7 @@ def get_items_bin_stock_batch(
 	warehouse: str | None = None,
 	*,
 	_actual_qty_map: dict[str, float] | None = None,
+	use_current_read: bool = False,
 ) -> dict[str, dict[str, Any]]:
 	"""Return per-item live bin stock breakdown + default_bin_location in one batched SLE query."""
 	codes = [c for c in dict.fromkeys(item_codes or []) if c]
@@ -296,7 +364,11 @@ def get_items_bin_stock_batch(
 		for code in codes
 	}
 
-	bin_qty_map = _actual_qty_map if _actual_qty_map is not None else _get_items_stock_qty_map(codes, warehouse)
+	bin_qty_map = (
+		_actual_qty_map
+		if _actual_qty_map is not None
+		else _get_items_stock_qty_map(codes, warehouse, use_current_read=use_current_read)
+	)
 
 	dim_meta = get_bin_dimension_meta()
 	if not dim_meta.get("enabled"):
@@ -313,6 +385,7 @@ def get_items_bin_stock_batch(
 		wh_clause = " AND warehouse = %s"
 		params.append(warehouse)
 
+	lock_clause = "LOCK IN SHARE MODE" if use_current_read else ""
 	sle_rows = frappe.db.sql(
 		f"""
 		SELECT item_code, IFNULL(`{sle_col}`, '') AS bin_location, SUM(actual_qty) AS qty
@@ -322,6 +395,7 @@ def get_items_bin_stock_batch(
 		  {wh_clause}
 		GROUP BY item_code, IFNULL(`{sle_col}`, '')
 		HAVING SUM(actual_qty) > 0.000001
+		{lock_clause}
 		""",
 		tuple(params),
 		as_dict=True,
@@ -1048,7 +1122,13 @@ def transfer_bin_stock(
 	for row in parsed_items:
 		required_by_code[row["item_code"]] = flt(required_by_code.get(row["item_code"], 0.0) + row["qty"], 6)
 
-	bin_stock_map = get_items_bin_stock_batch(unique_codes, warehouse=resolved_wh)
+	locked_qty_map = _lock_warehouse_item_stock(unique_codes, resolved_wh)
+	bin_stock_map = get_items_bin_stock_batch(
+		unique_codes,
+		warehouse=resolved_wh,
+		_actual_qty_map=locked_qty_map,
+		use_current_read=True,
+	)
 	for code, req_qty in required_by_code.items():
 		allocate_item_bins(code, req_qty, bin_stock_map.get(code), explicit_bin=src_bin)
 
@@ -1198,7 +1278,13 @@ def adjust_bin_stock(
 		)
 
 	if resolved_purpose == "Material Issue":
-		bin_stock_map = get_items_bin_stock_batch(unique_codes, warehouse=resolved_wh)
+		locked_qty_map = _lock_warehouse_item_stock(unique_codes, resolved_wh)
+		bin_stock_map = get_items_bin_stock_batch(
+			unique_codes,
+			warehouse=resolved_wh,
+			_actual_qty_map=locked_qty_map,
+			use_current_read=True,
+		)
 		req_by_item_bin: dict[tuple[str, Optional[str]], float] = {}
 		for r in resolved_rows:
 			key = (r["item_code"], r["bin_location"])

@@ -2289,6 +2289,247 @@ class TestPartsManagement(ISMTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				create_purchase_payment(purchase_invoice=pi_name, payment_method="Cash", paid_amount=10.0)
 
+	def test_bin_transfer_and_issue_lock_stock_and_use_current_read(self):
+		"""CH-614: Verify transfer_bin_stock and Material Issue lock Bin/Item deterministically and read SLE with LOCK IN SHARE MODE."""
+		from ism.api.parts_stock import (
+			adjust_bin_stock,
+			create_bin_location,
+			get_items_bin_stock_batch,
+			transfer_bin_stock,
+		)
+		from ism.setup import setup_inventory_dimensions
+
+		setup_inventory_dimensions()
+		company = self._get_company()
+		wh = get_default_warehouse(company)
+		suffix = frappe.generate_hash(length=5).upper()
+
+		bin_a = create_bin_location(bin_code=f"LKA-{suffix}", warehouse=wh, zone="LK-ZONE")["bin_code"]
+		bin_b = create_bin_location(bin_code=f"LKB-{suffix}", warehouse=wh, zone="LK-ZONE")["bin_code"]
+		self.track("Storage Bin", bin_a)
+		self.track("Storage Bin", bin_b)
+
+		part_a = quick_create_part(
+			part_number=f"{TEST_PREFIX}LKA-{suffix}",
+			part_name="Lock Stock A",
+			unit_rate=50.0,
+			valuation_rate=25.0,
+			default_bin_location=bin_a,
+		)
+		part_b = quick_create_part(
+			part_number=f"{TEST_PREFIX}LKB-{suffix}",
+			part_name="Lock Stock B",
+			unit_rate=60.0,
+			valuation_rate=30.0,
+			default_bin_location=bin_a,
+		)
+		part_nobin = quick_create_part(
+			part_number=f"{TEST_PREFIX}LKNB-{suffix}",
+			part_name="Lock Stock No Bin",
+			unit_rate=40.0,
+			valuation_rate=20.0,
+		)
+		code_a, code_b, code_nobin = part_a["item_code"], part_b["item_code"], part_nobin["item_code"]
+		self.track("Item", code_a)
+		self.track("Item", code_b)
+		self.track("Item", code_nobin)
+
+		se_rec = adjust_bin_stock(
+			purpose="receipt",
+			items=[
+				{"item_code": code_a, "qty": 3, "rate": 25.0},
+				{"item_code": code_b, "qty": 3, "rate": 30.0},
+			],
+			bin_location=bin_a,
+			warehouse=wh,
+		)
+		self.track("Stock Entry", se_rec["stock_entry"])
+
+		real_sql = frappe.db.sql
+		sql_log: list[tuple[str, object]] = []
+
+		def spy_sql(*args, **kwargs):
+			query = args[0] if args else kwargs.get("query")
+			values = args[1] if len(args) > 1 else kwargs.get("values")
+			if isinstance(query, str):
+				sql_log.append((query, values))
+			return real_sql(*args, **kwargs)
+
+		# 1. transfer_bin_stock: locks tabBin in deterministic item_code ASC order before SLE current read
+		sql_log.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql):
+			se_trf = transfer_bin_stock(
+				from_bin=bin_a,
+				to_bin=bin_b,
+				items=[{"item_code": code_b, "qty": 1}, {"item_code": code_a, "qty": 1}],
+				warehouse=wh,
+			)
+		self.track("Stock Entry", se_trf["stock_entry"])
+		bin_lock_idx = next(
+			(
+				i
+				for i, (q, v) in enumerate(sql_log)
+				if "`tabBin`" in q and "ORDER BY item_code ASC" in q and "FOR UPDATE" in q and v == (tuple(sorted([code_a, code_b])), wh)
+			),
+			None,
+		)
+		sle_share_idx = next(
+			(i for i, (q, _v) in enumerate(sql_log) if "`tabStock Ledger Entry`" in q and "LOCK IN SHARE MODE" in q),
+			None,
+		)
+		self.assertIsNotNone(bin_lock_idx, "Expected deterministic FOR UPDATE lock on tabBin during transfer_bin_stock")
+		self.assertIsNotNone(sle_share_idx, "Expected LOCK IN SHARE MODE on tabStock Ledger Entry during transfer_bin_stock")
+		self.assertLess(bin_lock_idx, sle_share_idx)
+
+		# 2. adjust_bin_stock (Material Issue): locks tabBin before SLE current read
+		sql_log.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql):
+			se_iss = adjust_bin_stock(
+				purpose="issue",
+				items=[{"item_code": code_b, "qty": 1}, {"item_code": code_a, "qty": 1}],
+				bin_location=bin_a,
+				warehouse=wh,
+			)
+		self.track("Stock Entry", se_iss["stock_entry"])
+		bin_lock_idx = next(
+			(
+				i
+				for i, (q, v) in enumerate(sql_log)
+				if "`tabBin`" in q and "ORDER BY item_code ASC" in q and "FOR UPDATE" in q and v == (tuple(sorted([code_a, code_b])), wh)
+			),
+			None,
+		)
+		sle_share_idx = next(
+			(i for i, (q, _v) in enumerate(sql_log) if "`tabStock Ledger Entry`" in q and "LOCK IN SHARE MODE" in q),
+			None,
+		)
+		self.assertIsNotNone(bin_lock_idx, "Expected deterministic FOR UPDATE lock on tabBin during Material Issue")
+		self.assertIsNotNone(sle_share_idx, "Expected LOCK IN SHARE MODE on tabStock Ledger Entry during Material Issue")
+		self.assertLess(bin_lock_idx, sle_share_idx)
+
+		# 3. Missing Bin row falls back to locking tabItem in deterministic ORDER BY item_code ASC FOR UPDATE
+		sql_log.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql):
+			with self.assertRaises(frappe.ValidationError):
+				adjust_bin_stock(
+					purpose="issue",
+					items=[{"item_code": code_nobin, "qty": 1}],
+					bin_location=bin_a,
+					warehouse=wh,
+				)
+		self.assertTrue(
+			any("`tabItem`" in q and "ORDER BY item_code ASC" in q and "FOR UPDATE" in q for q, _v in sql_log),
+			"Expected fallback FOR UPDATE lock on tabItem when no tabBin row exists yet",
+		)
+
+		# 4. Direct get_items_bin_stock_batch(use_current_read=True) uses LOCK IN SHARE MODE on Bin and SLE
+		sql_log.clear()
+		with patch.object(frappe.db, "sql", side_effect=spy_sql):
+			snap = get_items_bin_stock_batch([code_a], warehouse=wh, use_current_read=True)
+		self.assertAlmostEqual(snap[code_a]["total_binned_qty"], 2.0, places=4)
+		self.assertTrue(any("`tabBin`" in q and "LOCK IN SHARE MODE" in q for q, _v in sql_log))
+		self.assertTrue(any("`tabStock Ledger Entry`" in q and "LOCK IN SHARE MODE" in q for q, _v in sql_log))
+
+	def test_standalone_purchase_invoice_allows_item_read_only_user(self):
+		"""CH-616: Standalone create_purchase_invoice skips optional Item supplier back-fill when user lacks Item write permission."""
+		from frappe.model.document import Document
+
+		company = self._get_company()
+		tag = frappe.generate_hash(length=5)
+		part = quick_create_part(part_number=f"{TEST_PREFIX}RO-{tag}", part_name="Item Read-Only Part", unit_rate=80.0)
+		code = part["item_code"]
+		self.track("Item", code)
+
+		sup = f"{TEST_PREFIX}RO_Sup_{tag}"
+		orig_has_permission = Document.has_permission
+
+		def item_read_only_has_permission(doc_self, permtype="read", *args, **kwargs):
+			if doc_self.doctype == "Item" and permtype == "write":
+				return False
+			return orig_has_permission(doc_self, permtype, *args, **kwargs)
+
+		with patch.object(Document, "has_permission", new=item_read_only_has_permission):
+			pi_res = create_purchase_invoice(
+				supplier=sup,
+				parts_data=[{"item_code": code, "qty": 1, "rate": 65.0, "supplier_part_no": f"SP-{tag}"}],
+				update_stock=False,
+				company=company,
+				bill_no=f"RO-BILL-{tag}",
+			)
+
+		self.track("Supplier", sup)
+		self.track("Purchase Invoice", pi_res["purchase_invoice"])
+		self.assertEqual(pi_res["docstatus"], 1)
+		self.assertEqual(pi_res["supplier"], sup)
+
+		item_doc = frappe.get_doc("Item", code)
+		linked_suppliers = [r.supplier for r in (item_doc.get("supplier_items") or [])]
+		self.assertNotIn(sup, linked_suppliers)
+
+	def test_po_backed_purchase_invoice_override_allocates_across_duplicate_item_lines(self):
+		"""CH-617: PO-backed parts_data override allocates qty sequentially across duplicate PO lines and drops excess rows."""
+		company = self._get_company()
+		wh = get_default_warehouse(company)
+		tag = frappe.generate_hash(length=5)
+
+		part_dup = quick_create_part(part_number=f"{TEST_PREFIX}DUP-{tag}", part_name="Dup PO Part", unit_rate=40.0)
+		part_other = quick_create_part(part_number=f"{TEST_PREFIX}OTH-{tag}", part_name="Other PO Part", unit_rate=25.0)
+		code_dup, code_other = part_dup["item_code"], part_other["item_code"]
+		self.track("Item", code_dup)
+		self.track("Item", code_other)
+
+		sup = f"{TEST_PREFIX}Dup_Sup_{tag}"
+		ensure_supplier_and_link_to_item(supplier_name=sup, item_code=code_dup)
+		self.track("Supplier", sup)
+
+		def _make_dup_po(qty1: float, qty2: float):
+			po = frappe.new_doc("Purchase Order")
+			po.company = company
+			po.supplier = sup
+			po.schedule_date = frappe.utils.today()
+			po.append("items", {"item_code": code_dup, "qty": qty1, "rate": 40.0, "warehouse": wh, "schedule_date": frappe.utils.today()})
+			po.append("items", {"item_code": code_dup, "qty": qty2, "rate": 40.0, "warehouse": wh, "schedule_date": frappe.utils.today()})
+			po.append("items", {"item_code": code_other, "qty": 1, "rate": 25.0, "warehouse": wh, "schedule_date": frappe.utils.today()})
+			po.insert()
+			po.submit()
+			self.track(po)
+			return po
+
+		# Case 1: Override qty=3 spans line 1 (cap 2) + line 2 (1 of 3); total billed qty must be 3 (not 6)
+		po1 = _make_dup_po(2, 3)
+		pi1_res = create_purchase_invoice(
+			purchase_order=po1.name,
+			parts_data=[{"item_code": code_dup, "qty": 3, "rate": 40.0}],
+			update_stock=False,
+			bill_no=f"DUP1-{tag}",
+		)
+		self.track("Purchase Invoice", pi1_res["purchase_invoice"])
+		self.assertEqual(len(pi1_res["items"]), 2)
+		self.assertEqual([r["qty"] for r in pi1_res["items"]], [2.0, 1.0])
+		self.assertEqual([r["rate"] for r in pi1_res["items"]], [40.0, 40.0])
+		self.assertTrue(all(r["item_code"] == code_dup for r in pi1_res["items"]))
+
+		# Case 2: Override qty=2 fits entirely in line 1 (cap 3); excess second line must be dropped
+		po2 = _make_dup_po(3, 4)
+		pi2_res = create_purchase_invoice(
+			purchase_order=po2.name,
+			parts_data=[{"item_code": code_dup, "qty": 2}],
+			update_stock=False,
+			bill_no=f"DUP2-{tag}",
+		)
+		self.track("Purchase Invoice", pi2_res["purchase_invoice"])
+		self.assertEqual(len(pi2_res["items"]), 1)
+		self.assertEqual(pi2_res["items"][0]["qty"], 2.0)
+
+		# Case 3: Override qty exceeding total remaining PO qty must raise ValidationError
+		with self.assertRaises(frappe.ValidationError):
+			create_purchase_invoice(
+				purchase_order=po2.name,
+				parts_data=[{"item_code": code_dup, "qty": 10}],
+				update_stock=False,
+				bill_no=f"DUP3-{tag}",
+			)
+
 
 
 

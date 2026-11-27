@@ -1020,16 +1020,38 @@ def create_purchase_invoice(
 					per_item_bins[code] = _normalize_bin_code(row.get("bin_location"), f"Bin Location for {code}", required=True)
 				requested[code] = row
 
+			po_item_by_name = {po_item.name: po_item for po_item in (po.get("items") or [])}
+			remaining_qty_by_code: dict[str, float] = {
+				code: optional_flt(override["qty"], f"Quantity for {code}", positive=True)
+				for code, override in requested.items()
+				if override.get("qty") is not None
+			}
+			matched_codes: set[str] = set()
 			filtered_rows = []
 			for pi_row in pi.get("items") or []:
-				if pi_row.item_code in requested:
-					override = requested[pi_row.item_code]
-					if override.get("qty") is not None:
-						pi_row.qty = optional_flt(override["qty"], f"Quantity for {pi_row.item_code}", positive=True)
-					if override.get("rate") is not None and str(override.get("rate")).strip() != "":
-						pi_row.rate = optional_flt(override["rate"], f"Rate for {pi_row.item_code}", non_negative=True)
-					filtered_rows.append(pi_row)
-			missing_codes = [c for c in requested if c not in {r.item_code for r in filtered_rows}]
+				if pi_row.item_code not in requested:
+					continue
+				matched_codes.add(pi_row.item_code)
+				override = requested[pi_row.item_code]
+				if pi_row.item_code in remaining_qty_by_code:
+					rem = remaining_qty_by_code[pi_row.item_code]
+					if rem <= 1e-6:
+						continue
+					row_cap = flt(pi_row.qty, 6)
+					if should_update_stock:
+						po_item = po_item_by_name.get(getattr(pi_row, "po_detail", None))
+						if po_item is not None:
+							unreceived = max(0.0, flt(flt(po_item.qty) - flt(po_item.received_qty), 6))
+							row_cap = min(row_cap, unreceived)
+					if row_cap <= 1e-6:
+						continue
+					alloc = min(rem, row_cap)
+					pi_row.qty = flt(alloc, 6)
+					remaining_qty_by_code[pi_row.item_code] = flt(rem - alloc, 6)
+				if override.get("rate") is not None and str(override.get("rate")).strip() != "":
+					pi_row.rate = optional_flt(override["rate"], f"Rate for {pi_row.item_code}", non_negative=True)
+				filtered_rows.append(pi_row)
+			missing_codes = [c for c in requested if c not in matched_codes]
 			if missing_codes:
 				frappe.throw(
 					_("Item(s) {0} do not exist on Purchase Order {1}.").format(
@@ -1037,6 +1059,14 @@ def create_purchase_invoice(
 					),
 					frappe.ValidationError,
 				)
+			for code, rem in remaining_qty_by_code.items():
+				if rem > 1e-6:
+					frappe.throw(
+						_("Requested quantity for item '{0}' exceeds remaining Purchase Order quantity by {1}.").format(
+							code, flt(rem, 3)
+						),
+						frappe.ValidationError,
+					)
 			pi.set("items", filtered_rows)
 
 		resolved_company = po.company
@@ -1089,8 +1119,10 @@ def create_purchase_invoice(
 			)
 		for code, sup_part_no in sup_parts_by_code.items():
 			item_doc = items_by_code[code]
-			if _apply_supplier_to_item_doc(item_doc, supplier, sup_part_no, company=resolved_company):
-				item_doc.check_permission("write")
+			# Standalone PI creation only needs Item read; skip optional Item master back-fill if user lacks Item write.
+			if item_doc.has_permission("write") and _apply_supplier_to_item_doc(
+				item_doc, supplier, sup_part_no, company=resolved_company
+			):
 				item_doc.save()
 
 		pi = frappe.new_doc("Purchase Invoice")
