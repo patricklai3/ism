@@ -43,6 +43,7 @@ from ism.comms.otp import (
 	request_sms_otp,
 	verify_sms_otp,
 )
+from ism.comms.providers import is_phone_opted_out
 from ism.comms.sessions import (
 	issue_portal_session,
 	revoke_portal_session,
@@ -59,6 +60,7 @@ from ism.portal.contracts import (
 from ism.utils.demo_mode import is_demo_mode
 
 __all__ = [
+	"assert_portal_enabled",
 	"assert_ro_mutating_unlocked",
 	"assert_session_owns_ro",
 	"assert_session_owns_schedule_entry",
@@ -68,6 +70,7 @@ __all__ = [
 	"exchange_ro_approval_token",
 	"get_active_portal_session",
 	"get_public_portal_branding",
+	"is_portal_enabled",
 	"is_ro_mutating_locked",
 	"list_accessible_visit_keys",
 	"request_portal_login_otp",
@@ -225,6 +228,67 @@ def _generic_otp_verify_failure(challenge_id: str | None = None) -> dict[str, An
 	}
 
 
+def _noop_lockout_cache_key(phone_hash: str) -> str:
+	return f"{_PORTAL_NOOP_OTP_PREFIX}:lock:{phone_hash}"
+
+
+def _get_noop_lockout(phone_hash: str) -> dict[str, Any]:
+	cache = _cache_or_none()
+	if cache is None or not phone_hash:
+		return {"locked": False, "locked_until": None, "retry_after_seconds": 0}
+
+	lock_key = _noop_lockout_cache_key(phone_hash)
+	raw_locked_until = cache.get_value(lock_key)
+	if not raw_locked_until:
+		return {"locked": False, "locked_until": None, "retry_after_seconds": 0}
+
+	try:
+		locked_until_dt = get_datetime(raw_locked_until)
+	except Exception:
+		cache.delete_value(lock_key)
+		return {"locked": False, "locked_until": None, "retry_after_seconds": 0}
+
+	now = now_datetime()
+	if locked_until_dt > now:
+		remaining = max(1, int((locked_until_dt - now).total_seconds()))
+		return {
+			"locked": True,
+			"locked_until": str(locked_until_dt),
+			"retry_after_seconds": remaining,
+		}
+
+	cache.delete_value(lock_key)
+	return {"locked": False, "locked_until": None, "retry_after_seconds": 0}
+
+
+def _set_noop_lockout(phone_hash: str, locked_until: Any, lockout_seconds: int) -> None:
+	cache = _cache_or_none()
+	if cache is None or not phone_hash:
+		return
+	cache.set_value(
+		_noop_lockout_cache_key(phone_hash),
+		str(locked_until),
+		expires_in_sec=max(1, cint(lockout_seconds)),
+	)
+
+
+def is_portal_enabled(settings: Any = None) -> bool:
+	"""Return True iff ISM Settings.enable_customer_portal == 1 or Demo Mode is active (fails closed)."""
+	resolved = settings if settings is not None else _get_settings()
+	if is_demo_mode(resolved):
+		return True
+	return cint(getattr(resolved, "enable_customer_portal", 0)) == 1
+
+
+def assert_portal_enabled(settings: Any = None) -> None:
+	"""Raise frappe.PermissionError unless Customer Portal is enabled or Demo Mode is active."""
+	if not is_portal_enabled(settings):
+		frappe.throw(
+			_("The Customer Portal is currently disabled."),
+			frappe.PermissionError,
+		)
+
+
 def clear_portal_auth_rate_limits() -> None:
 	"""Clear portal auth link-exchange, noop OTP, invoice PDF, and P1 comms rate-limit keys (for hermetic tests)."""
 	clear_comms_rate_limits()
@@ -298,8 +362,7 @@ def get_public_portal_branding() -> dict[str, Any]:
 	Contains ZERO customer, vehicle, RO, or schedule PII.
 	"""
 	settings = _get_settings()
-	raw_enabled = getattr(settings, "enable_customer_portal", None)
-	portal_enabled = True if raw_enabled is None else bool(cint(raw_enabled))
+	portal_enabled = is_portal_enabled(settings)
 
 	default_company = (
 		frappe.defaults.get_global_default("company")
@@ -567,6 +630,7 @@ def exchange_ro_approval_token(
 	set_response_cookie: bool = True,
 ) -> dict[str, Any]:
 	"""Path 1 (Zero OTP Friction): Exchange Repair Order.approval_token into persistent session cookie."""
+	assert_portal_enabled()
 	_enforce_link_exchange_rate_limit("ro_token", raw_token, client_ip=client_ip)
 
 	if not isinstance(raw_token, str) or not raw_token.strip():
@@ -615,6 +679,7 @@ def exchange_booking_token(
 	set_response_cookie: bool = True,
 ) -> dict[str, Any]:
 	"""Path 1 (Zero OTP Friction for P5 booking links): Exchange hashed booking token into session cookie."""
+	assert_portal_enabled()
 	_enforce_link_exchange_rate_limit("booking_token", raw_token, client_ip=client_ip)
 
 	if not isinstance(raw_token, str) or not raw_token.strip():
@@ -678,6 +743,8 @@ def request_portal_login_otp(
 	delegates known phones to P1 request_sms_otp, and returns an indistinguishable synthetic
 	challenge for unknown phones with zero SMS dispatched.
 	"""
+	assert_portal_enabled()
+
 	if not isinstance(raw_phone, str) or not raw_phone.strip():
 		frappe.throw(_("Please enter a valid mobile phone number."), frappe.ValidationError)
 
@@ -722,12 +789,35 @@ def request_portal_login_otp(
 		)
 		return result.to_dict()
 
-	# Unknown phone number: consume identical rate-limit & cooldown buckets, send ZERO SMS,
-	# and return the identical uniform opaque challenge payload (anti-enumeration).
+	# Unknown phone number: enforce identical lockout, opt-out, rate-limit & cooldown buckets,
+	# send ZERO SMS, and return the identical uniform opaque challenge payload (anti-enumeration).
 	cfg = _get_otp_config(settings)
 	phone_masked = mask_phone_e164(phone_e164)
 	phone_hash = _hash_phone(phone_e164)
 	resolved_ip = get_client_ip(client_ip)[:140]
+
+	lock_info = _get_noop_lockout(phone_hash)
+	if lock_info["locked"]:
+		return OTPChallengeResult(
+			success=False,
+			phone_masked=phone_masked,
+			resend_available_in_seconds=lock_info["retry_after_seconds"],
+			locked_until=lock_info["locked_until"],
+			error=_("Too many failed verification attempts. Please try again later."),
+			error_code="LOCKED_OUT",
+		).to_dict()
+
+	if cint(getattr(settings, "sms_enforce_opt_out", 1)) and is_phone_opted_out(
+		phone_e164, default_country_code=default_cc
+	):
+		return OTPChallengeResult(
+			success=False,
+			phone_masked=phone_masked,
+			error=_(
+				"SMS delivery is opted out for this number. Text START to re-enable verification codes."
+			),
+			error_code="OPTED_OUT",
+		).to_dict()
 
 	existing_cd_ttl = _get_phone_cooldown_ttl(phone_hash, cfg["cooldown_seconds"])
 	if existing_cd_ttl > 0:
@@ -782,6 +872,8 @@ def request_portal_login_otp(
 				"phone_hash": phone_hash,
 				"attempts": 0,
 				"max_attempts": cfg["max_attempts"],
+				"status": "Pending",
+				"locked_until": None,
 			},
 			expires_in_sec=cfg["ttl_seconds"],
 		)
@@ -806,6 +898,7 @@ def verify_portal_login_otp(
 	set_response_cookie: bool = True,
 ) -> dict[str, Any]:
 	"""Verify SMS OTP challenge and issue or rotate a customer-scoped persistent portal session."""
+	assert_portal_enabled()
 	clean_challenge_id = challenge_id.strip() if isinstance(challenge_id, str) else ""
 	clean_code = code.strip() if isinstance(code, str) else ""
 	if not clean_challenge_id or not clean_code:
@@ -820,20 +913,63 @@ def verify_portal_login_otp(
 		if not normalized_phone:
 			return _generic_otp_verify_failure(clean_challenge_id)
 
-	# Handle synthetic non-enumerating noop challenges identically to invalid real codes.
+	# Handle synthetic non-enumerating noop challenges identically to invalid real codes
+	# (including per-phone lockout parity after max_attempts).
 	noop_key = f"{_PORTAL_NOOP_OTP_PREFIX}:{clean_challenge_id}"
 	cache = _cache_or_none()
 	noop_marker = cache.get_value(noop_key) if cache is not None else None
 	if noop_marker is not None:
 		if isinstance(noop_marker, dict):
+			marker_phone_hash = str(noop_marker.get("phone_hash") or "")
+			if noop_marker.get("status") == "Locked":
+				return {
+					"verified": False,
+					"challenge_id": clean_challenge_id,
+					"session": None,
+					"locked_until": noop_marker.get("locked_until"),
+					"error": _("Too many failed verification attempts. Please try again later."),
+					"error_code": "LOCKED_OUT",
+				}
+			if normalized_phone and marker_phone_hash and _hash_phone(normalized_phone) != marker_phone_hash:
+				return _generic_otp_verify_failure(clean_challenge_id)
+
+			lock_info = _get_noop_lockout(marker_phone_hash)
+			if lock_info["locked"]:
+				return {
+					"verified": False,
+					"challenge_id": clean_challenge_id,
+					"session": None,
+					"locked_until": lock_info["locked_until"],
+					"error": _("Too many failed verification attempts. Please try again later."),
+					"error_code": "LOCKED_OUT",
+				}
+
+			cfg = _get_otp_config(settings)
 			attempts = cint(noop_marker.get("attempts") or 0) + 1
-			max_attempts = cint(noop_marker.get("max_attempts") or 5)
+			max_attempts = cint(noop_marker.get("max_attempts") or cfg["max_attempts"])
 			if attempts >= max_attempts:
-				cache.delete_value(noop_key)
-			else:
+				locked_until = add_to_date(now_datetime(), seconds=cfg["lockout_seconds"])
+				locked_until_str = str(locked_until)
+				_set_noop_lockout(marker_phone_hash, locked_until, cfg["lockout_seconds"])
 				noop_marker["attempts"] = attempts
-				cfg = _get_otp_config(settings)
-				cache.set_value(noop_key, noop_marker, expires_in_sec=cfg["ttl_seconds"])
+				noop_marker["status"] = "Locked"
+				noop_marker["locked_until"] = locked_until_str
+				cache.set_value(
+					noop_key,
+					noop_marker,
+					expires_in_sec=max(cfg["ttl_seconds"], cfg["lockout_seconds"]),
+				)
+				return {
+					"verified": False,
+					"challenge_id": clean_challenge_id,
+					"session": None,
+					"locked_until": locked_until_str,
+					"error": _("Too many failed verification attempts. Please try again later."),
+					"error_code": "LOCKED_OUT",
+				}
+
+			noop_marker["attempts"] = attempts
+			cache.set_value(noop_key, noop_marker, expires_in_sec=cfg["ttl_seconds"])
 		return _generic_otp_verify_failure(clean_challenge_id)
 
 	source_challenge_id: str | None = None
@@ -946,6 +1082,7 @@ def require_portal_session(
 	cookie_value: str | None = None,
 ) -> PortalSessionInfo:
 	"""Resolve active portal session or raise frappe.AuthenticationError."""
+	assert_portal_enabled()
 	session = get_active_portal_session(touch=touch, cookie_value=cookie_value)
 	if session is None:
 		frappe.throw(

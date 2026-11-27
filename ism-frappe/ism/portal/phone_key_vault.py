@@ -119,6 +119,12 @@ def _get_vault_fernet():
 	return _get_pin_fernet()
 
 
+def _commit_defensive_purge() -> None:
+	"""Persist a defensive Phone Key purge before raising PermissionError so request rollback cannot restore __Auth ciphertext."""
+	if not getattr(frappe.flags, "in_test", False):
+		frappe.db.commit()
+
+
 def _normalize_ro_name(repair_order: Any) -> str:
 	if not isinstance(repair_order, str) or not repair_order.strip():
 		frappe.throw(_("Repair Order is required."), frappe.ValidationError)
@@ -493,6 +499,7 @@ def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> d
 			reason=ro.status,
 			released=(ro.status == "Closed / Released"),
 		)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("Tesla Phone Key invitation has been purged because Repair Order {0} is {1}.").format(
 				ro.name, ro.status
@@ -871,6 +878,7 @@ def get_schedule_entry_phone_key_for_staff(
 
 	if se.status in SE_PHONE_KEY_PURGE_STATUSES:
 		purge_schedule_entry_phone_key(se.name, reason=se.status)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("Tesla Phone Key invitation has been purged because appointment {0} is {1}.").format(
 				se.name, se.status

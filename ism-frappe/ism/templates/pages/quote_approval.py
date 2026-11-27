@@ -7,7 +7,11 @@ import frappe
 from frappe import _
 
 from ism.api.approval import get_public_quote_approval
-from ism.portal.auth import exchange_ro_approval_token, get_public_portal_branding
+from ism.portal.auth import (
+	assert_portal_enabled,
+	exchange_ro_approval_token,
+	get_public_portal_branding,
+)
 from ism.utils.web_security import (
 	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
@@ -18,6 +22,7 @@ no_cache = 1
 
 
 def get_context(context):
+	assert_portal_enabled()
 	context.no_cache = 1
 	context.show_sidebar = False
 	context.full_width = True
