@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 import json
-import re
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 from uuid import uuid4
 
@@ -20,15 +19,10 @@ from ism.scheduling.arrival_policy import (
 	to_public_slot_projection,
 )
 from ism.scheduling.assignment import _select_technician_with_context
-from ism.scheduling.bookable_catalog import (
-	compute_packages_booking_requirements,
-	normalize_vehicle_model,
-)
+from ism.scheduling.bookable_catalog import compute_packages_booking_requirements
 from ism.scheduling.capacity import (
 	NON_BLOCKING_ENTRY_STATUSES,
 	ShopCapacityWindow,
-	get_required_tags_for_packages,
-	get_required_tags_for_repair_order,
 	load_bay_tags_map,
 	parse_required_tags,
 )
@@ -40,23 +34,30 @@ from ism.scheduling.entry_queries import (
 	intervals_overlap,
 	span_datetimes,
 )
+from ism.scheduling.self_serve_helpers import (
+	_get_entry_field,
+	get_required_skills_for_entry,
+	get_required_tags_for_entry,
+	get_self_serve_policy,
+)
+from ism.scheduling.self_serve_intake import (
+	VALID_WAITER_PREFERENCES as VALID_WAITER_PREFERENCES,
+	_EMAIL_PATTERN as _EMAIL_PATTERN,
+	_NON_DIGIT_PATTERN as _NON_DIGIT_PATTERN,
+	_compose_provisional_vehicle_info as _compose_provisional_vehicle_info,
+	_normalize_phone as _normalize_phone,
+	_normalize_phone_fallback as _normalize_phone_fallback,
+	normalize_provisional_intake,
+)
 from ism.scheduling.shifts import (
 	apply_leave_to_shift_window,
 	get_technician_shift_window,
 	is_interval_within_shift,
 )
 from ism.scheduling.skills import (
-	get_required_skills_for_packages,
-	get_required_skills_for_schedule_entry,
 	is_technician_qualified,
 	load_active_technician_profiles,
 	normalize_skill_requirements,
-)
-from ism.utils.vehicle_display import (
-	build_vehicle_display_dict,
-	format_vehicle_display,
-	normalize_license_plate,
-	normalize_vehicle_color,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -87,10 +88,7 @@ VALID_BOOKING_SOURCES: Tuple[str, ...] = (
 	"Shop OS Intake",
 	"Agent / API",
 )
-VALID_WAITER_PREFERENCES: Tuple[str, ...] = ("Drop-Off", "Waiter", "Not Specified")
 
-_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_NON_DIGIT_PATTERN = re.compile(r"\D+")
 _MAX_SELF_SERVE_SEARCH_DAYS = 60
 
 
@@ -116,166 +114,6 @@ def _resolve_now(now_dt: Optional[Union[datetime, str]]) -> datetime:
 	if dt.tzinfo is not None:
 		return dt.replace(tzinfo=None)
 	return dt
-
-
-def _normalize_phone_fallback(phone: str) -> str:
-	if not isinstance(phone, str) or not phone.strip():
-		frappe.throw(_("A valid phone number is required."), frappe.ValidationError)
-
-	raw = phone.strip()
-	if re.search(r"[A-Za-z]", raw):
-		frappe.throw(_("Please provide a valid phone number."), frappe.ValidationError)
-
-	has_plus = raw.startswith("+")
-	digits = _NON_DIGIT_PATTERN.sub("", raw)
-	if has_plus:
-		if not (8 <= len(digits) <= 15) or digits.startswith("0"):
-			frappe.throw(_("Please provide a valid E.164 phone number."), frappe.ValidationError)
-		return f"+{digits}"
-
-	if len(digits) == 10:
-		return f"+1{digits}"
-	if len(digits) == 11 and digits.startswith("1"):
-		return f"+{digits}"
-
-	frappe.throw(_("Please provide a valid 10-digit or E.164 phone number."), frappe.ValidationError)
-
-
-def _normalize_phone(phone: str) -> str:
-	if not isinstance(phone, str) or not phone.strip():
-		frappe.throw(_("A valid phone number is required."), frappe.ValidationError)
-	try:
-		from ism.comms.contracts import normalize_phone_e164
-	except ImportError:
-		return _normalize_phone_fallback(phone)
-
-	try:
-		normalized = normalize_phone_e164(phone)
-	except ValueError as exc:
-		frappe.throw(_("Please provide a valid phone number: {0}").format(str(exc)), frappe.ValidationError)
-	if not normalized:
-		frappe.throw(_("Please provide a valid phone number."), frappe.ValidationError)
-	return normalized
-
-
-def _compose_provisional_vehicle_info(
-	vehicle_year: Optional[int],
-	vehicle_model: Optional[str],
-	vin_or_plate: Optional[str] = None,
-	*,
-	vehicle_color: Optional[str] = None,
-	license_plate: Optional[str] = None,
-	vin: Optional[str] = None,
-) -> Optional[str]:
-	resolved_plate = license_plate
-	resolved_vin = vin
-	if not resolved_plate and vin_or_plate and len(vin_or_plate.strip()) != 17:
-		resolved_plate = vin_or_plate
-	if not resolved_vin and vin_or_plate and len(vin_or_plate.strip()) == 17:
-		resolved_vin = vin_or_plate
-	formatted = format_vehicle_display(
-		{
-			"model_year": vehicle_year,
-			"model": vehicle_model,
-			"color": vehicle_color,
-			"license_plate": resolved_plate,
-			"vin": resolved_vin,
-		},
-		fallback="",
-	)
-	return formatted or None
-
-
-def _get_entry_field(entry: Any, fieldname: str, default: Any = None) -> Any:
-	if isinstance(entry, dict):
-		return entry.get(fieldname, default)
-	return getattr(entry, fieldname, default)
-
-
-def get_required_tags_for_entry(schedule_entry: Any) -> List[str]:
-	"""Derive required equipment tags from booked packages or linked Repair Order."""
-	raw_json = _get_entry_field(schedule_entry, "booked_packages_json")
-	pkg_ids: List[str] = []
-	if raw_json:
-		try:
-			parsed = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
-		except (TypeError, ValueError):
-			parsed = []
-		if isinstance(parsed, list):
-			pkg_ids = [
-				str(item.get("package_id")).strip()
-				for item in parsed
-				if isinstance(item, dict) and item.get("package_id")
-			]
-	if pkg_ids:
-		return get_required_tags_for_packages(list(dict.fromkeys(pkg_ids)))
-
-	repair_order = _get_entry_field(schedule_entry, "repair_order")
-	if repair_order:
-		return get_required_tags_for_repair_order(repair_order)
-	return []
-
-
-def get_required_skills_for_entry(schedule_entry: Any) -> List[Tuple[str, int]]:
-	"""Derive required (skill, difficulty) pairs from required_skills_json, booked_packages_json, RO, or entry_type."""
-	if isinstance(schedule_entry, str):
-		se_name = schedule_entry.strip()
-		if not se_name or not frappe.db.exists("Schedule Entry", se_name):
-			return []
-		fields = ["name", "entry_type", "repair_order", "booked_packages_json"]
-		if frappe.db.has_column("Schedule Entry", "required_skills_json"):
-			fields.append("required_skills_json")
-		schedule_entry = frappe.db.get_value("Schedule Entry", se_name, fields, as_dict=True) or {}
-
-	raw_snapshot = _get_entry_field(schedule_entry, "required_skills_json")
-	if raw_snapshot:
-		parsed_snapshot = normalize_skill_requirements(raw_snapshot)
-		if parsed_snapshot:
-			return parsed_snapshot
-
-	raw_json = _get_entry_field(schedule_entry, "booked_packages_json")
-	pkg_ids: List[str] = []
-	if raw_json:
-		try:
-			parsed = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
-		except (TypeError, ValueError):
-			parsed = []
-		if isinstance(parsed, list):
-			for item in parsed:
-				if isinstance(item, str) and item.strip():
-					pkg_ids.append(item.strip())
-				elif isinstance(item, dict):
-					pid = (
-						item.get("package_id")
-						or item.get("name")
-						or item.get("service_package")
-						or item.get("package_name")
-					)
-					if pid and str(pid).strip():
-						pkg_ids.append(str(pid).strip())
-	if pkg_ids:
-		return get_required_skills_for_packages(list(dict.fromkeys(pkg_ids)))
-
-	return get_required_skills_for_schedule_entry(schedule_entry)
-
-
-def get_self_serve_policy() -> Dict[str, Any]:
-	"""Return cached self-serve policy snapshot from get_shop_settings()."""
-	settings = get_shop_settings()
-	return {
-		"customer_arrival_offset_minutes": int(settings.get("customer_arrival_offset_minutes", 15)),
-		"reschedule_cutoff_hours": int(settings.get("reschedule_cutoff_hours", 24)),
-		"max_self_reschedules": int(settings.get("max_self_reschedules", 2)),
-		"max_concurrent_bookings_per_phone": int(settings.get("max_concurrent_bookings_per_phone", 2)),
-		"self_serve_default_entry_type": settings.get("self_serve_default_entry_type") or "Diagnostic",
-		"self_serve_min_lead_time_minutes": int(settings.get("self_serve_min_lead_time_minutes", 120)),
-		"self_serve_horizon_days": int(settings.get("self_serve_horizon_days", 30)),
-		"enable_waiter_preference": 1 if cint(settings.get("enable_waiter_preference", 1)) else 0,
-		"operating_hours_start": format_timedelta(settings["operating_hours_start"]),
-		"operating_hours_end": format_timedelta(settings["operating_hours_end"]),
-		"default_slot_interval": int(settings.get("default_slot_interval") or 30),
-		"default_diagnostic_duration": int(settings.get("default_diagnostic_duration") or 60),
-	}
 
 
 def evaluate_reschedule_eligibility(
@@ -1413,165 +1251,6 @@ def reschedule_self_serve_appointment(
 		"appointment": new_appointment,
 		"reschedule_count": new_count,
 		"remaining_reschedules": max(0, max_reschedules - new_count),
-	}
-
-
-def normalize_provisional_intake(
-	*,
-	customer_name: str,
-	phone: str,
-	email: Optional[str] = None,
-	vehicle_model: Optional[str] = None,
-	vehicle_year: Optional[int] = None,
-	vehicle_color: Optional[str] = None,
-	license_plate: Optional[str] = None,
-	vin: Optional[str] = None,
-	vehicle_generation: Optional[str] = None,
-	vin_or_plate: Optional[str] = None,
-	notes: Optional[str] = None,
-	waiter_preference: Optional[str] = None,
-) -> Dict[str, Any]:
-	"""Normalize and validate provisional customer & vehicle intake payloads."""
-	if not isinstance(customer_name, str) or not customer_name.strip():
-		frappe.throw(_("Customer name is required."), frappe.ValidationError)
-	clean_name = re.sub(r"\s+", " ", customer_name.strip())
-	if len(clean_name) < 2 or len(clean_name) > 140:
-		frappe.throw(_("Customer name must be between 2 and 140 characters."), frappe.ValidationError)
-
-	clean_phone = _normalize_phone(phone)
-
-	clean_email: Optional[str] = None
-	if email is not None and str(email).strip() != "":
-		if not isinstance(email, str):
-			frappe.throw(_("Please provide a valid email address."), frappe.ValidationError)
-		candidate_email = email.strip().lower()
-		if len(candidate_email) > 254 or not _EMAIL_PATTERN.match(candidate_email):
-			frappe.throw(_("Please provide a valid email address."), frappe.ValidationError)
-		clean_email = candidate_email
-
-	clean_model: Optional[str] = None
-	if vehicle_model is not None and str(vehicle_model).strip() != "":
-		if not isinstance(vehicle_model, str):
-			frappe.throw(_("Invalid vehicle model."), frappe.ValidationError)
-		clean_model = normalize_vehicle_model(vehicle_model)
-
-	clean_year: Optional[int] = None
-	if vehicle_year is not None and str(vehicle_year).strip() != "":
-		if isinstance(vehicle_year, bool):
-			frappe.throw(_("Vehicle year must be a valid integer between 2008 and 2100."), frappe.ValidationError)
-		try:
-			parsed_year = int(vehicle_year)
-		except (TypeError, ValueError):
-			frappe.throw(_("Vehicle year must be a valid integer between 2008 and 2100."), frappe.ValidationError)
-		if parsed_year < 2008 or parsed_year > 2100:
-			frappe.throw(_("Vehicle year must be between 2008 and 2100."), frappe.ValidationError)
-		clean_year = parsed_year
-
-	if vehicle_color is not None and not isinstance(vehicle_color, str):
-		frappe.throw(_("Invalid vehicle color."), frappe.ValidationError)
-	clean_color = normalize_vehicle_color(vehicle_color)
-	if not clean_color:
-		frappe.throw(_("Vehicle color is required."), frappe.ValidationError)
-	if len(clean_color) > 60:
-		frappe.throw(_("Vehicle color cannot exceed 60 characters."), frappe.ValidationError)
-
-	clean_generation: Optional[str] = None
-	if vehicle_generation is not None and str(vehicle_generation).strip() != "":
-		if not isinstance(vehicle_generation, str):
-			frappe.throw(_("Invalid vehicle generation."), frappe.ValidationError)
-		clean_generation = re.sub(r"\s+", " ", vehicle_generation.strip())[:140]
-
-	clean_raw_vin_or_plate: Optional[str] = None
-	if vin_or_plate is not None and str(vin_or_plate).strip() != "":
-		if not isinstance(vin_or_plate, str):
-			frappe.throw(_("Invalid VIN or license plate."), frappe.ValidationError)
-		candidate_vp = re.sub(r"\s+", " ", vin_or_plate.strip()).upper()
-		if len(candidate_vp) > 32:
-			frappe.throw(_("VIN or license plate cannot exceed 32 characters."), frappe.ValidationError)
-		clean_raw_vin_or_plate = candidate_vp
-
-	if vin is not None and not isinstance(vin, str):
-		frappe.throw(_("Invalid VIN."), frappe.ValidationError)
-	clean_vin: Optional[str] = None
-	if vin is not None and vin.strip():
-		candidate_vin = re.sub(r"\s+", "", vin.strip()).upper()
-		if len(candidate_vin) > 32:
-			frappe.throw(_("VIN cannot exceed 32 characters."), frappe.ValidationError)
-		clean_vin = candidate_vin
-	elif clean_raw_vin_or_plate and len(clean_raw_vin_or_plate.replace(" ", "")) == 17:
-		clean_vin = clean_raw_vin_or_plate.replace(" ", "")
-
-	if license_plate is not None and not isinstance(license_plate, str):
-		frappe.throw(_("Invalid license plate."), frappe.ValidationError)
-	plate_source = license_plate
-	if (not plate_source or not plate_source.strip()) and clean_raw_vin_or_plate:
-		if len(clean_raw_vin_or_plate.replace(" ", "")) != 17:
-			plate_source = clean_raw_vin_or_plate
-	clean_plate = normalize_license_plate(plate_source)
-	if clean_plate and (len(clean_plate) < 2 or len(clean_plate) > 20):
-		frappe.throw(_("License plate must be between 2 and 20 characters."), frappe.ValidationError)
-
-	clean_vin_or_plate: Optional[str] = clean_vin or clean_plate
-
-	clean_notes: Optional[str] = None
-	if notes is not None and str(notes).strip() != "":
-		if not isinstance(notes, str):
-			frappe.throw(_("Notes must be text."), frappe.ValidationError)
-		clean_notes = notes.strip()[:2000]
-
-	settings = get_shop_settings()
-	enable_waiter = cint(settings.get("enable_waiter_preference", 1))
-	if waiter_preference is None or str(waiter_preference).strip() == "":
-		clean_waiter = "Drop-Off"
-	else:
-		if not isinstance(waiter_preference, str):
-			frappe.throw(_("Invalid appointment preference."), frappe.ValidationError)
-		clean_waiter = waiter_preference.strip()
-		if clean_waiter not in VALID_WAITER_PREFERENCES:
-			frappe.throw(
-				_("Invalid appointment preference '{0}'.").format(clean_waiter),
-				frappe.ValidationError,
-			)
-		if not enable_waiter and clean_waiter == "Waiter":
-			frappe.throw(
-				_("Waiting appointments are not currently available; please choose Drop-Off."),
-				frappe.ValidationError,
-			)
-
-	provisional_vehicle_info = _compose_provisional_vehicle_info(
-		clean_year,
-		clean_model,
-		clean_vin_or_plate,
-		vehicle_color=clean_color,
-		license_plate=clean_plate,
-		vin=clean_vin,
-	)
-	vehicle_info = build_vehicle_display_dict(
-		{
-			"model_year": clean_year,
-			"model": clean_model,
-			"color": clean_color,
-			"license_plate": clean_plate,
-			"vin": clean_vin,
-		},
-		fallback=provisional_vehicle_info or "",
-	)
-
-	return {
-		"customer_name": clean_name,
-		"phone": clean_phone,
-		"email": clean_email,
-		"vehicle_model": clean_model,
-		"vehicle_year": clean_year,
-		"vehicle_color": clean_color,
-		"license_plate": clean_plate,
-		"vin": clean_vin,
-		"vehicle_generation": clean_generation,
-		"vin_or_plate": clean_vin_or_plate,
-		"provisional_vehicle_info": provisional_vehicle_info,
-		"vehicle_info": vehicle_info,
-		"notes": clean_notes,
-		"waiter_preference": clean_waiter,
 	}
 
 
