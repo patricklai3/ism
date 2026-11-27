@@ -29,6 +29,7 @@ from ism.api._validation import (
 )
 from ism.board.contracts import CAPTURE_LOCKED_RO_STATUSES, ro_thread_key
 from ism.board.gateways import _as_system_user, resolve_actor_role
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.permissions import (
 	TECH_VISIBLE_APPROVAL_STATUSES,
 	assert_can_access_ro,
@@ -1152,7 +1153,7 @@ def get_tech_schedule_entry(schedule_entry: str) -> dict[str, Any]:
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def pick_up_vehicle(repair_order: str) -> dict[str, Any]:
 	"""Move an assigned, approved Repair Order vehicle from customer lot into the bay."""
 	resolve_actor_role()
@@ -1161,11 +1162,12 @@ def pick_up_vehicle(repair_order: str) -> dict[str, Any]:
 
 	ro = frappe.get_doc("Repair Order", clean_ro)
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("pick up vehicle"))
 	ro.pick_up_vehicle()
 	return get_tech_repair_order(clean_ro)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def toggle_service_item(
 	repair_order: str,
 	service_row_id: str,
@@ -1181,12 +1183,13 @@ def toggle_service_item(
 
 	ro = frappe.get_doc("Repair Order", clean_ro)
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("modify service completion"))
 	completed_flag = 1 if coerce_bool(is_completed, default=False) else 0
 	execute_toggle_ro_services_completion(ro, [clean_row], completed_flag)
 	return get_tech_repair_order(clean_ro)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def drop_off_vehicle(
 	repair_order: str,
 	odometer_out: Any = None,
@@ -1199,6 +1202,7 @@ def drop_off_vehicle(
 
 	ro = frappe.get_doc("Repair Order", clean_ro)
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("park vehicle"))
 	parsed_odo = _parse_required_odometer(odometer_out, ro.odometer_in)
 	# Both final drop-off and temporary mid-job park enforce require_odometer=True
 	_is_temporary = coerce_bool(temporary, default=False)
@@ -1206,7 +1210,7 @@ def drop_off_vehicle(
 	return get_tech_repair_order(clean_ro)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def update_inspection_item(
 	repair_order: str,
 	item_row_id: str,
@@ -1221,6 +1225,10 @@ def update_inspection_item(
 	clean_notes = optional_str(notes, "notes")
 	assert_can_access_ro(clean_ro, user=frappe.session.user)
 
+	ro = frappe.get_doc("Repair Order", clean_ro)
+	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("update inspection item"))
+
 	from ism.api.inspection import record_check_in_inspection
 
 	record_check_in_inspection(
@@ -1230,7 +1238,7 @@ def update_inspection_item(
 	return get_tech_repair_order(clean_ro)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_schedule_entry_pin(schedule_entry: str) -> dict[str, Any]:
 	"""Staff-only audited reveal of a Schedule Entry PIN-to-Drive for assigned technicians/managers."""
 	resolve_actor_role()

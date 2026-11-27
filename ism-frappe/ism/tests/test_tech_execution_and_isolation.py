@@ -1030,3 +1030,79 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		self.assertEqual({j["id"] for j in completed_all["jobs"]}, {completed_ro.name, completed_se.name})
 		self.assertEqual((completed_all["active_count"], completed_all["completed_count"]), (2, 2))
 
+	def test_ch625_tech_terminal_ro_write_lock_and_post_methods(self):
+		"""CH-625: repair_order_has_permission blocks tech writes on terminal ROs and tech write endpoints enforce POST + terminal lock."""
+		from ism.permissions import repair_order_has_permission
+
+		for fn in (
+			tech_api.pick_up_vehicle,
+			tech_api.toggle_service_item,
+			tech_api.drop_off_vehicle,
+			tech_api.update_inspection_item,
+			tech_api.reveal_schedule_entry_pin,
+		):
+			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(fn), ["POST"])
+
+		tech_user, tech_emp = self._create_user_with_roles("ch625_tech", ["ISM Technician"], link_employee=True)
+		mgr_user, _ = self._create_user_with_roles("ch625_mgr", ["ISM Manager"], link_employee=False)
+		customer = self.create_test_customer()
+		vehicle = self.create_test_vehicle(
+			customer=customer.name, model_year=2024, model="Model 3", manufacturer="Tesla", color="White",
+			license_plate=f"T6{frappe.generate_hash(length=4).upper()}",
+		)
+		ro = self.create_test_repair_order(
+			customer.name, vehicle.name, odometer_in=22000, status="Authorized - In Progress", approval_status="Approved",
+			services=[{"service_title": "Terminal Lock Check", "status": "Approved", "labor_hours": 1.0}],
+		)
+		ro.append("inspection_items", {"inspection_description": "Tire Tread", "status": "Pending"})
+		ro.save(ignore_permissions=True)
+		svc_id = ro.services[0].name
+		insp_id = ro.inspection_items[0].name
+		self.create_test_schedule_entry(
+			repair_order=ro.name, assigned_technician=tech_emp, status="Confirmed", entry_type="Repair",
+		)
+
+		self.assertTrue(repair_order_has_permission(ro.name, ptype="read", user=tech_user))
+		self.assertTrue(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
+
+		try:
+			for terminal_status in ("Billed / Paid", "Closed / Released"):
+				frappe.db.set_value("Repair Order", ro.name, "status", terminal_status, update_modified=False)
+				self.assertTrue(repair_order_has_permission(ro.name, ptype="read", user=tech_user))
+				self.assertFalse(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
+				self.assertFalse(repair_order_has_permission(ro.name, ptype="delete", user=tech_user))
+
+				frappe.set_user(tech_user)
+				self.assertTrue(tech_api.get_tech_repair_order(ro.name)["ok"])
+				with self.assertRaises(frappe.PermissionError):
+					tech_api.pick_up_vehicle(ro.name)
+				with self.assertRaises(frappe.PermissionError):
+					tech_api.toggle_service_item(ro.name, svc_id, is_completed=True)
+				with self.assertRaises(frappe.PermissionError):
+					tech_api.drop_off_vehicle(ro.name, odometer_out=22005, temporary=False)
+				with self.assertRaises(frappe.PermissionError):
+					tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+
+				frappe.set_user(mgr_user)
+				with self.assertRaises(frappe.ValidationError):
+					tech_api.pick_up_vehicle(ro.name)
+				with self.assertRaises(frappe.ValidationError):
+					tech_api.toggle_service_item(ro.name, svc_id, is_completed=True)
+				with self.assertRaises(frappe.ValidationError):
+					tech_api.drop_off_vehicle(ro.name, odometer_out=22005, temporary=False)
+				with self.assertRaises(frappe.ValidationError):
+					tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+
+			frappe.db.set_value(
+				"Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 1}, update_modified=False
+			)
+			self.assertFalse(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
+			frappe.db.set_value("Repair Order", ro.name, {"status": "Cancelled", "vehicle_released": 0}, update_modified=False)
+			self.assertFalse(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value(
+				"Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 0}, update_modified=False
+			)
+
+

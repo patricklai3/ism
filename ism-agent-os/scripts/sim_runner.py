@@ -916,11 +916,12 @@ def _probe_lunch_break_boundary(ro_id: str, target_date: str, bay_name: str, tec
 
 def _probe_offline_bay_guard(ro_id: str, target_date: str, offline_bay: str) -> ProbeSpec:
 	def _check(data: dict[str, Any], raw: str, rc: int) -> list[tuple[str, bool, str]]:
-		msg = f"{data.get('message', '')} {data.get('error', '')} {raw}".lower()
+		msg = f"{data.get('message', '')} {data.get('error', '')} {raw}".lower().strip()
 		rejected = rc != 0 or data.get("success") is False
+		offline_tokens = ("offline", "inactive", "unavailable", "out of service", "disabled")
 		return [
 			("rc_nonzero", rejected, f"rc={rc}, success={data.get('success')}"),
-			("offline_bay_rejected", bool(msg), f"msg={msg[:120]}"),
+			("offline_bay_rejected", bool(msg) and any(tok in msg for tok in offline_tokens), f"msg={msg[:120]}"),
 		]
 
 	return ProbeSpec(

@@ -2,6 +2,8 @@
 # For license information, please see license.txt
 
 import json
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import cint, flt, today
 
@@ -2282,6 +2284,276 @@ class TestRepairOrder(ISMTestCase):
 
 		# Calling on_doctype_update again must be an idempotent no-op.
 		ensure_time_log_indexes()
+
+	def test_check_parts_stock_skips_customer_supplied_and_uses_per_part_warehouse(self):
+		"""CH-619: Customer Supplied parts are never stock deficits and stock is checked per part warehouse."""
+		from ism.api.parts import _resolve_default_warehouse as get_default_warehouse
+
+		company = frappe.defaults.get_defaults().get("company") or frappe.db.get_value("Company", {}, "name")
+		default_wh = get_default_warehouse(company)
+		parent_wh = frappe.db.get_value("Warehouse", {"company": company, "is_group": 1}, "name")
+		self.assertTrue(parent_wh)
+
+		sec_wh = frappe.get_doc({
+			"doctype": "Warehouse",
+			"warehouse_name": f"{TEST_PREFIX}SecWH",
+			"company": company,
+			"parent_warehouse": parent_wh,
+			"is_group": 0,
+		}).insert(ignore_permissions=True)
+		self.track(sec_wh)
+		self.assertNotEqual(sec_wh.name, default_wh)
+
+		stock_item = self.create_test_item(item_code=f"{TEST_PREFIX}WH_PART_1", is_stock_item=1, standard_rate=55.0)
+		cust_item = self.create_test_item(item_code=f"{TEST_PREFIX}CUST_SUPP_STOCK_1", is_stock_item=1, standard_rate=0.0)
+		if frappe.get_meta("Item").has_field("part_source"):
+			frappe.db.set_value("Item", cust_item.name, "part_source", "Customer Supplied")
+			frappe.clear_document_cache("Item", cust_item.name)
+
+		# Receive qty=2 ONLY into secondary warehouse (default warehouse has 0).
+		se = frappe.get_doc({
+			"doctype": "Stock Entry",
+			"stock_entry_type": "Material Receipt",
+			"company": company,
+			"items": [{"item_code": stock_item.name, "qty": 2, "t_warehouse": sec_wh.name, "basic_rate": 30.0}],
+		}).insert(ignore_permissions=True)
+		se.submit()
+		self.track(se)
+
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"company": company,
+			"odometer_in": 55000,
+			"approval_status": "Approved",
+			"services": [{
+				"service_title": "Secondary Warehouse Part Install",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 120.0,
+				"parts": json.dumps([
+					{"item_code": stock_item.name, "item_name": stock_item.item_name, "qty": 2, "rate": 55.0, "warehouse": sec_wh.name},
+					{"item_code": cust_item.name, "item_name": cust_item.item_name, "part_source": "Customer Supplied", "qty": 3, "rate": 0.0, "warehouse": default_wh},
+					{"item_code": cust_item.name, "item_name": cust_item.item_name, "qty": 1, "rate": 0.0, "warehouse": default_wh},
+				]),
+			}],
+		}).insert()
+		self.track(ro)
+
+		all_avail, deficits = ro._check_parts_stock_availability()
+		self.assertTrue(all_avail, f"Expected all stock available in secondary WH, got deficits: {deficits}")
+		self.assertEqual(deficits, [])
+
+		parts = json.loads(ro.services[0].parts)
+		parts[0]["qty"] = 5
+		ro.services[0].parts = json.dumps(parts)
+		all_avail_over, deficits_over = ro._check_parts_stock_availability()
+		self.assertFalse(all_avail_over)
+		self.assertEqual(len(deficits_over), 1)
+		self.assertEqual(deficits_over[0]["item_code"], stock_item.name)
+		self.assertEqual(deficits_over[0]["warehouse"], sec_wh.name)
+		self.assertEqual(flt(deficits_over[0]["deficit"]), 3.0)
+
+	def test_checkout_ad_hoc_misc_part_reconciles_and_rejects_unknown_item_code(self):
+		"""CH-620: Ad-hoc blank item_code parts bill via MISC-REPAIR-PART; unknown explicit item_code is rejected."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 56000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_title": "Custom Clip Replacement",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 100.0,
+				"parts": json.dumps([
+					{"item_code": "", "item_name": "Custom Brake Clip", "qty": 2, "rate": 25.0},
+					{"item_code": "", "item_name": "Customer Supplied Shim", "part_source": "Customer Supplied", "qty": 1, "rate": 99.0},
+				]),
+			}],
+		}).insert()
+		self.track(ro)
+
+		self.assertEqual(flt(ro.services[0].parts_total), 50.0)
+		self.assertEqual(flt(ro.grand_total), 150.0)
+		self.assertEqual(flt(ro.get_checkout_preview()["net_total"]), 150.0)
+
+		res = ro.process_payment_and_release(payment_method="Cash", odometer_out=56015)
+		self.assertEqual(res.get("status"), "success")
+
+		ro.reload()
+		si = frappe.get_doc("Sales Invoice", ro.sales_invoice)
+		self.assertEqual(flt(si.net_total), 150.0)
+		misc_rows = [row for row in si.items if row.item_code == "MISC-REPAIR-PART"]
+		self.assertEqual(len(misc_rows), 1)
+		self.assertEqual(misc_rows[0].item_name, "Custom Brake Clip")
+		self.assertEqual(flt(misc_rows[0].qty), 2.0)
+		self.assertEqual(flt(misc_rows[0].rate), 25.0)
+
+		ro_bad = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 56020,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_title": "Bad Item Code Job",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 100.0,
+				"parts": json.dumps([{"item_code": "NON-EXISTENT-PART-CODE-999", "item_name": "Ghost Part", "qty": 1, "rate": 40.0}]),
+			}],
+		}).insert()
+		self.track(ro_bad)
+
+		with self.assertRaises(frappe.ValidationError):
+			ro_bad.get_checkout_preview()
+		with self.assertRaises(frappe.ValidationError):
+			ro_bad.process_payment_and_release(payment_method="Cash", odometer_out=56030)
+
+	def test_terminal_ro_blocks_fulfillment_and_service_mutations(self):
+		"""CH-621: Terminal ROs block pickup, park, and all service-addition methods."""
+		pkg = frappe.get_doc({
+			"doctype": "Service Package",
+			"package_name": f"{TEST_PREFIX}Front Control Arm (LH)",
+			"standard_labor_hours": 1.0,
+			"hourly_rate": 120.0,
+			"is_symmetrical": 1,
+		}).insert()
+		self.track(pkg)
+
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 57000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_package": pkg.name,
+				"service_title": pkg.package_name,
+				"service_position": "LH",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 120.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		def assert_all_blocked(doc):
+			row_id = doc.services[0].name
+			for fn in (
+				lambda: doc.pick_up_vehicle(),
+				lambda: doc.park_vehicle(),
+				lambda: doc.add_service_package(pkg.name),
+				lambda: doc.duplicate_service_for_opposite_side(row_id),
+				lambda: doc.add_supplement(service_title="Blocked Supplement", labor_hours=1.0),
+				lambda: doc.add_deferred_services(deferred_items=[{"job_title": "Blocked Deferred Job"}]),
+			):
+				with self.assertRaises(frappe.ValidationError):
+					fn()
+
+		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
+			ro.status, ro.vehicle_released, ro.sales_invoice = terminal_status, 0, None
+			assert_all_blocked(ro)
+
+		ro.status, ro.vehicle_released, ro.sales_invoice = "Work Completed", 1, None
+		assert_all_blocked(ro)
+
+		ro.status, ro.vehicle_released = "Work Completed", 0
+		self.assertEqual(ro.process_payment_and_release(payment_method="Cash", odometer_out=57010).get("status"), "success")
+		ro.reload()
+		self.assertTrue(ro.sales_invoice)
+		ro.status, ro.vehicle_released = "Work Completed", 0
+		assert_all_blocked(ro)
+
+	def test_terminal_ro_blocks_approval_and_service_completion(self):
+		"""CH-917: Terminal ROs block approval token issuance, job authorization, and service completion."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 58000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"vehicle_location": "In Bay / Being Serviced",
+			"services": [{
+				"service_title": "Brake Fluid Service",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 120.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		def assert_blocked(doc):
+			row_id = doc.services[0].name
+			for fn in (
+				lambda: doc.generate_approval_token(),
+				lambda: doc.authorize_jobs(approvals={row_id: "Approved"}, signer_name="Tester"),
+				lambda: doc.toggle_service_completion(service_row_id=row_id, is_completed=1),
+			):
+				with self.assertRaises(frappe.ValidationError):
+					fn()
+
+		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
+			ro.status, ro.vehicle_released, ro.sales_invoice = terminal_status, 0, None
+			assert_blocked(ro)
+
+		ro.status, ro.vehicle_released, ro.sales_invoice = "Work Completed", 1, None
+		assert_blocked(ro)
+
+		ro.status, ro.vehicle_released = "Work Completed", 0
+		self.assertEqual(ro.process_payment_and_release(payment_method="Cash", odometer_out=58010).get("status"), "success")
+		ro.reload()
+		self.assertTrue(ro.sales_invoice)
+		ro.status, ro.vehicle_released, ro.vehicle_location = "Work Completed", 0, "In Bay / Being Serviced"
+		assert_blocked(ro)
+
+	def test_checkout_completes_schedule_entries_after_save_with_ignore_permissions(self):
+		"""CH-919: Checkout calls complete_linked_schedule_entries with ignore_permissions=True after ro.save()."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 59000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_title": "Cabin Filter Replacement",
+				"status": "Approved",
+				"labor_hours": 0.5,
+				"labor_rate": 120.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		observed = []
+
+		def _capture(ro_name, ignore_permissions=False):
+			observed.append({
+				"ro_name": ro_name,
+				"ignore_permissions": ignore_permissions,
+				"db_status": frappe.db.get_value("Repair Order", ro_name, "status"),
+			})
+			return []
+
+		with patch(
+			"ism.ism.doctype.repair_order.billing.complete_linked_schedule_entries",
+			side_effect=_capture,
+		):
+			res = ro.process_payment_and_release(payment_method="Cash", odometer_out=59005)
+
+		self.assertEqual(res.get("status"), "success")
+		self.assertEqual(len(observed), 1)
+		self.assertEqual(observed[0]["ro_name"], ro.name)
+		self.assertTrue(observed[0]["ignore_permissions"])
+		self.assertEqual(observed[0]["db_status"], "Closed / Released")
+
 
 
 

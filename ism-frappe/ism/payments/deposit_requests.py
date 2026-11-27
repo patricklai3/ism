@@ -16,7 +16,6 @@ from ism.payments.contracts import (
 	DEPOSIT_REQ_NONE,
 	DEPOSIT_REQ_PAID,
 	DEPOSIT_REQ_REQUESTED,
-	IN_FLIGHT_TX_STATUSES,
 	INTENT_INVOICE_BALANCE,
 	INTENT_MANUAL_DEPOSIT,
 	SQUARE_CURRENCY,
@@ -74,13 +73,9 @@ def _lock_repair_order(ro_name: str) -> dict[str, Any]:
 
 
 def _has_in_flight_tx(ro_name: str, payment_intent: str | None = None) -> bool:
-	filters: dict[str, Any] = {
-		"repair_order": ro_name,
-		"status": ["in", list(IN_FLIGHT_TX_STATUSES)],
-	}
-	if payment_intent:
-		filters["payment_intent"] = payment_intent
-	return bool(frappe.db.exists("ISM Payment Transaction", filters))
+	from ism.payments.erpnext_bridge import _find_blocking_payment_tx
+
+	return bool(_find_blocking_payment_tx(ro_name, payment_intent))
 
 
 def _is_online_payments_enabled(company: str | None) -> bool:
@@ -161,13 +156,16 @@ def create_deposit_request(
 	amount_cents = cad_to_cents(amount)
 	clean_amount = cents_to_cad(amount_cents)
 
-	grand_total = flt(ro.get("grand_total"))
+	grand_total = flt(ro.get("grand_total"), 2)
 	if grand_total > 0:
-		remaining = max(0.0, grand_total - flt(ro.get("paid_amount")))
-		if flt(clean_amount) > remaining + 0.01:
+		grand_total_cents = cad_to_cents(grand_total)
+		paid_amount = flt(ro.get("paid_amount"), 2)
+		paid_cents = cad_to_cents(paid_amount) if paid_amount > 0 else 0
+		remaining_cents = max(0, grand_total_cents - paid_cents)
+		if remaining_cents == 0 or amount_cents > remaining_cents:
 			frappe.throw(
 				_("Requested deposit ({0} CAD) exceeds remaining Repair Order balance ({1} CAD).").format(
-					clean_amount, flt(remaining, 2)
+					clean_amount, cents_to_cad(remaining_cents)
 				),
 				frappe.ValidationError,
 			)

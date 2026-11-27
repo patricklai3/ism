@@ -392,6 +392,30 @@ def is_phone_opted_out(phone_e164: str, *, default_country_code: str = "+1") -> 
 	return cint(frappe.db.get_value("SMS Opt Out", normalized, "is_opted_out") or 0) == 1
 
 
+def _is_mariadb_deadlock(exc: Exception) -> bool:
+	"""Return True if exc is a MariaDB/InnoDB deadlock (errno 1213)."""
+	deadlock_cls = getattr(frappe, "QueryDeadlockError", None)
+	if deadlock_cls and isinstance(exc, deadlock_cls):
+		return True
+	args = getattr(exc, "args", None)
+	return bool(args and args[0] == 1213)
+
+
+def _rollback_savepoint_safe(savepoint_name: str) -> None:
+	try:
+		frappe.db.rollback(save_point=savepoint_name)
+	except Exception:
+		pass
+
+
+def _release_savepoint_safe(savepoint_name: str) -> None:
+	if hasattr(frappe.db, "release_savepoint"):
+		try:
+			frappe.db.release_savepoint(savepoint_name)
+		except Exception:
+			pass
+
+
 def upsert_sms_opt_out(
 	phone_e164: str,
 	*,
@@ -408,18 +432,19 @@ def upsert_sms_opt_out(
 	resolved_customer = customer or _find_customer_for_phone(normalized)
 	now = now_datetime()
 
-	locked = frappe.db.sql(
-		"""
-		SELECT name
-		FROM `tabSMS Opt Out`
-		WHERE name = %s
-		FOR UPDATE
-		""",
-		(normalized,),
-		as_dict=True,
-	)
+	def _lock_row() -> list[dict[str, Any]]:
+		return frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabSMS Opt Out`
+			WHERE name = %s
+			FOR UPDATE
+			""",
+			(normalized,),
+			as_dict=True,
+		)
 
-	if locked:
+	def _update_existing() -> str:
 		doc = frappe.get_doc("SMS Opt Out", normalized)
 		doc.is_opted_out = 1 if is_opted_out else 0
 		doc.source = source
@@ -453,8 +478,28 @@ def upsert_sms_opt_out(
 	else:
 		doc_fields["opted_in_at"] = now
 
-	doc = frappe.get_doc(doc_fields).insert(ignore_permissions=True)
-	return doc.name
+	sp_name = "ism_upsert_sms_opt_out"
+	max_attempts = 2
+	for attempt in range(max_attempts):
+		if _lock_row():
+			return _update_existing()
+
+		frappe.db.savepoint(sp_name)
+		try:
+			doc = frappe.get_doc(doc_fields).insert(ignore_permissions=True)
+			_release_savepoint_safe(sp_name)
+			return doc.name
+		except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
+			_rollback_savepoint_safe(sp_name)
+			_lock_row()
+			return _update_existing()
+		except Exception as exc:
+			if _is_mariadb_deadlock(exc) and attempt + 1 < max_attempts:
+				_rollback_savepoint_safe(sp_name)
+				continue
+			raise
+
+	raise RuntimeError(f"Failed to upsert SMS Opt Out for {normalized}")
 
 
 def _write_sms_audit_log(

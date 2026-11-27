@@ -243,10 +243,22 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 			"https://ts.la/",
 			"https://www.tesla.com",
 			"https://ts.la:8443/add-driver/123",
+			r"https://evil.com\.tesla.com/invite",
+			r"https://evil.com\@ts.la/invite",
+			r"https://ts.la\@evil.com/invite",
+			"https://evil..tesla.com/invite",
+			"https://-bad.tesla.com/invite",
 		]
 		for bad in invalid_inputs:
 			with self.assertRaises(frappe.ValidationError, msg=f"Should reject {bad!r}"):
 				validate_tesla_phone_key_url(bad)
+
+		from ism.portal.contracts import _is_allowed_tesla_invite_host
+
+		self.assertFalse(_is_allowed_tesla_invite_host(r"evil.com\.tesla.com"))
+		self.assertFalse(_is_allowed_tesla_invite_host("bad..tesla.com"))
+		self.assertTrue(_is_allowed_tesla_invite_host("ts.la"))
+		self.assertTrue(_is_allowed_tesla_invite_host("engage.tesla.com"))
 
 		self.assertTrue(is_tesla_vehicle_info(manufacturer="Tesla"))
 		self.assertTrue(is_tesla_vehicle_info(vin="5YJ3E1EA1NF123456"))
@@ -434,9 +446,21 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 
 		self.assertEqual(self._count_auth_rows("Schedule Entry", se.name), 0)
 		self.assertEqual(self._count_auth_rows("Repair Order", ro.name), 1)
+		se.reload()
+		self.assertEqual(se.tesla_phone_key_status, PHONE_KEY_STATUS_PURGED)
+		self.assertTrue(se.tesla_phone_key_purged_at)
 		ro_reveal = phone_key_vault.get_ro_phone_key_for_staff(ro.name)
 		self.assertEqual(ro_reveal["invite_url"], invite_url)
 		self._track_action_items("Repair Order", ro.name)
+
+		# CH-915: If RO phone key is later removed before release, releasing RO must NOT send spurious SMS from SE
+		phone_key_vault.remove_ro_phone_key(ro.name)
+		clear_mock_sms_outbox()
+		ro.reload()
+		ro.approval_status = "Approved"
+		ro.status = "Closed / Released"
+		ro.save(ignore_permissions=True)
+		self.assertEqual(len(get_mock_sms_outbox()), 0)
 
 		# Separate appointment cancelled without RO -> purged
 		se_cancel = self._create_schedule_entry(

@@ -42,6 +42,7 @@ from ism.ism.doctype.shop_action_item.shop_action_item import (
 	create_shop_action_item as _create_shop_action_item_impl,
 	resolve_action_item as _resolve_action_item_impl,
 )
+from ism.permissions import require_manager_or_advisor
 
 
 def _action_item_urls(
@@ -88,6 +89,7 @@ def fetch_tesla_manual(
 	"""Fetch and parse a Tesla Service Manual procedure URL with optional compatibility check."""
 	import ism.api.agent as agent_mod
 
+	require_manager_or_advisor()
 	frappe.has_permission("Service Package", "read", throw=True)
 	url = require_str(url, "URL")
 	repair_order = optional_str(repair_order, "Repair Order")
@@ -140,6 +142,7 @@ def list_shop_action_items(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""List Shop Action Items filtered by status, reference document, or category."""
+	require_manager_or_advisor()
 	frappe.has_permission("Shop Action Item", "read", throw=True)
 	status = optional_str(status, "Status")
 	reference_doctype = optional_str(reference_doctype, "Reference DocType")
@@ -227,6 +230,7 @@ def create_shop_action_item(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create a Shop Action Item escalation for shop floor discrepancies, shortages, or safety flags."""
+	require_manager_or_advisor()
 	frappe.has_permission("Shop Action Item", "create", throw=True)
 	title = require_str(title, "title")
 	category = optional_str(category, "Category") or "Shop Floor Discrepancy"
@@ -293,6 +297,7 @@ def sync_action_item_state(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Snooze, dismiss, or reopen a deduplicated Shop Action Item across manager workstations."""
+	require_manager_or_advisor()
 	frappe.has_permission("Shop Action Item", "write", throw=True)
 	dedup_key = require_str(dedup_key, "dedup_key")
 	action_norm = require_str(action, "action").lower()
@@ -391,6 +396,7 @@ def resolve_shop_action_item(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Resolve an open Shop Action Item with resolution notes."""
+	require_manager_or_advisor()
 	action_item = require_str(action_item, "Shop Action Item")
 	resolution_notes = optional_str(resolution_notes, "Resolution Notes")
 	frappe.has_permission("Shop Action Item", "write", throw=True)
@@ -442,6 +448,7 @@ def decode_vehicle_vin(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Decode a 17-character Tesla VIN offline and return specs and manual URL."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	vin = optional_str(vin, "VIN") or ""
 	month_str = optional_str(manufactured_month, "Manufactured Month")
@@ -482,6 +489,7 @@ def search_vehicles(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Search Repair Vehicles by VIN, license plate, model, generation, or linked customer."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	query = optional_str(query, "Query")
 	customer = optional_str(customer, "Customer")
@@ -524,6 +532,7 @@ def get_vehicle_intelligence(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Return decoded VIN specs, owners, Repair Order history, and open deferred services for a vehicle."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	frappe.has_permission("Repair Order", "read", throw=True)
 	vehicle = require_str(vehicle, "Repair Vehicle")
@@ -558,6 +567,7 @@ def link_vehicle_customer(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Link or update a primary or secondary customer owner on a Repair Vehicle."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "write", throw=True)
 	frappe.has_permission("Customer", "read", throw=True)
 	vehicle = require_str(vehicle, "Repair Vehicle")
@@ -600,6 +610,7 @@ def list_inspection_templates(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""List vehicle check-in inspection templates with item counts."""
+	require_manager_or_advisor()
 	frappe.has_permission("Inspection Template", "read", throw=True)
 	res = _list_inspection_templates_impl(include_inactive=coerce_bool(include_inactive))
 	templates = res.get("templates") or []
@@ -629,6 +640,7 @@ def get_inspection_template(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Retrieve an Inspection Template and its ordered checklist items."""
+	require_manager_or_advisor()
 	frappe.has_permission("Inspection Template", "read", throw=True)
 	template_name = optional_str(template_name, "Inspection Template")
 	if template_name:
@@ -664,6 +676,7 @@ def apply_inspection_template(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Apply an Inspection Template's checklist items onto a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	repair_order = ro.name
 	template_name = optional_str(template_name, "Inspection Template")
@@ -701,6 +714,7 @@ def get_check_in_inspection(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Return current check-in inspection items and summary counts for a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="read")
 	repair_order = ro.name
 	res = _get_check_in_inspection_impl(repair_order=repair_order)
@@ -732,6 +746,7 @@ def record_check_in_inspection(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Record or update check-in intake fields and inspection findings on a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	repair_order = ro.name
 	template_name = optional_str(template_name, "Inspection Template")

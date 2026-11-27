@@ -11,6 +11,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
+
 DEFAULT_INSPECTION_TEMPLATE = "Standard Vehicle Walkaround"
 VALID_INSPECTION_STATUSES = ("Pending", "Pass", "Attention", "Fail", "N/A")
 _MAX_INSPECTION_PHOTO_BYTES = 5 * 1024 * 1024
@@ -127,6 +129,7 @@ def apply_inspection_template(
 ) -> dict:
 	"""Apply an Inspection Template's checklist items onto Repair Order.inspection_items."""
 	ro = _get_repair_order(repair_order, "write")
+	assert_ro_not_terminal(ro, _("apply inspection template"))
 	frappe.has_permission("Inspection Template", "read", throw=True)
 	if template_name is not None and not isinstance(template_name, str):
 		frappe.throw(_("Inspection Template name must be a string."))
@@ -178,6 +181,7 @@ def record_check_in_inspection(
 	)
 
 	ro = _get_repair_order(repair_order, "write")
+	assert_ro_not_terminal(ro, _("record check-in inspection"))
 	if template_name is not None and not isinstance(template_name, str):
 		frappe.throw(_("Inspection Template name must be a string."))
 	if customer_concern is not None and not isinstance(customer_concern, str):

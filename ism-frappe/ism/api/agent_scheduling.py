@@ -42,7 +42,7 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
-from ism.permissions import is_manager_or_advisor
+from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import (
 	NON_BLOCKING_ENTRY_STATUSES,
 	ShopCapacityWindow,
@@ -249,6 +249,8 @@ def find_available_slots(
 	"""Query dual-resource capacity for available booking slots across shop operating hours."""
 	import ism.api.agent as agent_mod
 
+	require_manager_or_advisor()
+
 	frappe.has_permission("Schedule Entry", "read", throw=True)
 	frappe.has_permission("Service Bay", "read", throw=True)
 	repair_order = optional_str(repair_order, "Repair Order")
@@ -391,6 +393,7 @@ def book_appointment(
 	"""Allocate a linked or standalone Schedule Entry and broadcast ambient realtime update."""
 	import ism.api.agent as agent_mod
 
+	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "create", throw=True)
 	repair_order = optional_str(repair_order, "Repair Order")
 	service_bay = optional_str(service_bay, "Service Bay")
@@ -504,6 +507,7 @@ def reschedule_appointment(
 	clear_bay: Any = False,
 ) -> Dict[str, Any]:
 	"""Move an existing Schedule Entry to a new date, time, bay, or technician with capacity checks."""
+	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "write", throw=True)
 	schedule_entry = require_str(schedule_entry, "Schedule Entry")
 	scheduled_date = optional_str(scheduled_date, "Scheduled Date")
@@ -623,6 +627,7 @@ def intake_and_find_slots(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Composite intake endpoint: create Draft Estimate quote and return candidate booking slots."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Order", "create", throw=True)
 	frappe.has_permission("Schedule Entry", "read", throw=True)
 	frappe.has_permission("Service Bay", "read", throw=True)
@@ -713,6 +718,7 @@ def update_appointment_status(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Transition a Schedule Entry status and push a single ambient calendar refresh."""
+	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "write", throw=True)
 	schedule_entry = require_str(schedule_entry, "Schedule Entry")
 	status = require_str(status, "Status")
@@ -757,6 +763,7 @@ def create_ro_from_appointment(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Convert a pre-intake or diagnostic Schedule Entry into a Checked In Repair Order."""
+	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "write", throw=True)
 	frappe.has_permission("Repair Order", "create", throw=True)
 	schedule_entry = require_str(schedule_entry, "Schedule Entry")
@@ -802,6 +809,7 @@ def estimate_duration(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Estimate probabilistic shop duration (log-normal + Fenton-Wilkinson) for an RO or operations list."""
+	require_manager_or_advisor()
 	repair_order = optional_str(repair_order, "Repair Order")
 	if not repair_order and not operations:
 		frappe.throw(_("Provide either repair_order or operations."), frappe.ValidationError)
@@ -840,13 +848,19 @@ def estimate_duration(
 @frappe.whitelist()
 def get_shop_floor_status(date: Optional[str] = None, include_summary: Any = False) -> Dict[str, Any]:
 	"""Executive query summarizing bay occupancy, active tech pool, and active Repair Orders."""
+	require_manager_or_advisor()
 	frappe.has_permission("Service Bay", "read", throw=True)
 	frappe.has_permission("Schedule Entry", "read", throw=True)
 	frappe.has_permission("Repair Order", "read", throw=True)
 	raw_date = optional_str(date, "Date")
 	target_date = normalize_date(raw_date) if raw_date else today()
 
-	bays = frappe.get_list("Service Bay", filters={"is_active": 1}, fields=["name", "description"])
+	bays = frappe.get_list(
+		"Service Bay",
+		filters={"is_active": 1},
+		fields=["name", "description"],
+		limit_page_length=0,
+	)
 	techs = get_active_technicians(target_date)
 	active_techs = [t for t in techs if not t.get("on_leave")]
 
@@ -864,12 +878,14 @@ def get_shop_floor_status(date: Optional[str] = None, include_summary: Any = Fal
 			"status",
 		],
 		order_by="scheduled_time asc, name asc",
+		limit_page_length=0,
 	)
 
 	active_ros = frappe.get_list(
 		"Repair Order",
 		filters={"status": ["in", ["Authorized - In Progress", "Waiting on Parts", "Pending Authorization"]]},
 		fields=["name", "customer", "vehicle", "vehicle_display", "status", "approval_status", "vehicle_location"],
+		limit_page_length=0,
 	)
 	if active_ros:
 		from ism.utils.vehicle_display import get_vehicle_display_map
@@ -936,6 +952,7 @@ def get_shop_floor_status(date: Optional[str] = None, include_summary: Any = Fal
 @frappe.whitelist()
 def get_tech_overview(date: Optional[str] = None, include_summary: Any = False) -> Dict[str, Any]:
 	"""Return daily technician workload, shift windows, tier/fairness ledger, and bottleneck analysis."""
+	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "read", throw=True)
 	frappe.has_permission("Service Bay", "read", throw=True)
 	raw_date = optional_str(date, "Date")
@@ -1009,9 +1026,7 @@ def rebalance_schedule_day(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Preview or apply soft-assignment rebalancing for unlocked Schedule Entries on target_date."""
-	user = (getattr(frappe.session, "user", None) or "").strip()
-	if not user or user == "Guest" or not is_manager_or_advisor(user):
-		frappe.throw(_("You do not have permission to rebalance schedules."), frappe.PermissionError)
+	require_manager_or_advisor(_("You do not have permission to rebalance schedules."))
 	frappe.has_permission("Schedule Entry", "write", throw=True)
 
 	raw_date = optional_str(target_date, "target_date")
@@ -1056,6 +1071,7 @@ def rebalance_schedule_day(
 @frappe.whitelist()
 def get_unscheduled_services(repair_order: str, include_summary: Any = False) -> Dict[str, Any]:
 	"""Return approved services on a Repair Order that lack a scheduled bay allocation."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="read")
 	repair_order = ro.name
 	frappe.has_permission("Schedule Entry", "read", throw=True)

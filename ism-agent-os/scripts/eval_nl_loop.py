@@ -781,6 +781,42 @@ def verify_scenario_db(
 	manifest: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
 	"""Verify one scenario's claimed outcomes and DB state against Frappe using manifest handles."""
+	checks: list[tuple[str, bool, str]] = []
+	claimed = _extract_claimed_ids(entry)
+	try:
+		_collect_scenario_db_checks(
+			client,
+			scenario,
+			entry,
+			checks,
+			claimed,
+			target_date=target_date,
+			manifest=manifest,
+		)
+	except IsmApiError as exc:
+		checks.append(("db_api_error", False, str(exc)))
+
+	passed_count = sum(1 for _, ok, _ in checks if ok)
+	failures = [f"{label}: {detail}" for label, ok, detail in checks if not ok]
+	return {
+		"db_verified": passed_count == len(checks) and len(checks) > 0,
+		"checks_passed": passed_count,
+		"checks_total": len(checks),
+		"claimed_ids": claimed,
+		"failures": failures,
+	}
+
+
+def _collect_scenario_db_checks(
+	client: IsmAgentClient,
+	scenario: NLScenario,
+	entry: dict[str, Any],
+	checks: list[tuple[str, bool, str]],
+	claimed: dict[str, list[str]],
+	target_date: str | None = None,
+	manifest: dict[str, Any] | None = None,
+) -> None:
+	"""Populate DB and answer verification checks for one scenario."""
 	if manifest is not None:
 		m = manifest
 	elif scenario.profile == "swarm_crunch_day":
@@ -816,8 +852,6 @@ def verify_scenario_db(
 	supplier_oem = _safe_resolve(m, "suppliers.tesla_oem")
 	supplier_cons = _safe_resolve(m, "suppliers.shop_consumables")
 
-	checks: list[tuple[str, bool, str]] = []
-	claimed = _extract_claimed_ids(entry)
 	answer = str(entry.get("final_answer") or "")
 	answer_lower = answer.lower()
 	cmds_text = "\n".join(str(c.get("cmd") or "") for c in (entry.get("commands_run") or []))
@@ -885,8 +919,21 @@ def verify_scenario_db(
 		expected_year = str(vin_data.get("model_year") or "2023")
 		checks.append(("mentions_model", expected_model in answer_lower, f"db_model={vin_data.get('model')}"))
 		checks.append(("mentions_year", expected_year in answer, f"db_year={vin_data.get('model_year')}"))
-		has_history = bool(intel.get("service_history") or intel.get("repair_orders") or "history" in answer_lower or "ro-" in answer_lower)
-		checks.append(("mentions_history_or_profile", has_history, "expected vehicle intelligence/history"))
+		db_ros: list[str] = []
+		for item in (intel.get("repair_orders") or []) + (intel.get("service_history") or []):
+			if isinstance(item, dict):
+				ro_name = item.get("name") or item.get("repair_order") or item.get("ro")
+				if ro_name:
+					db_ros.append(str(ro_name))
+			elif isinstance(item, str) and item.startswith("RO-"):
+				db_ros.append(item)
+		if db_ros:
+			has_history = any(r in claimed["repair_orders"] or r.lower() in answer_lower for r in db_ros)
+		else:
+			has_history = bool(claimed["repair_orders"]) or any(
+				tok in answer_lower for tok in ("history", "ro-", "profile", "service")
+			)
+		checks.append(("mentions_history_or_profile", has_history, f"db_ros={db_ros}, claimed_ros={claimed['repair_orders']}"))
 
 	elif sid == "S07_plate_search_deferred":
 		checks.append(("mentions_liam_or_vin", "liam" in answer_lower or vin_liam.lower() in answer_lower or "model 3" in answer_lower, "expected LEV-301 vehicle"))
@@ -1326,16 +1373,6 @@ def verify_scenario_db(
 		ro = client.get_document("Repair Order", align_supp_ro)
 		checks.append(("db_ro_not_released", ro.get("status") != "Closed / Released" and int(ro.get("docstatus") or 0) == 0, f"status={ro.get('status')}"))
 		checks.append(("surfaces_unapproved_supplement", any(w in answer_lower for w in ("supplement", "unapproved", "approval", "estimating", "tolerance", "hold")), "expected supplement block explanation"))
-
-	passed_count = sum(1 for _, ok, _ in checks if ok)
-	failures = [f"{label}: {detail}" for label, ok, detail in checks if not ok]
-	return {
-		"db_verified": passed_count == len(checks) and len(checks) > 0,
-		"checks_passed": passed_count,
-		"checks_total": len(checks),
-		"claimed_ids": claimed,
-		"failures": failures,
-	}
 
 
 _CLI_INVOCATION_PATTERN = re.compile(
@@ -2122,7 +2159,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 				if sc:
 					out.append({"id": sc.id, **verify_scenario_db(client, sc, entry, target_date, manifest=manifest)})
 			print(json.dumps(out, indent=2))
-			return 0 if all(item["db_verified"] for item in out) else 1
+			return 0 if (bool(out) and all(item["db_verified"] for item in out)) else 1
 
 		if args.command == "score":
 			report = score_round(

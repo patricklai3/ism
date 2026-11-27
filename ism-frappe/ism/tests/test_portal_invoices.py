@@ -431,3 +431,87 @@ class TestPortalInvoices(ISMTestCase):
 			with self.assertRaises(frappe.TooManyRequestsError):
 				download_invoice_pdf(ro.name)
 			self.assertEqual(mock_render_session.call_count, 2)
+
+	def test_email_invoice_copy_skips_pdf_render_when_quota_exhausted(self):
+		"""CH-912: Exhausted email quota short-circuits before _render_pdf_for_invoice, and endpoint enforces PDF RL."""
+		from ism.api.portal import email_invoice_copy
+
+		ro = self._create_ro()
+		si = self._create_sales_invoice(rate=140.0, submit=True)
+		ro.db_set("sales_invoice", si.name, update_modified=False)
+
+		# 1. Per-recipient email quota exhausted -> _render_pdf_for_invoice NOT called on 2nd attempt
+		clear_email_rate_limits()
+		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 1)
+		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 10)
+		frappe.clear_cache(doctype="ISM Settings")
+
+		with (
+			patch(
+				"ism.portal.invoices._render_pdf_for_invoice",
+				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),
+			) as mock_render,
+			patch("frappe.sendmail") as mock_sendmail,
+		):
+			r1 = email_sales_invoice_copy(
+				ro.name, recipient_email="quota-rcpt@example.com", client_ip="198.51.100.11"
+			)
+			r2 = email_sales_invoice_copy(
+				ro.name, recipient_email="quota-rcpt@example.com", client_ip="198.51.100.12"
+			)
+
+		self.assertTrue(r1["success"])
+		self.assertFalse(r2["success"])
+		self.assertTrue(r2["rate_limited"])
+		self.assertGreater(r2["retry_after_seconds"], 0)
+		self.assertEqual(r2["error_code"], "RATE_LIMITED")
+		self.assertEqual(mock_sendmail.call_count, 1)
+		self.assertEqual(mock_render.call_count, 1)
+
+		# 2. Per-IP email quota exhausted -> _render_pdf_for_invoice NOT called on 2nd attempt
+		clear_email_rate_limits()
+		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 10)
+		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 1)
+		frappe.clear_cache(doctype="ISM Settings")
+
+		with (
+			patch(
+				"ism.portal.invoices._render_pdf_for_invoice",
+				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),
+			) as mock_render_ip,
+			patch("frappe.sendmail") as mock_sendmail_ip,
+		):
+			ip1 = email_sales_invoice_copy(
+				ro.name, recipient_email="quota-ip1@example.com", client_ip="198.51.100.21"
+			)
+			ip2 = email_sales_invoice_copy(
+				ro.name, recipient_email="quota-ip2@example.com", client_ip="198.51.100.21"
+			)
+
+		self.assertTrue(ip1["success"])
+		self.assertFalse(ip2["success"])
+		self.assertTrue(ip2["rate_limited"])
+		self.assertGreater(ip2["retry_after_seconds"], 0)
+		self.assertEqual(ip2["error_code"], "RATE_LIMITED")
+		self.assertEqual(mock_sendmail_ip.call_count, 1)
+		self.assertEqual(mock_render_ip.call_count, 1)
+
+		# 3. API endpoint enforces _enforce_invoice_pdf_rate_limit before calling email_sales_invoice_copy
+		clear_portal_auth_rate_limits()
+		fake_session = frappe._dict(session_id="sess-email-pdf-rl", customer=self.customer.name)
+		with (
+			patch("ism.api.portal._INVOICE_PDF_IP_LIMIT", 1),
+			patch("ism.api.portal._INVOICE_PDF_SESSION_LIMIT", 10),
+			patch("ism.api.portal.require_portal_session", return_value=fake_session),
+			patch("ism.api.portal.assert_session_owns_ro"),
+			patch("ism.api.portal.get_client_ip", return_value="198.51.100.31"),
+			patch(
+				"ism.api.portal.email_sales_invoice_copy",
+				return_value={"success": True, "message": "ok"},
+			) as mock_email_copy,
+		):
+			ok = email_invoice_copy(ro.name)
+			self.assertTrue(ok["success"])
+			with self.assertRaises(frappe.TooManyRequestsError):
+				email_invoice_copy(ro.name)
+			self.assertEqual(mock_email_copy.call_count, 1)

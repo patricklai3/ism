@@ -39,6 +39,7 @@ _PAYMENT_RATE_LIMITS = {
 	"summary": {"ip": 60, "ro": 30},
 	"charge": {"ip": 20, "ro": 10},
 }
+_WEBHOOK_RATE_LIMIT_PER_MIN = 300
 _DISALLOWED_AMOUNT_KEYS = frozenset({"amount", "amount_cents"})
 
 
@@ -66,15 +67,40 @@ def _increment_rate_limit_key(
 	limit: int,
 	window_sec: int = _PAYMENT_RATE_LIMIT_WINDOW_SEC,
 ) -> None:
-	"""Increment a Redis-backed rate-limit counter and throw TooManyRequestsError when exceeded."""
+	"""Increment a Redis-backed rate-limit counter atomically and throw TooManyRequestsError when exceeded."""
 	cache = frappe.cache()
-	current = cint(cache.get_value(cache_key) or 0) + 1
-	cache.set_value(cache_key, current, expires_in_sec=window_sec)
+	full_key = cache.make_key(cache_key) if hasattr(cache, "make_key") else cache_key
+	if hasattr(cache, "incr"):
+		current = int(cache.incr(full_key))
+		if current == 1 and hasattr(cache, "expire"):
+			cache.expire(full_key, window_sec)
+	else:
+		current = cint(cache.get_value(cache_key) or 0) + 1
+		cache.set_value(cache_key, current, expires_in_sec=window_sec)
 	if current > limit:
 		frappe.throw(
 			_("Too many payment requests. Please wait a moment and try again."),
 			frappe.TooManyRequestsError,
 		)
+
+
+def _check_square_webhook_rate_limit(client_ip: str) -> bool:
+	"""Enforce a per-IP per-minute sanity rate limit on Square webhooks using atomic Redis INCR + EXPIRE."""
+	cache = frappe.cache()
+	key = f"{_PAYMENT_RATE_LIMIT_PREFIX}:webhook:ip:{client_ip}"
+	try:
+		full_key = cache.make_key(key) if hasattr(cache, "make_key") else key
+		if hasattr(cache, "incr"):
+			count = int(cache.incr(full_key))
+			if count == 1 and hasattr(cache, "expire"):
+				cache.expire(full_key, _PAYMENT_RATE_LIMIT_WINDOW_SEC)
+		else:
+			count = cint(cache.get_value(key) or 0) + 1
+			cache.set_value(key, count, expires_in_sec=_PAYMENT_RATE_LIMIT_WINDOW_SEC)
+		return count <= _WEBHOOK_RATE_LIMIT_PER_MIN
+	except Exception:
+		# Never drop verified Square webhooks if Redis has a transient blip.
+		return True
 
 
 def _enforce_guest_payment_rate_limit(
@@ -156,7 +182,7 @@ def _validate_guest_approval_token(repair_order: str, approval_token: str | None
 
 
 def _authenticate_summary_caller(repair_order: str, approval_token: str | None) -> str:
-	"""Authenticate summary caller as either authorized staff (RO read) or valid guest token holder."""
+	"""Authenticate summary caller as either authorized payment staff or valid guest token holder."""
 	user = frappe.session.user or "Guest"
 	if user == "Guest":
 		_enforce_guest_payment_rate_limit("summary", repair_order=repair_order)
@@ -167,24 +193,16 @@ def _authenticate_summary_caller(repair_order: str, approval_token: str | None) 
 		frappe.throw(_("Repair Order is required."), frappe.ValidationError)
 
 	user_roles = set(frappe.get_roles(user))
-	has_staff_role = bool(STAFF_PAYMENT_ROLES.intersection(user_roles))
-	if not has_staff_role:
-		ro_name = repair_order.strip()
-		has_read = (
-			frappe.has_permission("Repair Order", ptype="read", doc=ro_name, user=user)
-			if frappe.db.exists("Repair Order", ro_name)
-			else frappe.has_permission("Repair Order", ptype="read", user=user)
+	if user != "Administrator" and not STAFF_PAYMENT_ROLES.intersection(user_roles):
+		frappe.throw(
+			_("You do not have permission to view this Repair Order's payment summary."),
+			frappe.PermissionError,
 		)
-		if not has_read:
-			frappe.throw(
-				_("You do not have permission to view this Repair Order's payment summary."),
-				frappe.PermissionError,
-			)
 	return user
 
 
 def _authenticate_charge_caller(repair_order: str, approval_token: str | None) -> tuple[str, str]:
-	"""Authenticate charge caller as authorized staff (RO write / staff role) or valid guest token holder.
+	"""Authenticate charge caller as authorized payment staff or valid guest token holder.
 
 	Returns (initiated_by, client_ip).
 	"""
@@ -198,19 +216,11 @@ def _authenticate_charge_caller(repair_order: str, approval_token: str | None) -
 		frappe.throw(_("Repair Order is required."), frappe.ValidationError)
 
 	user_roles = set(frappe.get_roles(user))
-	has_staff_role = bool(STAFF_PAYMENT_ROLES.intersection(user_roles))
-	if not has_staff_role:
-		ro_name = repair_order.strip()
-		has_write = (
-			frappe.has_permission("Repair Order", ptype="write", doc=ro_name, user=user)
-			if frappe.db.exists("Repair Order", ro_name)
-			else frappe.has_permission("Repair Order", ptype="write", user=user)
+	if user != "Administrator" and not STAFF_PAYMENT_ROLES.intersection(user_roles):
+		frappe.throw(
+			_("You do not have permission to submit payments for this Repair Order."),
+			frappe.PermissionError,
 		)
-		if not has_write:
-			frappe.throw(
-				_("You do not have permission to submit payments for this Repair Order."),
-				frappe.PermissionError,
-			)
 	return (user, _get_payment_client_ip())
 
 
@@ -334,6 +344,11 @@ def square_webhook() -> dict[str, Any]:
 	"""Square webhook receiver verifying raw-body HMAC-SHA256 signature and dispatching normalized events."""
 	if not hasattr(frappe.local, "response") or frappe.local.response is None:
 		frappe.local.response = frappe._dict()
+
+	client_ip = _get_payment_client_ip()
+	if not _check_square_webhook_rate_limit(client_ip):
+		frappe.local.response["http_status_code"] = 429
+		return {"status": "rate_limited"}
 
 	req = getattr(frappe.local, "request", None)
 	raw_body = req.get_data(as_text=False) if req is not None else b""

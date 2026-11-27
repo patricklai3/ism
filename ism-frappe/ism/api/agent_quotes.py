@@ -9,11 +9,10 @@ from urllib.parse import quote
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_url, now_datetime, time_diff_in_hours, today
+from frappe.utils import cint, flt, get_datetime, get_url, now_datetime, today
 
 from ism.api._validation import (
 	coerce_bool,
-	escape_like,
 	get_active_company,
 	optional_flt,
 	optional_str,
@@ -30,31 +29,33 @@ from ism.api.agent_serializers import (
 from ism.api.approval import send_approval_request
 from ism.api.estimation_service import estimate_repair_order
 from ism.ism.doctype.repair_order.fulfillment import (
+	SESSION_OPEN,
+	_close_time_log_row,
 	_maybe_send_ready_for_pickup_sms,
 	_publish_ro_execution_updated,
+	_resolve_pickup_technician,
 	assert_ro_in_bay_for_service_completion,
 	complete_linked_schedule_entries,
+	rollup_ro_total_bay_hours,
 )
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.ism.doctype.repair_order.repair_order import (
 	_get_default_labor_rate,
-	build_service_package_row_fields,
 	get_deferred_services_for_vehicle,
 )
+from ism.permissions import require_manager_or_advisor
+from ism.utils.agent_quotes_helpers import (
+	_SERVICE_HOURS_ALIASES,
+	_SERVICE_TITLE_ALIASES,  # noqa: F401
+	_build_service_row,
+	_coerce_service_list,
+	_first_present,
+	_normalize_service_row_targets,
+	_parse_checkout_payments,
+	_resolve_and_validate_parts,
+	_resolve_service_package_name,  # noqa: F401
+)
 
-_SERVICE_TITLE_ALIASES: Tuple[str, ...] = (
-	"service_title",
-	"title",
-	"name",
-	"service_name",
-	"service",
-	"operation",
-)
-_SERVICE_HOURS_ALIASES: Tuple[str, ...] = (
-	"labor_hours",
-	"custom_frt",
-	"hours",
-	"frt",
-)
 _TERMINAL_RO_STATUSES: Tuple[str, ...] = (
 	"Billed / Paid",
 	"Closed / Released",
@@ -301,262 +302,6 @@ def _resolve_vehicle(
 		raise
 
 
-def _resolve_and_validate_parts(raw_parts: Any) -> List[Dict[str, Any]]:
-	"""Validate part item_codes against Item master (resolving part_number aliases when unambiguous)."""
-	frappe.has_permission("Item", "read", throw=True)
-	parsed = parse_json_arg(raw_parts, [], label="parts") if isinstance(raw_parts, str) else raw_parts
-	if not parsed:
-		return []
-	if isinstance(parsed, dict):
-		parsed = [parsed]
-	if not isinstance(parsed, list):
-		frappe.throw(_("Service parts must be a list of part dicts."), frappe.ValidationError)
-
-	resolved: List[Dict[str, Any]] = []
-	for entry in parsed:
-		if not isinstance(entry, dict):
-			frappe.throw(_("Each service part entry must be a dict."), frappe.ValidationError)
-		part = dict(entry)
-		code = str(part.get("item_code") or "").strip()
-		if not code:
-			frappe.throw(_("Each part entry must include 'item_code'."), frappe.ValidationError)
-		if not frappe.db.exists("Item", code):
-			matched = frappe.get_list("Item", filters={"oem_part_number": code}, pluck="name", limit=2)
-			if not matched:
-				escaped_code = escape_like(code.upper())
-				matched = frappe.get_list(
-					"Item",
-					filters={"name": ["like", f"%-{escaped_code}-%"]},
-					pluck="name",
-					limit=2,
-				)
-			if len(matched) == 1:
-				part["item_code"] = matched[0]
-			elif len(matched) > 1:
-				frappe.throw(
-					_("Multiple Items match part number '{0}': {1}. Specify exact item_code.").format(
-						code, ", ".join(matched)
-					),
-					frappe.ValidationError,
-				)
-			else:
-				frappe.throw(
-					_("Item '{0}' does not exist in catalog. Ingest or create it first.").format(code),
-					frappe.ValidationError,
-				)
-		frappe.get_cached_doc("Item", part["item_code"]).check_permission("read")
-		resolved.append(part)
-	return resolved
-
-
-def _resolve_service_package_name(
-	raw_name: Optional[str],
-	vehicle_doc: Any = None,
-) -> Optional[str]:
-	if not raw_name or not isinstance(raw_name, str):
-		return None
-	cleaned = raw_name.strip()
-	if not cleaned:
-		return None
-	exact_name = frappe.db.get_value("Service Package", {"name": cleaned}, "name")
-	candidates = frappe.db.get_all(
-		"Service Package",
-		filters={"package_name": cleaned},
-		fields=[
-			"name",
-			"applicable_model",
-			"applicable_generation",
-			"applicable_year_from",
-			"applicable_year_to",
-		],
-	)
-	if exact_name and (not vehicle_doc or len(candidates) <= 1):
-		return exact_name
-	if not candidates:
-		return exact_name
-	if len(candidates) == 1:
-		return candidates[0]["name"]
-
-	if vehicle_doc is not None:
-		from ism.scheduling.bookable_catalog import is_package_eligible_for_vehicle
-
-		v_model = getattr(vehicle_doc, "model", None) or (vehicle_doc.get("model") if isinstance(vehicle_doc, dict) else None)
-		v_year = getattr(vehicle_doc, "model_year", None) or (vehicle_doc.get("model_year") if isinstance(vehicle_doc, dict) else None)
-		v_gen = getattr(vehicle_doc, "vehicle_generation", None) or (vehicle_doc.get("vehicle_generation") if isinstance(vehicle_doc, dict) else None)
-		v_month = getattr(vehicle_doc, "manufactured_month", None) or (vehicle_doc.get("manufactured_month") if isinstance(vehicle_doc, dict) else None)
-
-		pkg_names = [c["name"] for c in candidates]
-		compat_by_parent: Dict[str, List[Dict[str, Any]]] = {}
-		for crow in frappe.get_all(
-			"Service Package Generation",
-			filters={"parenttype": "Service Package", "parent": ["in", pkg_names]},
-			fields=["parent", "applicable_model", "generation_name", "year_from", "month_from", "year_to", "month_to"],
-		):
-			compat_by_parent.setdefault(crow["parent"], []).append(crow)
-
-		best_score = -1
-		best_name = None
-		for cand in candidates:
-			cand_with_compat = dict(cand, generation_compatibility=compat_by_parent.get(cand["name"], []))
-			if not is_package_eligible_for_vehicle(
-				cand_with_compat,
-				vehicle_model=v_model,
-				vehicle_year=cint(v_year) or None,
-				vehicle_generation=v_gen,
-				manufactured_month=v_month,
-			):
-				continue
-			c_model = (cand.get("applicable_model") or "").strip()
-			c_gen = (cand.get("applicable_generation") or "").strip()
-			score = 1
-			if c_model and v_model and c_model == v_model:
-				score += 2
-			if c_gen:
-				score += 4
-			if v_gen and c_gen == v_gen:
-				score += 8
-			if score > best_score:
-				best_score = score
-				best_name = cand["name"]
-		if best_name:
-			return best_name
-
-	return exact_name or candidates[0]["name"]
-
-
-def _first_present(mapping: Dict[str, Any], keys: Tuple[str, ...], *, strip_str: bool = False) -> Any:
-	for key in keys:
-		val = mapping.get(key)
-		if isinstance(val, str):
-			if strip_str:
-				val = val.strip()
-			if not val.strip():
-				continue
-		if val is not None:
-			return val
-	return None
-
-
-def _coerce_service_list(raw_services: Any, label: str = "services") -> List[Any]:
-	"""Parse services/add_services into a list, handling single dicts cleanly and throwing on invalid JSON."""
-	if raw_services is None:
-		return []
-	if isinstance(raw_services, list):
-		return raw_services
-	if isinstance(raw_services, dict):
-		return [raw_services]
-	if isinstance(raw_services, str):
-		stripped = raw_services.strip()
-		if not stripped:
-			return []
-		parsed = parse_json_arg(stripped, [], label=label)
-		if isinstance(parsed, list):
-			return parsed
-		if isinstance(parsed, dict):
-			return [parsed]
-		if isinstance(parsed, str):
-			return [{"service_title": parsed}]
-		frappe.throw(_("{0} must be a list of service specifications.").format(label), frappe.ValidationError)
-	frappe.throw(_("{0} must be a list of service specifications.").format(label), frappe.ValidationError)
-
-
-def _build_service_row(
-	service_input: Any,
-	default_labor_rate: float,
-	company: Optional[str] = None,
-	vehicle_doc: Any = None,
-) -> Optional[Dict[str, Any]]:
-	"""Normalize a single service specification into a Repair Order Service row dict."""
-	if isinstance(service_input, str):
-		cleaned_input = service_input.strip()
-		if not cleaned_input:
-			return None
-		pkg_name = _resolve_service_package_name(cleaned_input, vehicle_doc=vehicle_doc)
-		if pkg_name:
-			frappe.has_permission("Service Package", "read", doc=pkg_name, throw=True)
-			pkg = frappe.get_doc("Service Package", pkg_name)
-			return build_service_package_row_fields(
-				pkg=pkg,
-				company=company,
-				default_labor_rate=default_labor_rate,
-			)
-		return {
-			"service_title": cleaned_input,
-			"labor_hours": 1.0,
-			"labor_rate": default_labor_rate,
-		}
-
-	if not isinstance(service_input, dict):
-		frappe.throw(_("Each service item must be a service name or dictionary."), frappe.ValidationError)
-
-	explicit_title = _first_present(service_input, _SERVICE_TITLE_ALIASES, strip_str=True)
-	explicit_hours = _first_present(service_input, _SERVICE_HOURS_ALIASES, strip_str=True)
-	pkg_lookup = optional_str(service_input.get("service_package"), "Service Package") or explicit_title
-	pkg_name = _resolve_service_package_name(pkg_lookup, vehicle_doc=vehicle_doc)
-
-	if pkg_name:
-		frappe.has_permission("Service Package", "read", doc=pkg_name, throw=True)
-		pkg = frappe.get_doc("Service Package", pkg_name)
-		s_data = build_service_package_row_fields(
-			pkg=pkg,
-			company=company,
-			default_labor_rate=default_labor_rate,
-		)
-		if explicit_title:
-			s_data["service_title"] = explicit_title
-		if service_input.get("service_position") is not None:
-			s_data["service_position"] = optional_str(service_input["service_position"], "Service Position") or "None"
-		if service_input.get("correction_code") is not None:
-			s_data["correction_code"] = optional_str(service_input["correction_code"], "Correction Code") or ""
-
-		has_explicit_flat = "is_flat_rate" in service_input and service_input.get("is_flat_rate") is not None
-		if has_explicit_flat:
-			s_data["is_flat_rate"] = 1 if coerce_bool(service_input["is_flat_rate"]) else 0
-
-		has_explicit_hours = explicit_hours is not None
-		if has_explicit_hours:
-			s_data["labor_hours"] = optional_flt(explicit_hours, "Labor Hours", non_negative=True, default=0.0)
-
-		has_explicit_rate = service_input.get("labor_rate") is not None
-		if has_explicit_rate:
-			s_data["labor_rate"] = optional_flt(
-				service_input["labor_rate"], "Labor Rate", non_negative=True, default=0.0
-			)
-
-		if has_explicit_hours or has_explicit_rate or (has_explicit_flat and not s_data.get("is_flat_rate")):
-			if not cint(s_data.get("is_flat_rate")):
-				s_data["labor_amount"] = flt(flt(s_data["labor_hours"]) * flt(s_data["labor_rate"]), 2)
-
-		if service_input.get("parts"):
-			validated_parts = _resolve_and_validate_parts(service_input["parts"])
-			s_data["parts"] = json.dumps(validated_parts)
-			s_data["parts_total"] = sum(
-				flt(p.get("amount") if p.get("amount") is not None else flt(p.get("qty", 1)) * flt(p.get("rate", 0)), 2)
-				for p in validated_parts
-			)
-		s_data["total_amount"] = flt(flt(s_data.get("labor_amount", 0)) + flt(s_data.get("parts_total", 0)), 2)
-		return s_data
-
-	hours_val = (
-		optional_flt(explicit_hours, "Labor Hours", non_negative=True, default=1.0)
-		if explicit_hours is not None
-		else 1.0
-	)
-	explicit_rate = optional_flt(service_input.get("labor_rate"), "Labor Rate", non_negative=True, default=None)
-	s_data: Dict[str, Any] = {
-		"service_title": str(explicit_title).strip() if explicit_title else "Service Operation",
-		"service_package": None,
-		"labor_hours": hours_val,
-		"labor_rate": explicit_rate if explicit_rate is not None else default_labor_rate,
-		"is_flat_rate": 1 if coerce_bool(service_input.get("is_flat_rate", 0)) else 0,
-		"service_position": optional_str(service_input.get("service_position"), "Service Position") or "None",
-	}
-	if service_input.get("parts"):
-		validated_parts = _resolve_and_validate_parts(service_input["parts"])
-		s_data["parts"] = json.dumps(validated_parts)
-	return s_data
-
-
 def _estimate_duration_minutes(ro: Any) -> int:
 	"""Estimate Repair Order duration in minutes with safe fallback."""
 	try:
@@ -586,6 +331,7 @@ def create_quote(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Create a new Repair Order in Draft Estimate state with server-computed totals."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Order", "create", throw=True)
 	cust_in = optional_str(customer_name, "customer_name") or optional_str(customer, "customer")
 	veh_in = optional_str(vehicle_identifier, "vehicle_identifier") or optional_str(vehicle, "vehicle")
@@ -797,6 +543,7 @@ def amend_quote(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Safely amend lines on an unapproved Repair Order in Draft Estimate state."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	if ro.status in _TERMINAL_RO_STATUSES:
 		frappe.throw(
@@ -897,6 +644,7 @@ def send_quote_for_approval(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Generate secure approval token and dispatch authorization link via approval service."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	repair_order = ro.name
 	medium = (optional_str(communication_medium, "Communication Medium") or "sms").lower()
@@ -969,6 +717,7 @@ def update_job_status(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Technician & Advisor 1-tap state transition enforcement with legal authorization locks."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	action_key = require_str(action, "Action").lower()
 	notes_str = optional_str(notes, "Notes")
@@ -977,6 +726,8 @@ def update_job_status(
 			_("Invalid action {0}. Valid actions are: start, hold, parts, park, complete.").format(action),
 			frappe.ValidationError,
 		)
+
+	assert_ro_not_terminal(ro, _("update job status"))
 
 	if ro.approval_status not in ["Approved", "Partially Approved"]:
 		frappe.throw(
@@ -992,35 +743,63 @@ def update_job_status(
 		ro.reload()
 		if notes_str:
 			ro.add_comment("Comment", notes_str)
-	else:
-		if action_key == "start":
-			ro.manual_parts_hold = 0
-			ro.status = "Authorized - In Progress"
-		elif action_key in ("hold", "parts"):
-			ro.manual_parts_hold = 1
+	elif action_key == "start":
+		ro.manual_parts_hold = 0
+		all_avail, deficit = ro._check_parts_stock_availability()
+		if not all_avail:
 			ro.status = "Waiting on Parts"
-		elif action_key == "complete":
-			validated_odo_out = _resolve_odometer_out(ro, odometer_out, "complete a Repair Order")
-			ro.manual_parts_hold = 0
-			ro.status = "Work Completed"
-			ro.odometer_out = validated_odo_out
-			ro.vehicle_location = "Completed / Parked in Lot"
-
+			ro.save()
+			parts_deficit = deficit
+		else:
+			if ro.status == "Work Completed":
+				ro.status = "Authorized - In Progress"
+			ro.pick_up_vehicle()
+			ro.reload()
+		if notes_str:
+			ro.add_comment("Comment", notes_str)
+	elif action_key in ("hold", "parts"):
+		ro.manual_parts_hold = 1
+		ro.status = "Waiting on Parts"
 		ro.save()
-		if action_key == "start":
-			if ro.status == "Waiting on Parts":
-				_all_avail, parts_deficit = ro._check_parts_stock_availability()
-			elif ro.status == "Authorized - In Progress":
-				stamp_updates: Dict[str, Any] = {"vehicle_location": "In Bay / Being Serviced"}
-				if not ro.picked_up_at:
-					stamp_updates["picked_up_at"] = now_datetime()
-				if not ro.picked_up_by:
-					stamp_updates["picked_up_by"] = frappe.session.user
-				ro.db_set(stamp_updates, update_modified=False)
-		elif action_key == "complete":
-			from ism.ism.doctype.repair_order.repair_order import complete_linked_schedule_entries
-
-			complete_linked_schedule_entries(ro.name)
+		if notes_str:
+			ro.add_comment("Comment", notes_str)
+	elif action_key == "complete":
+		validated_odo_out = _resolve_odometer_out(ro, odometer_out, "complete a Repair Order")
+		prev_status = ro.status
+		now = now_datetime()
+		ro.manual_parts_hold = 0
+		ro.odometer_out = validated_odo_out
+		ro.parked_at = now
+		ro.parked_by = frappe.session.user
+		open_rows = [r for r in (ro.time_logs or []) if r.session_status == SESSION_OPEN]
+		if open_rows:
+			for row in open_rows:
+				_close_time_log_row(ro, row, now)
+		elif ro.picked_up_at and not (ro.time_logs or []):
+			picked_dt = get_datetime(ro.picked_up_at)
+			legacy_actor = ro.picked_up_by or frappe.session.user
+			legacy_tech = _resolve_pickup_technician(ro, legacy_actor)
+			synthesized = ro.append(
+				"time_logs",
+				{
+					"technician": legacy_tech,
+					"actor_user": legacy_actor,
+					"from_time": picked_dt,
+					"session_status": SESSION_OPEN,
+					"raw_hours": 0.0,
+					"time_in_hours": 0.0,
+					"deducted_overlap_hours": 0.0,
+				},
+			)
+			_close_time_log_row(ro, synthesized, now)
+		rollup_ro_total_bay_hours(ro)
+		ro.status = "Work Completed"
+		ro.vehicle_location = "Completed / Parked in Lot"
+		ro.save()
+		complete_linked_schedule_entries(ro.name, ignore_permissions=True)
+		if prev_status != "Work Completed" and ro.status == "Work Completed":
+			_maybe_send_ready_for_pickup_sms(ro)
+		_publish_ro_execution_updated(ro, "park_complete")
 		if notes_str:
 			ro.add_comment("Comment", notes_str)
 
@@ -1051,31 +830,6 @@ def update_job_status(
 	)
 
 
-def _parse_checkout_payments(payments: Any) -> Optional[List[Dict[str, Any]]]:
-	"""Validate and normalize split-tender payments list for checkout_repair_order."""
-	if payments is None or (isinstance(payments, str) and not payments.strip()):
-		return None
-	parsed = parse_json_arg(payments, None, label="payments") if isinstance(payments, str) else payments
-	if not isinstance(parsed, list) or not parsed:
-		frappe.throw(_("payments must be a non-empty list of payment tender objects."), frappe.ValidationError)
-	normalized: List[Dict[str, Any]] = []
-	for idx, entry in enumerate(parsed, start=1):
-		if not isinstance(entry, dict):
-			frappe.throw(_("Each payments entry (#{0}) must be a dictionary.").format(idx), frappe.ValidationError)
-		pm = optional_str(entry.get("payment_method"), f"payments[{idx}].payment_method")
-		if not pm:
-			frappe.throw(_("payments[{0}].payment_method is required.").format(idx), frappe.MandatoryError)
-		amt = optional_flt(entry.get("amount"), f"payments[{idx}].amount", positive=True, default=None)
-		if amt is None:
-			frappe.throw(_("payments[{0}].amount must be a positive number.").format(idx), frappe.ValidationError)
-		item: Dict[str, Any] = {"payment_method": pm, "amount": flt(amt, 2)}
-		ref = optional_str(entry.get("reference_no"), f"payments[{idx}].reference_no")
-		if ref is not None:
-			item["reference_no"] = ref
-		normalized.append(item)
-	return normalized
-
-
 @frappe.whitelist()
 def record_ro_deposit(
 	repair_order: str,
@@ -1085,6 +839,7 @@ def record_ro_deposit(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Record a customer deposit payment against a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	deposit_amt = optional_flt(amount, "Amount", positive=True, default=None)
 	if deposit_amt is None:
@@ -1158,6 +913,7 @@ def checkout_repair_order(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Invoice, record payment, complete linked schedule entries, and release a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	parsed_payments = _parse_checkout_payments(payments)
 	payment_method = optional_str(payment_method, "Payment Method")
@@ -1238,32 +994,6 @@ def checkout_repair_order(
 			f"- **Invoice**: `{ro.sales_invoice or 'None'}` | **Payment Entry**: `{pe_name or 'None'}`"
 		),
 	)
-
-
-def _normalize_service_row_targets(
-	service_row_id: Optional[Union[str, List[str]]],
-	service_row_ids: Optional[Union[str, List[str]]],
-) -> List[str]:
-	raw = service_row_ids if service_row_ids is not None else service_row_id
-	if raw is None:
-		return []
-	if isinstance(raw, list):
-		return [str(r).strip() for r in raw if not isinstance(r, (dict, list, tuple, set, bool)) and str(r).strip()]
-	if isinstance(raw, str):
-		stripped = raw.strip()
-		if not stripped:
-			return []
-		if stripped.startswith(("[", "{")):
-			parsed = parse_json_arg(stripped, [], label="service_row_ids")
-			if not isinstance(parsed, list):
-				frappe.throw(_("service_row_ids JSON must be a list."), frappe.ValidationError)
-			return [
-				str(r).strip()
-				for r in parsed
-				if not isinstance(r, (dict, list, tuple, set, bool)) and str(r).strip()
-			]
-		return [part.strip() for part in stripped.split(",") if part.strip()]
-	frappe.throw(_("service_row_ids must be a list or string."), frappe.ValidationError)
 
 
 def execute_toggle_ro_services_completion(
@@ -1378,6 +1108,7 @@ def toggle_service_completion(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Toggle completion status on one or more approved service rows on a Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	targets = _normalize_service_row_targets(service_row_id, service_row_ids)
 	if not targets:
@@ -1425,6 +1156,7 @@ def add_supplement(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Add a mid-job supplemental finding/operation in Estimating status for customer re-approval."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	service_title = _require_str(service_title, "service_title")
 	category = optional_str(category, "Category") or "Maintenance"
@@ -1465,6 +1197,7 @@ def duplicate_service_for_opposite_side(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Duplicate an LH or RH symmetrical service operation for the opposite vehicle side."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	service_row_id = _require_str(service_row_id, "service_row_id")
 	res = ro.duplicate_service_for_opposite_side(service_row_id=service_row_id)
@@ -1493,6 +1226,7 @@ def get_deferred_services(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Retrieve open previously declined/deferred service recommendations for a vehicle or Repair Order."""
+	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	repair_order = optional_str(repair_order, "Repair Order")
 	vehicle = optional_str(vehicle, "Repair Vehicle")
@@ -1547,6 +1281,7 @@ def add_deferred_services(
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Add previously deferred service recommendations onto an existing Repair Order."""
+	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
 	if isinstance(deferred_items, str):
 		parsed = parse_json_arg(deferred_items, [], label="deferred_items")

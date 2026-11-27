@@ -2030,3 +2030,31 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertNotIn("License plate is required.", app_js)
 		self.assertIn("VEHICLE_CONFLICT", app_js)
 
+	def test_store_idempotent_booking_result_logs_warning_on_cache_failure(self) -> None:
+		"""CH-254: Cache write failure logs structured warning without raising or breaking booking commit."""
+		from unittest.mock import MagicMock, patch
+
+		from ism.booking.anti_abuse import store_idempotent_booking_result
+
+		failing_cache = MagicMock()
+		failing_cache.set_value.side_effect = RuntimeError("redis down")
+		mock_logger = MagicMock()
+
+		with (
+			patch("ism.booking.anti_abuse._cache_or_none", return_value=failing_cache),
+			patch("ism.booking.anti_abuse.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
+			store_idempotent_booking_result(
+				"idem-key-123",
+				phone_e164="+14165550199",
+				challenge_id="chal-999",
+				payload={"schedule_entry": "SE-TEST-001"},
+			)
+
+		mock_get_logger.assert_called_once_with("ism")
+		mock_logger.warning.assert_called_once()
+		warning_args, warning_kwargs = mock_logger.warning.call_args
+		self.assertIn("idempotency_cache_write_failed", warning_args[0])
+		self.assertTrue(warning_kwargs.get("exc_info"))
+		self.assertNotIn("+14165550199", str(warning_args))
+

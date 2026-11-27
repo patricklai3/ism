@@ -100,6 +100,7 @@ from ism.api.agent_scheduling import (
 	get_tech_overview as _get_tech_overview_impl,
 	get_unscheduled_services as _get_unscheduled_services_impl,
 	intake_and_find_slots as _intake_and_find_slots_impl,
+	rebalance_schedule_day as _rebalance_schedule_day_impl,
 	reschedule_appointment as _reschedule_appointment_impl,
 	update_appointment_status as _update_appointment_status_impl,
 )
@@ -179,6 +180,7 @@ __all__ = [
 	"list_shop_action_items",
 	"now_datetime",
 	"publish_health_snapshot",
+	"rebalance_schedule_day",
 	"receive_purchase_order",
 	"record_check_in_inspection",
 	"record_ro_deposit",
@@ -726,6 +728,7 @@ def checkout_repair_order(
 	odometer_out: Optional[int] = None,
 	payments: Optional[Union[List[Any], str]] = None,
 	confirm: Any = False,
+	phone_key_removed_confirmed: Any = False,
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
 	"""Invoice, record payment, complete linked schedule entries, and release a Repair Order."""
@@ -736,6 +739,7 @@ def checkout_repair_order(
 		odometer_out=odometer_out,
 		payments=payments,
 		confirm=confirm,
+		phone_key_removed_confirmed=phone_key_removed_confirmed,
 		include_summary=include_summary,
 	)
 
@@ -1275,5 +1279,19 @@ def apply_time_calibration(
 	return _apply_time_calibration_impl(
 		packages=packages,
 		overlap_groups=overlap_groups,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def rebalance_schedule_day(
+	target_date: str | None = None,
+	dry_run: Any = True,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Preview or apply soft-assignment rebalancing for unlocked Schedule Entries on target_date."""
+	return _rebalance_schedule_day_impl(
+		target_date=target_date,
+		dry_run=dry_run,
 		include_summary=include_summary,
 	)

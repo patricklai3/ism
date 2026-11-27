@@ -19,6 +19,7 @@ from ism.api.parts_stock import (
 	get_items_bin_stock_batch,
 )
 from ism.ism.doctype.repair_order.fulfillment import complete_linked_schedule_entries
+from ism.ism.doctype.repair_order.pricing import _is_customer_supplied_part
 from ism.utils.demo_mode import is_demo_mode
 
 _REOPEN_FROM_STATUSES = ("Billed / Paid", "Closed / Released")
@@ -110,8 +111,9 @@ def _resolve_billing_context(ro, approved_services: List[Any]) -> Dict[str, Any]
 		valid_parts = _parse_service_parts(s.parts)
 		parsed_parts_by_service[idx] = valid_parts
 		for p in valid_parts:
-			if p.get("item_code"):
-				part_codes.add(p["item_code"])
+			code = str(p.get("item_code") or "").strip()
+			if code:
+				part_codes.add(code)
 			if p.get("warehouse"):
 				part_whs.add(p["warehouse"])
 
@@ -526,14 +528,14 @@ def _validate_pre_checkout_stock(ro, approved_services: List[Any], ctx: Dict[str
 	required_by_pinned_bin: Dict[tuple[str, str, str], float] = {}
 	for idx, _service in enumerate(approved_services):
 		for p in ctx["parsed_parts_by_service"].get(idx, []):
-			item_code = p.get("item_code")
+			item_code = str(p.get("item_code") or "").strip()
 			if not item_code or item_code not in ctx["valid_items"]:
 				continue
 			if item_code not in ctx["stock_items"]:
 				continue
 			item_doc = frappe.get_cached_doc("Item", item_code)
 			source = p.get("part_source") or getattr(item_doc, "part_source", "OEM") or "OEM"
-			if str(source).strip() == "Customer Supplied":
+			if _is_customer_supplied_part(source):
 				continue
 			part_wh = p.get("warehouse")
 			wh = part_wh if (part_wh and part_wh in ctx["valid_warehouses"]) else ctx["default_warehouse"]
@@ -779,7 +781,18 @@ def _build_ro_sales_invoice(
 		existing_helper_items = set(
 			frappe.get_all(
 				"Item",
-				filters={"name": ["in", ["LABOR-STANDARD", "CUST-SUPPLIED-PART", "SHOP-SUPPLIES", "ENV-DISPOSAL-FEE"]]},
+				filters={
+					"name": [
+						"in",
+						[
+							"LABOR-STANDARD",
+							"CUST-SUPPLIED-PART",
+							"MISC-REPAIR-PART",
+							"SHOP-SUPPLIES",
+							"ENV-DISPOSAL-FEE",
+						],
+					]
+				},
 				pluck="name",
 			)
 		)
@@ -868,24 +881,44 @@ def _build_ro_sales_invoice(
 				service_gross += flt(labor_qty * labor_rate_val, 2)
 
 		for p in ctx["parsed_parts_by_service"].get(idx, []):
-			item_code = p.get("item_code")
-			if not item_code or item_code not in ctx["valid_items"]:
-				continue
-			item_doc = frappe.get_cached_doc("Item", item_code)
-			source = p.get("part_source") or getattr(item_doc, "part_source", "OEM") or "OEM"
-			part_name = p.get("item_name") or item_doc.item_name
-			qty = flt(p.get("qty", 1.0))
+			item_code = str(p.get("item_code") or "").strip()
+			if item_code and item_code in ctx["valid_items"]:
+				item_doc = frappe.get_cached_doc("Item", item_code)
+				source = p.get("part_source") or getattr(item_doc, "part_source", "OEM") or "OEM"
+				part_name = p.get("item_name") or item_doc.item_name
+				qty = flt(p.get("qty", 1.0))
 
-			if str(source).strip() == "Customer Supplied":
+				if _is_customer_supplied_part(source):
+					cust_item_code = _resolve_helper_item(
+						"CUST-SUPPLIED-PART",
+						"Customer Supplied Part",
+						unit_uom,
+					)
+					cust_row: dict[str, Any] = {
+						"item_name": f"{part_name} (Customer Supplied)",
+						"description": f"{part_name} [Customer Supplied]",
+						"qty": qty or 1.0,
+						"uom": unit_uom,
+						"rate": 0.0,
+						"income_account": ctx["default_income_account"],
+						"cost_center": ctx["default_cost_center"],
+					}
+					if cust_item_code:
+						cust_row["item_code"] = cust_item_code
+					si.append("items", cust_row)
+					continue
+			elif _is_customer_supplied_part(p.get("part_source")):
+				part_name = (p.get("item_name") or item_code or _("Customer Supplied Part")).strip()
+				qty = flt(p.get("qty", 1.0)) or 1.0
 				cust_item_code = _resolve_helper_item(
 					"CUST-SUPPLIED-PART",
 					"Customer Supplied Part",
 					unit_uom,
 				)
-				cust_row: Dict[str, Any] = {
+				cust_row = {
 					"item_name": f"{part_name} (Customer Supplied)",
 					"description": f"{part_name} [Customer Supplied]",
-					"qty": qty or 1.0,
+					"qty": qty,
 					"uom": unit_uom,
 					"rate": 0.0,
 					"income_account": ctx["default_income_account"],
@@ -894,6 +927,47 @@ def _build_ro_sales_invoice(
 				if cust_item_code:
 					cust_row["item_code"] = cust_item_code
 				si.append("items", cust_row)
+				continue
+			elif item_code:
+				frappe.throw(
+					_(
+						"Part '{0}' in service '{1}' references unknown Item '{2}'. "
+						"Please select a valid Item or clear the Item Code for an ad-hoc part."
+					).format(p.get("item_name") or item_code, s.service_title, item_code),
+					frappe.ValidationError,
+				)
+			else:
+				misc_item_code = _resolve_helper_item(
+					"MISC-REPAIR-PART",
+					"Miscellaneous Repair Part",
+					unit_uom,
+				)
+				part_name = (
+					str(p.get("item_name") or p.get("component_slot") or "").strip()
+					or "Miscellaneous Repair Part"
+				)
+				source = str(p.get("part_source") or "OEM").strip() or "OEM"
+				condition = str(p.get("part_condition") or "New").strip() or "New"
+				warranty = str(p.get("warranty_period") or "").strip()
+				compliance_tag = f"[{source} - {condition}"
+				if warranty:
+					compliance_tag += f" | Warranty: {warranty}"
+				compliance_tag += "]"
+				qty = flt(p.get("qty", 1.0)) or 1.0
+				part_rate = flt(p.get("rate", 0.0))
+				misc_row: dict[str, Any] = {
+					"item_name": part_name,
+					"description": f"{part_name} {compliance_tag}",
+					"qty": qty,
+					"uom": unit_uom,
+					"rate": part_rate,
+					"income_account": ctx["default_income_account"],
+					"cost_center": ctx["default_cost_center"],
+				}
+				if misc_item_code:
+					misc_row["item_code"] = misc_item_code
+				si.append("items", misc_row)
+				service_gross += flt(qty * part_rate, 2)
 				continue
 
 			condition = p.get("part_condition") or getattr(item_doc, "part_condition", "New") or "New"
@@ -1311,8 +1385,8 @@ def process_ro_payment_and_release(
 			update_modified=False,
 		)
 
-	complete_linked_schedule_entries(ro.name)
 	ro.save()
+	complete_linked_schedule_entries(ro.name, ignore_permissions=True)
 
 	if abs(flt(ro.outstanding_amount) - computed_outstanding) > 0.005:
 		ro.outstanding_amount = computed_outstanding

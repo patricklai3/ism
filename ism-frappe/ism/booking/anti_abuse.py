@@ -396,8 +396,14 @@ def store_idempotent_booking_result(
 			json.dumps(payload),
 			expires_in_sec=BOOKING_IDEMPOTENCY_TTL_SECONDS,
 		)
-	except Exception:
-		pass
+	except Exception as exc:
+		frappe.logger("ism").warning(
+			"booking.idempotency_cache_write_failed cache_key=%s error_type=%s error=%s",
+			cache_key,
+			type(exc).__name__,
+			exc,
+			exc_info=True,
+		)
 
 
 def clear_booking_rate_limits() -> None:

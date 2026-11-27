@@ -895,5 +895,101 @@ Parts: 1107681-00-A
 		self.assertIn(pkg2.name, names_for_new)
 		self.assertNotIn(pkg1.name, names_for_new)
 
+	def test_search_vehicles_respects_limit_above_20(self):
+		"""CH-778: search_vehicles passes explicit limit_page_length so >20 results are not truncated."""
+		cust = self.create_test_customer(f"{TEST_PREFIX}CH778Owner")
+		created_names: set[str] = set()
+		for idx in range(23):
+			veh = self.create_test_vehicle(
+				vin=f"5YJ3E1EA1RF778{idx:03d}",
+				customer=cust.name,
+				license_plate=f"CH778-{idx:02d}",
+				model="Model 3",
+				model_year="2024",
+			)
+			created_names.add(veh.name)
+
+		matches = search_vehicles(query="CH778-", customer=cust.name, limit=25)
+		matched_names = {row["name"] for row in matches}
+		self.assertEqual(len(matched_names), 23)
+		self.assertEqual(matched_names, created_names)
+
+	def test_technician_denied_direct_tesla_api_endpoints(self):
+		"""CH-925: ISM Technician is denied direct ism.api.tesla endpoints exposing PII, pricing, or vehicle writes."""
+		email = f"{TEST_PREFIX}tesla_tech_{frappe.generate_hash(length=6)}@example.test".lower()
+		tech_user = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": email,
+				"first_name": "TeslaTech",
+				"enabled": 1,
+				"user_type": "System User",
+				"roles": [{"role": "ISM Technician"}],
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_user)
+
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "TeslaTech",
+				"employee_name": "TeslaTech Assigned",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_user.name,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		cust1 = self.create_test_customer(f"{TEST_PREFIX}CH925Owner1")
+		cust2 = self.create_test_customer(f"{TEST_PREFIX}CH925Owner2")
+		veh = self.create_test_vehicle(
+			vin="5YJ3E1EA1RF925001",
+			customer=cust1.name,
+			license_plate="CH925-01",
+			model="Model 3",
+			model_year="2024",
+		)
+		ro = self.create_test_repair_order(
+			customer=cust1.name,
+			vehicle=veh.name,
+			status="Authorized - In Progress",
+			approval_status="Approved",
+			services=[
+				{
+					"service_title": "Brake Inspection",
+					"status": "Approved",
+					"labor_hours": 1.0,
+					"labor_rate": 100.0,
+					"assigned_technician": tech_emp.name,
+				}
+			],
+		)
+		self.assertTrue(frappe.has_permission("Repair Order", "write", doc=ro.name, user=tech_user.name))
+
+		frappe.set_user(tech_user.name)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				import_tesla_procedure(
+					repair_order=ro.name,
+					data={
+						"title": "Basic Vehicle Inspection (Inspection)",
+						"correction_code": "00030700",
+						"frt": 0.90,
+					},
+				)
+			with self.assertRaises(frappe.PermissionError):
+				search_vehicles(query=veh.vin)
+			with self.assertRaises(frappe.PermissionError):
+				get_vehicle_intelligence(veh.vin)
+			with self.assertRaises(frappe.PermissionError):
+				link_vehicle_customer(vehicle=veh.name, customer=cust2.name, relationship="Spouse")
+		finally:
+			frappe.set_user("Administrator")
+
 
 

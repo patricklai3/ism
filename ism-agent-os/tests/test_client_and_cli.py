@@ -914,6 +914,33 @@ class TestCli(unittest.TestCase):
 		win_sent = json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
 		self.assertEqual(win_sent["add_services"], [{"service_title": "Cabin Filter", "labor_hours": 0.4}])
 
+	def test_batch_item_to_argv_windows_paths_unquoted_double_and_single_quoted(self) -> None:
+		from tools.cli_commands import _batch_item_to_argv
+
+		unquoted = _batch_item_to_argv(r"amend-quote --repair-order RO-1 --add-services-json @C:\temp\add_services.json")
+		self.assertEqual(
+			unquoted,
+			["amend-quote", "--repair-order", "RO-1", "--add-services-json", r"@C:\temp\add_services.json"],
+		)
+
+		double_quoted = _batch_item_to_argv(r'amend-quote --repair-order RO-1 --add-services-json "@C:\my dir\add_services.json"')
+		self.assertEqual(
+			double_quoted,
+			["amend-quote", "--repair-order", "RO-1", "--add-services-json", r"@C:\my dir\add_services.json"],
+		)
+
+		single_quoted = _batch_item_to_argv(r"amend-quote --repair-order RO-1 --add-services-json '@C:\my dir\add_services.json'")
+		self.assertEqual(
+			single_quoted,
+			["amend-quote", "--repair-order", "RO-1", "--add-services-json", r"@C:\my dir\add_services.json"],
+		)
+
+		single_trailing = _batch_item_to_argv(r"status --path 'C:\temp\dir\'")
+		self.assertEqual(single_trailing, ["status", "--path", r"C:\temp\dir\\"[0:-1]])
+
+		mixed = _batch_item_to_argv(r"""quote --note "Bob's \"Car\"" --file 'C:\Users\new\test.json'""")
+		self.assertEqual(mixed, ["quote", "--note", 'Bob\'s "Car"', "--file", r"C:\Users\new\test.json"])
+
 	def test_cli_batch_error_handling_and_stop_on_error(self) -> None:
 		err_http = urllib.error.HTTPError(
 			"http://localhost:8000/api/method/x", 417, "Conflict", {}, io.BytesIO(b'{"message":"Bay conflict"}')

@@ -46,6 +46,32 @@ def _is_customer_supplied_part(part_source: Any) -> bool:
 	return str(part_source or "").strip() == "Customer Supplied"
 
 
+TERMINAL_RO_STATUSES = ("Cancelled", "Billed / Paid", "Closed / Released")
+
+
+def assert_ro_not_terminal(ro, action_label: str | None = None) -> None:
+	"""Reject mutations on Cancelled, Billed/Paid, Closed/Released, released, or actively invoiced ROs."""
+	status = (getattr(ro, "status", None) or "").strip()
+	is_released = cint(getattr(ro, "vehicle_released", 0)) == 1
+	si_name = getattr(ro, "sales_invoice", None)
+	has_active_invoice = bool(
+		si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1
+	)
+	if status in TERMINAL_RO_STATUSES or is_released or has_active_invoice:
+		reason = status or (
+			_("Released") if is_released else _("Invoiced ({0})").format(si_name)
+		)
+		if action_label:
+			msg = _("Cannot {0} on Repair Order {1} in terminal state '{2}'.").format(
+				action_label, ro.name or _("(new)"), reason
+			)
+		else:
+			msg = _("Cannot modify Repair Order {0} in terminal state '{1}'.").format(
+				ro.name or _("(new)"), reason
+			)
+		frappe.throw(msg, frappe.ValidationError)
+
+
 def _get_shop_supplies_config() -> tuple[float, float]:
 	"""Return (shop_supplies_percentage, shop_supplies_cap) from ISM Settings safely."""
 	try:
@@ -417,6 +443,7 @@ def add_service_package_to_ro(ro, service_package=None, **kwargs) -> Dict[str, A
 	from ism.utils.tesla_manual import detect_service_side, swap_side_in_title
 
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("add service package"))
 	if isinstance(service_package, dict):
 		kwargs.update(service_package)
 		service_package = service_package.get("service_package")
@@ -503,6 +530,7 @@ def duplicate_service_row_opposite_side(ro, service_row_id=None, **kwargs) -> Di
 	from ism.utils.tesla_manual import detect_service_side, swap_side_in_title
 
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("duplicate service row"))
 	if not service_row_id:
 		frappe.throw(_("Service Row ID is required."))
 
@@ -604,6 +632,7 @@ def add_supplement_to_ro(
 ) -> Dict[str, Any]:
 	"""Add a supplemental repair service to an existing Repair Order."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("add supplement"))
 	if isinstance(service_title, dict):
 		category = service_title.get("category", category)
 		labor_hours = service_title.get("labor_hours", labor_hours)
@@ -727,6 +756,7 @@ def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[
 def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, Any]:
 	"""Add one or more previously deferred services to this Repair Order."""
 	ro.check_permission("write")
+	assert_ro_not_terminal(ro, _("add deferred services"))
 	if isinstance(deferred_items, str):
 		try:
 			deferred_items = json.loads(deferred_items)

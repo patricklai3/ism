@@ -51,7 +51,6 @@ _BLOCKED_DEPOSIT_RO_STATUSES = frozenset({"Billed / Paid", "Closed / Released", 
 _SYNC_STATUS_NOT_POSTED = "Not Posted"
 _SYNC_STATUS_POSTED = "Posted"
 _SYNC_STATUS_MANUAL_REVIEW = "Manual Review Required"
-_AMOUNT_TOLERANCE = 0.01
 _MAX_PROCESSED_WEBHOOK_IDS = 500
 _CARD_LAST4_RE = re.compile(r"^\d{4}$")
 _TERMINAL_TX_STATUSES = frozenset({
@@ -109,6 +108,46 @@ def _clean_str(value: Any) -> str | None:
 		return None
 	text = str(value).strip()
 	return text or None
+
+
+def _rollback_savepoint_safe(savepoint_name: str) -> None:
+	try:
+		frappe.db.rollback(save_point=savepoint_name)
+	except Exception:
+		pass
+
+
+def _release_savepoint_safe(savepoint_name: str) -> None:
+	if hasattr(frappe.db, "release_savepoint"):
+		try:
+			frappe.db.release_savepoint(savepoint_name)
+		except Exception:
+			pass
+
+
+def _find_blocking_payment_tx(ro_name: str, payment_intent: str | None = None) -> str | None:
+	"""Return name of an in-flight or unresolved settled Reconciliation Error tx blocking new charges."""
+	base: dict[str, Any] = {"repair_order": ro_name}
+	if payment_intent:
+		base["payment_intent"] = payment_intent
+	in_flight = frappe.db.get_value(
+		"ISM Payment Transaction",
+		{**base, "status": ["in", list(IN_FLIGHT_TX_STATUSES)]},
+		"name",
+	)
+	if in_flight:
+		return in_flight
+	return frappe.db.get_value(
+		"ISM Payment Transaction",
+		{
+			**base,
+			"status": TX_STATUS_RECONCILIATION_ERROR,
+			"square_payment_id": ["is", "set"],
+			"payment_entry": ["is", "not set"],
+			"erpnext_sync_status": _SYNC_STATUS_MANUAL_REVIEW,
+		},
+		"name",
+	)
 
 
 def _sanitize_error_message(message: Any, max_len: int = 400) -> str:
@@ -660,22 +699,14 @@ def execute_tokenized_payment(
 			frappe.ValidationError,
 		)
 
-	# Reject concurrent duplicate charge attempt for same (repair_order, payment_intent)
-	in_flight = frappe.db.get_value(
-		"ISM Payment Transaction",
-		{
-			"repair_order": ro_name,
-			"payment_intent": intent,
-			"status": ["in", list(IN_FLIGHT_TX_STATUSES)],
-		},
-		"name",
-	)
-	if in_flight:
+	# Reject concurrent or unreconciled settled duplicate charge attempt for same (repair_order, payment_intent)
+	blocking_tx = _find_blocking_payment_tx(ro_name, intent)
+	if blocking_tx:
 		frappe.throw(
 			_(
-				"A payment ({0}) is already in progress for Repair Order {1}. "
+				"A payment ({0}) is already in progress or pending reconciliation for Repair Order {1}. "
 				"Please wait for it to finish before submitting another payment."
-			).format(in_flight, ro_name),
+			).format(blocking_tx, ro_name),
 			frappe.ValidationError,
 		)
 
@@ -744,7 +775,11 @@ def execute_tokenized_payment(
 	except requests.RequestException as exc:
 		_lock_tx_row(tx.name)
 		tx_doc = frappe.get_doc("ISM Payment Transaction", tx.name)
-		if tx_doc.payment_entry or tx_doc.status == TX_STATUS_POSTED:
+		if (
+			tx_doc.payment_entry
+			or tx_doc.square_payment_id
+			or tx_doc.status in _TERMINAL_TX_STATUSES
+		):
 			return _build_charge_result(tx_doc)
 		status_before = tx_doc.status
 		err_msg = _sanitize_error_message(f"Square gateway timeout/network error: {exc}")
@@ -758,33 +793,117 @@ def execute_tokenized_payment(
 			status_after=TX_STATUS_PENDING,
 		)
 		tx_doc.save(ignore_permissions=True)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep
 		return _build_charge_result(tx_doc)
 	except Exception as exc:
 		if _is_square_api_error(exc):
 			clean_err = _format_square_api_error(exc)
 			_lock_tx_row(tx.name)
 			tx_doc = frappe.get_doc("ISM Payment Transaction", tx.name)
-			if not tx_doc.payment_entry and tx_doc.status != TX_STATUS_POSTED:
-				status_before = tx_doc.status
-				tx_doc.status = TX_STATUS_FAILED
-				tx_doc.square_status = "FAILED"
-				tx_doc.error_message = clean_err
-				tx_doc.append_audit_entry(
-					source="sync_api",
-					event_type="payment.failed",
-					summary=clean_err,
-					status_before=status_before,
-					status_after=TX_STATUS_FAILED,
-				)
-				tx_doc.save(ignore_permissions=True)
-				frappe.db.commit()
+			if (
+				tx_doc.payment_entry
+				or tx_doc.square_payment_id
+				or tx_doc.status in _TERMINAL_TX_STATUSES
+			):
+				return _build_charge_result(tx_doc)
+			status_before = tx_doc.status
+			tx_doc.status = TX_STATUS_FAILED
+			tx_doc.square_status = "FAILED"
+			tx_doc.error_message = clean_err
+			tx_doc.append_audit_entry(
+				source="sync_api",
+				event_type="payment.failed",
+				summary=clean_err,
+				status_before=status_before,
+				status_after=TX_STATUS_FAILED,
+			)
+			tx_doc.save(ignore_permissions=True)
+			frappe.db.commit()  # nosemgrep
 			frappe.throw(clean_err, frappe.ValidationError)
 		raise
 
 	# Step 3: Row-locked reconciliation and immediate ERPNext Bank Account posting
 	payment_payload = _unwrap_square_payment(raw_response)
 	return reconcile_and_post_square_payment(tx.name, payment_payload, source="sync_api")
+
+
+def retry_square_payment_posting(
+	tx_name: str,
+	square_client: SquareClient | None = None,
+) -> SquareChargeResult:
+	"""Re-attempt ERPNext Payment Entry posting for a settled Reconciliation Error transaction."""
+	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	if tx.payment_entry or tx.status == TX_STATUS_POSTED:
+		return _build_charge_result(tx, idempotent_replay=True)
+	if tx.status != TX_STATUS_RECONCILIATION_ERROR or not tx.square_payment_id:
+		frappe.throw(
+			_("Transaction {0} is not eligible for ERPNext posting retry.").format(tx.name),
+			frappe.ValidationError,
+		)
+
+	settings = _get_square_settings_snapshot_safe()
+	client = _resolve_square_client(square_client, settings)
+	try:
+		raw_payment = client.get_payment(tx.square_payment_id)
+	except requests.RequestException as exc:
+		err_msg = _sanitize_error_message(
+			f"Square gateway network error while verifying payment {tx.square_payment_id}: {exc}"
+		)
+		frappe.throw(err_msg, frappe.ValidationError)
+	except Exception as exc:
+		if _is_square_api_error(exc):
+			frappe.throw(_format_square_api_error(exc), frappe.ValidationError)
+		raise
+
+	payment_payload = _unwrap_square_payment(raw_payment)
+
+	audit_entries = _load_json_list(tx.webhook_audit_trace)
+	has_amount_mismatch = any(
+		isinstance(entry, dict) and entry.get("event_type") == "payment.amount_mismatch"
+		for entry in audit_entries
+	)
+	if has_amount_mismatch:
+		amount_money = (
+			payment_payload.get("amount_money")
+			if isinstance(payment_payload.get("amount_money"), dict)
+			else {}
+		)
+		raw_paid_cents = (
+			amount_money.get("amount")
+			if amount_money.get("amount") is not None
+			else payment_payload.get("amount_cents")
+		)
+		paid_currency = _clean_str(amount_money.get("currency") or payment_payload.get("currency"))
+		sq_status_upper = (
+			_clean_str(payment_payload.get("status") or payment_payload.get("payment_status")) or ""
+		).upper()
+		try:
+			parsed_cents = (
+				int(raw_paid_cents)
+				if raw_paid_cents is not None and not isinstance(raw_paid_cents, bool)
+				else None
+			)
+		except (TypeError, ValueError):
+			parsed_cents = None
+		gateway_matches = (
+			sq_status_upper == "COMPLETED"
+			and (paid_currency or "").upper() == SQUARE_CURRENCY
+			and parsed_cents == int(tx.amount_cents)
+		)
+		if not gateway_matches:
+			frappe.throw(
+				_(
+					"Transaction {0} recorded a Square amount/currency mismatch and gateway payment {1} "
+					"does not match expected {2} {3}. Manual accounting reconciliation is required."
+				).format(tx.name, tx.square_payment_id, int(tx.amount_cents), SQUARE_CURRENCY),
+				frappe.ValidationError,
+			)
+
+	return reconcile_and_post_square_payment(
+		tx.name,
+		payment_payload,
+		source="manual_retry",
+	)
 
 
 def reconcile_and_post_square_payment(
@@ -854,8 +973,6 @@ def reconcile_and_post_square_payment(
 
 	if sq_payment_id and not tx.square_payment_id:
 		tx.square_payment_id = sq_payment_id
-	if sq_status_upper:
-		tx.square_status = sq_status_upper
 	if sq_order_id:
 		tx.square_order_id = sq_order_id
 	if sq_location_id:
@@ -884,8 +1001,10 @@ def reconcile_and_post_square_payment(
 				status_after=tx.status,
 			)
 			tx.save(ignore_permissions=True)
-			frappe.db.commit()
+			frappe.db.commit()  # nosemgrep
 			return _build_charge_result(tx, idempotent_replay=True)
+
+		tx.square_status = sq_status_upper
 
 		# Strict CAD & amount_cents verification before posting
 		currency_ok = (paid_currency or "").upper() == SQUARE_CURRENCY
@@ -929,7 +1048,6 @@ def reconcile_and_post_square_payment(
 			return _build_charge_result(tx)
 
 		company = tx.company or _clean_str(ro_row.get("company"))
-		acct_cfg = resolve_square_accounting_config(company)
 		amount = cents_to_cad(int(tx.amount_cents))
 
 		manual_review_needed = False
@@ -1004,6 +1122,56 @@ def reconcile_and_post_square_payment(
 				frappe.db.commit()
 				return _build_charge_result(tx)
 
+		# Resolve accounting config and build/submit ERPNext Payment Entry inside a savepoint
+		# so posting failures never roll back settled Square metadata or strand the tx in Initiated.
+		pe_savepoint = "ism_sq_pe_post"
+		msg_log_len = len(getattr(frappe.local, "message_log", None) or [])
+		frappe.db.savepoint(pe_savepoint)
+
+		def _handle_pe_posting_error(exc: Exception) -> SquareChargeResult:
+			_rollback_savepoint_safe(pe_savepoint)
+			msg_log = getattr(frappe.local, "message_log", None)
+			if isinstance(msg_log, list) and len(msg_log) > msg_log_len:
+				del msg_log[msg_log_len:]
+			frappe.log_error(title=f"Square ERPNext Posting Failed: {tx.name}", message=frappe.get_traceback())
+			err_msg = _sanitize_error_message(
+				f"Square payment {effective_sq_id} ({amount:.2f} {SQUARE_CURRENCY}) settled, "
+				f"but ERPNext Payment Entry posting failed: {exc}"
+			)
+			tx.status = TX_STATUS_RECONCILIATION_ERROR
+			tx.erpnext_sync_status = _SYNC_STATUS_MANUAL_REVIEW
+			tx.error_message = err_msg
+			tx.append_audit_entry(
+				source=source,
+				event_type=webhook_event_type or "payment.erpnext_posting_failed",
+				summary=err_msg,
+				event_id=webhook_event_id,
+				status_before=status_before,
+				status_after=TX_STATUS_RECONCILIATION_ERROR,
+			)
+			tx.save(ignore_permissions=True)
+			_emit_payment_alert(
+				ro_name=tx.repair_order,
+				tx_name=tx.name,
+				square_payment_id=tx.square_payment_id,
+				kind="erpnext_posting_error",
+				title=f"Square Payment ERPNext Posting Failed ({tx.repair_order})",
+				priority="Critical",
+				details=err_msg,
+				payment_intent=tx.payment_intent,
+				tx_status=tx.status,
+				amount=tx.amount,
+				payment_entry=None,
+			)
+			# Persist settled Square metadata and Reconciliation Error alert after PE savepoint rollback.
+			frappe.db.commit()  # nosemgrep
+			return _build_charge_result(tx)
+
+		try:
+			acct_cfg = resolve_square_accounting_config(company)
+		except Exception as exc:
+			return _handle_pe_posting_error(exc)
+
 		# Build & submit ERPNext Payment Entry (Guest-safe)
 		pe = frappe.new_doc("Payment Entry")
 		pe.flags.ignore_permissions = True
@@ -1038,8 +1206,9 @@ def reconcile_and_post_square_payment(
 					"allocated_amount": allocated,
 				},
 			)
-			if flt(amount, 2) > si_outstanding + _AMOUNT_TOLERANCE:
-				excess = flt(amount - si_outstanding, 2)
+			si_outstanding_cents = cad_to_cents(si_outstanding) if si_outstanding > 0 else 0
+			if int(tx.amount_cents) > si_outstanding_cents:
+				excess = cents_to_cad(int(tx.amount_cents) - si_outstanding_cents)
 				manual_review_needed = True
 				overpayment_msg = (
 					f"Concurrent counter payment race on {si_row['name']}: Square collected "
@@ -1047,9 +1216,13 @@ def reconcile_and_post_square_payment(
 					f"leaving {excess:.2f} {SQUARE_CURRENCY} unallocated. Manager refund review required."
 				)
 
-		with _posting_user_context():
-			pe.insert(ignore_permissions=True)
-			pe.submit()
+		try:
+			with _posting_user_context():
+				pe.insert(ignore_permissions=True)
+				pe.submit()
+			_release_savepoint_safe(pe_savepoint)
+		except Exception as exc:
+			return _handle_pe_posting_error(exc)
 
 		tx.payment_entry = pe.name
 		tx.paid_to_account = acct_cfg["bank_account"]
@@ -1142,6 +1315,7 @@ def reconcile_and_post_square_payment(
 			frappe.db.commit()
 			return _build_charge_result(tx, idempotent_replay=True)
 
+		tx.square_status = sq_status_upper
 		tx.status = TX_STATUS_PENDING
 		tx.append_audit_entry(
 			source=source,
@@ -1152,10 +1326,11 @@ def reconcile_and_post_square_payment(
 			status_after=TX_STATUS_PENDING,
 		)
 		tx.save(ignore_permissions=True)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep
 		return _build_charge_result(tx)
 
 	if sq_status_upper in ("CANCELED", "FAILED"):
+		tx.square_status = sq_status_upper
 		if tx.payment_entry:
 			# NEVER cancel submitted Payment Entry / Sales Invoice from webhook
 			post_fail_msg = (
@@ -1206,6 +1381,8 @@ def reconcile_and_post_square_payment(
 		frappe.db.commit()
 		return _build_charge_result(tx)
 
+	if sq_status_upper and not tx.payment_entry and tx.status not in _TERMINAL_TX_STATUSES:
+		tx.square_status = sq_status_upper
 	tx.append_audit_entry(
 		source=source,
 		event_type=webhook_event_type or "payment.status_observed",

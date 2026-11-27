@@ -20,6 +20,7 @@ from typing import Any
 import frappe
 from frappe import _
 from frappe.utils import cint
+from werkzeug.datastructures import Headers
 from werkzeug.wrappers import Response
 
 from ism.api.approval import authorize_ro_for_portal
@@ -154,12 +155,47 @@ def _reject_pci_and_amount_overrides(kwargs: dict[str, Any]) -> None:
 				)
 
 
+def _set_portal_no_store_headers() -> None:
+	"""Attach private non-cacheable HTTP headers to portal GET endpoints via frappe.local.response_headers."""
+	headers = getattr(frappe.local, "response_headers", None)
+	if headers is None:
+		headers = Headers()
+		frappe.local.response_headers = headers
+
+	headers["Cache-Control"] = "private, no-store, max-age=0"
+	headers["Pragma"] = "no-cache"
+
+	existing_vary_values: list[str] = []
+	if isinstance(headers, Headers):
+		existing_vary_values = headers.getlist("Vary")
+	else:
+		for key in list(headers.keys()):
+			if str(key).lower() == "vary":
+				val = headers.pop(key)
+				if isinstance(val, str):
+					existing_vary_values.append(val)
+
+	vary_tokens: list[str] = []
+	seen_lower: set[str] = set()
+	for raw_val in existing_vary_values:
+		for tok in raw_val.split(","):
+			clean = tok.strip()
+			if clean and clean.lower() not in seen_lower:
+				vary_tokens.append(clean)
+				seen_lower.add(clean.lower())
+	if "cookie" not in seen_lower:
+		vary_tokens.append("Cookie")
+
+	headers["Vary"] = ", ".join(vary_tokens)
+
+
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 def get_portal_bootstrap(
 	active_ro: str | None = None,
 	active_schedule_entry: str | None = None,
 ) -> dict[str, Any]:
 	"""Return strictly public shop branding when unauthenticated (ZERO PII) or full hub when signed in."""
+	_set_portal_no_store_headers()
 	session = get_active_portal_session(touch=True)
 	if session is None:
 		return {
@@ -299,6 +335,7 @@ def get_portal_hub(
 	active_schedule_entry: str | None = None,
 ) -> dict[str, Any]:
 	"""Return authenticated Visit Hub payload after enforcing strict scope ownership."""
+	_set_portal_no_store_headers()
 	session = require_portal_session(touch=True)
 	return build_portal_hub_payload(
 		session,
@@ -490,6 +527,7 @@ def get_reschedule_options(
 	days_ahead: int | str = 7,
 ) -> dict[str, Any]:
 	"""Return eligibility and sanitized customer drop-off reschedule slots ONLY (zero internal times/bays/techs)."""
+	_set_portal_no_store_headers()
 	session = require_portal_session(touch=True)
 	assert_session_owns_schedule_entry(session, schedule_entry)
 
@@ -799,6 +837,7 @@ def email_invoice_copy(
 	"""Email official Sales Invoice PDF copy (unpaid or paid) via Project 1 with strict rate limiting."""
 	session = require_portal_session(touch=True)
 	assert_session_owns_ro(session, repair_order)
+	_enforce_invoice_pdf_rate_limit(session)
 
 	ro_name = repair_order.strip()
 	target_email: Any

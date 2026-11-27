@@ -776,3 +776,49 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.assertEqual(meta.get("vehicle_color"), "Pearl White")
 		self.assertEqual(meta.get("license_plate"), "BRD 404")
 		self.assertEqual(meta["vehicle_info"]["display"], expected_display)
+
+	def test_recompute_thread_projection_locks_thread_row_for_update(self):
+		"""CH-507: recompute_thread_projection acquires FOR UPDATE row lock and increments from locked row."""
+		ro = self._create_ro(approval_status="Approved")
+		frappe.db.set_value("Repair Order", ro.name, "status", "Waiting on Parts", update_modified=False)
+		thread_key = ensure_thread_for_ro(ro.name)
+		self.track("Shop Board Thread", thread_key)
+
+		earlier_blocked_since = now_datetime() - timedelta(hours=2)
+		frappe.db.set_value(
+			"Shop Board Thread",
+			thread_key,
+			{
+				"projection_version": 7,
+				"board_status": "BLOCKED_PARTS",
+				"blocked_since": earlier_blocked_since,
+			},
+			update_modified=False,
+		)
+
+		real_sql = frappe.db.sql
+		lock_calls: list[tuple[str, object]] = []
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if (
+				isinstance(query, str)
+				and "FOR UPDATE" in query.upper()
+				and "PROJECTION_VERSION" in query.upper()
+				and "tabShop Board Thread" in query
+			):
+				lock_calls.append((query, values))
+			return real_sql(query, values, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=_spy_sql):
+			projection = recompute_thread_projection(thread_key, publish=False)
+
+		self.assertEqual(len(lock_calls), 1, "Expected FOR UPDATE lock query on tabShop Board Thread")
+		self.assertEqual(lock_calls[0][1], (thread_key,))
+		self.assertEqual(projection["projection_version"], 8)
+		self.assertEqual(projection["board_status"], "BLOCKED_PARTS")
+		self.assertEqual(
+			frappe.db.get_value("Shop Board Thread", thread_key, "projection_version"),
+			8,
+		)
+		db_blocked_since = frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since")
+		self.assertEqual(str(db_blocked_since)[:19], str(earlier_blocked_since)[:19])

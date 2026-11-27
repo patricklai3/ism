@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -36,12 +37,12 @@ class PricingConfig:
 			("baseline_discount_pct", self.baseline_discount_pct),
 			("small_ticket_discount_pct", self.small_ticket_discount_pct),
 		):
-			if not (0.0 <= val < 100.0):
-				raise ValueError(f"{name} must be in [0, 100), got {val}")
+			if not math.isfinite(val) or not (0.0 <= val < 100.0):
+				raise ValueError(f"{name} must be finite and in [0, 100), got {val}")
 
 		for cond, override in self.condition_discount_overrides.items():
-			if override is not None and not (0.0 <= override < 100.0):
-				raise ValueError(f"condition_discount_overrides[{cond!r}] must be in [0, 100), got {override}")
+			if override is not None and (not math.isfinite(override) or not (0.0 <= override < 100.0)):
+				raise ValueError(f"condition_discount_overrides[{cond!r}] must be finite and in [0, 100), got {override}")
 
 		for name, val in (
 			("small_ticket_max_tesla_price", self.small_ticket_max_tesla_price),
@@ -50,11 +51,11 @@ class PricingConfig:
 			("min_cost_margin_dollars", self.min_cost_margin_dollars),
 			("fallback_cost_markup_pct", self.fallback_cost_markup_pct),
 		):
-			if val < 0.0:
-				raise ValueError(f"{name} must be >= 0, got {val}")
+			if not math.isfinite(val) or val < 0.0:
+				raise ValueError(f"{name} must be finite and >= 0, got {val}")
 
-		if self.rounding_increment <= 0.0:
-			raise ValueError(f"rounding_increment must be > 0, got {self.rounding_increment}")
+		if not math.isfinite(self.rounding_increment) or self.rounding_increment <= 0.0:
+			raise ValueError(f"rounding_increment must be finite and > 0, got {self.rounding_increment}")
 		if "{query}" not in self.tesla_search_url_template:
 			raise ValueError("tesla_search_url_template must include '{query}' placeholder.")
 
@@ -104,6 +105,8 @@ def _coerce_positive_or_none(value: Optional[float], label: str) -> Optional[flo
 	if value is None:
 		return None
 	num = float(value)
+	if not math.isfinite(num):
+		raise ValueError(f"{label} must be finite (got {num}).")
 	if num < 0.0:
 		raise ValueError(f"{label} cannot be negative (got {num}).")
 	return num if num > 0.0 else None
@@ -163,7 +166,11 @@ def calculate_part_price(
 		rule_applied = "cost_plus_fallback"
 		warnings.append("Tesla OEM price unavailable — cost-plus fallback applied.")
 	else:
-		cond_override = cfg.condition_discount_overrides.get(norm_condition)
+		cond_key = norm_condition.casefold()
+		cond_override = next(
+			(v for k, v in cfg.condition_discount_overrides.items() if str(k).strip().casefold() == cond_key),
+			None,
+		)
 		if tesla_price <= cfg.small_ticket_max_tesla_price:
 			tesla_based = tesla_price * (1.0 - cfg.small_ticket_discount_pct / 100.0)
 			base_rule = "small_ticket_match"

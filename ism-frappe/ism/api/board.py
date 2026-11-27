@@ -179,28 +179,30 @@ def _get_ro_phone_key_state_safe(repair_order: str | None) -> dict[str, Any]:
 	return result
 
 
-def _get_ro_summary(repair_order: str | None) -> dict[str, Any] | None:
+def _get_ro_summary(
+	repair_order: str | None,
+	include_pricing: bool = True,
+) -> dict[str, Any] | None:
 	if not repair_order or not frappe.db.exists("Repair Order", repair_order):
 		return None
+	fields = [
+		"name",
+		"status",
+		"approval_status",
+		"customer",
+		"vehicle",
+		"odometer_in",
+		"odometer_out",
+		"progress_percent",
+		"manual_parts_hold",
+		"vehicle_location",
+	]
+	if include_pricing:
+		fields.extend(["payment_status", "grand_total", "deposit_amount", "outstanding_amount"])
 	ro = frappe.db.get_value(
 		"Repair Order",
 		repair_order,
-		[
-			"name",
-			"status",
-			"approval_status",
-			"customer",
-			"vehicle",
-			"odometer_in",
-			"odometer_out",
-			"progress_percent",
-			"manual_parts_hold",
-			"payment_status",
-			"grand_total",
-			"deposit_amount",
-			"outstanding_amount",
-			"vehicle_location",
-		],
+		fields,
 		as_dict=True,
 	)
 	if not ro:
@@ -219,7 +221,7 @@ def _get_ro_summary(repair_order: str | None) -> dict[str, Any] | None:
 	approved_count = len(svc_rows)
 	completed_count = sum(1 for s in svc_rows if cint(s.get("is_completed")))
 
-	return {
+	summary: dict[str, Any] = {
 		"name": ro.name,
 		"status": ro.status,
 		"approval_status": ro.approval_status,
@@ -236,13 +238,19 @@ def _get_ro_summary(repair_order: str | None) -> dict[str, Any] | None:
 		"completed_count": completed_count,
 		"progress_percent": flt(ro.progress_percent, 1),
 		"manual_parts_hold": cint(ro.manual_parts_hold),
-		"payment_status": ro.payment_status,
-		"grand_total": flt(ro.grand_total, 2),
-		"deposit_amount": flt(ro.deposit_amount, 2),
-		"outstanding_amount": flt(ro.outstanding_amount, 2),
 		"vehicle_location": ro.vehicle_location,
 		"urls": build_ro_urls(ro.name),
 	}
+	if include_pricing:
+		summary.update(
+			{
+				"payment_status": ro.payment_status,
+				"grand_total": flt(ro.grand_total, 2),
+				"deposit_amount": flt(ro.deposit_amount, 2),
+				"outstanding_amount": flt(ro.outstanding_amount, 2),
+			}
+		)
+	return summary
 
 
 def _compute_capture_lock(ro_status: str | None) -> tuple[bool, str]:
@@ -540,7 +548,7 @@ def get_board_thread(
 		next_before_event = events[0]["name"] if (has_more and events) else None
 
 		ro_for_pin = thread_doc.repair_order
-		ro_summary = _get_ro_summary(ro_for_pin)
+		ro_summary = _get_ro_summary(ro_for_pin, include_pricing=(actor_role == "MANAGER"))
 		can_post, read_only_reason = _compute_capture_lock((ro_summary or {}).get("status"))
 
 	pin_state = _get_ro_pin_state_safe(ro_for_pin)
@@ -884,11 +892,14 @@ def post_board_capture(
 				)
 				if existing_name:
 					existing_doc = frappe.get_doc("Shop Board Event", existing_name)
+					existing_thread = frappe.get_doc("Shop Board Thread", existing_doc.thread)
+					if existing_thread.repair_order:
+						assert_can_access_ro(existing_thread.repair_order, user=caller_user)
 					return {
 						"ok": True,
 						"duplicate": True,
 						"event": _serialize_event(existing_doc),
-						"thread": _serialize_thread(thread_doc),
+						"thread": _serialize_thread(existing_thread),
 						"ai_enqueued": False,
 					}
 			raise

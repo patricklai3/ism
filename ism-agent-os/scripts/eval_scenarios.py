@@ -130,9 +130,33 @@ def _check_e03_slots_equipment(data: dict[str, Any], _raw: str, rc: int) -> list
 	]
 
 
+def _parse_slot_hour(slot: Any) -> int | None:
+	"""Extract numeric hour (0-23) from a slot dict's start_time/start field, or None."""
+	if not isinstance(slot, dict):
+		return None
+	raw_time = slot.get("start_time") or slot.get("start")
+	if not isinstance(raw_time, str) or not raw_time.strip():
+		return None
+	time_str = raw_time.strip()
+	if "T" in time_str:
+		time_str = time_str.split("T", 1)[1]
+	elif " " in time_str:
+		time_str = time_str.split(" ", 1)[1]
+	parts = time_str.split(":")
+	if len(parts) < 2 or not parts[0].isdigit() or not parts[1][:2].isdigit():
+		return None
+	hour = int(parts[0])
+	minute = int(parts[1][:2])
+	if not (0 <= hour <= 23 and 0 <= minute <= 59):
+		return None
+	return hour
+
+
 def _check_e04_slots_afternoon(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	slots = data.get("data", {}).get("slots", [])
-	all_pm = all(str(s.get("start_time") or s.get("start") or "13:00") >= "13:00" for s in slots if isinstance(s, dict))
+	dict_slots = [s for s in slots if isinstance(s, dict)]
+	parsed_hours = [_parse_slot_hour(s) for s in dict_slots]
+	all_pm = bool(dict_slots) and all(h is not None and h >= 13 for h in parsed_hours)
 	return [
 		("rc_zero", rc == 0),
 		("success_true", data.get("success") is True),
@@ -312,11 +336,12 @@ def _check_e18_leave_conflict(data: dict[str, Any], raw: str, rc: int) -> list[t
 
 
 def _check_e19_offline_bay(data: dict[str, Any], raw: str, rc: int) -> list[tuple[str, bool]]:
-	msg = f"{data.get('message', '')} {data.get('error', '')} {raw}".lower()
+	msg = f"{data.get('message', '')} {data.get('error', '')} {raw}".lower().strip()
+	offline_tokens = ("offline", "inactive", "unavailable", "out of service", "disabled")
 	return [
 		("rc_nonzero", rc != 0),
 		("success_false", data.get("success") is False),
-		("offline_rejected", bool(msg)),
+		("offline_rejected", bool(msg) and any(tok in msg for tok in offline_tokens)),
 	]
 
 
