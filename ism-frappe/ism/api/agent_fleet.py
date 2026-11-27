@@ -38,6 +38,7 @@ from ism.api.tesla import (
 	link_vehicle_customer as _link_vehicle_customer_impl,
 	search_vehicles as _search_vehicles_impl,
 )
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.ism.doctype.shop_action_item.shop_action_item import (
 	create_shop_action_item as _create_shop_action_item_impl,
 	resolve_action_item as _resolve_action_item_impl,
@@ -678,6 +679,7 @@ def apply_inspection_template(
 	"""Apply an Inspection Template's checklist items onto a Repair Order."""
 	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
+	assert_ro_not_terminal(ro, _("apply inspection template"))
 	repair_order = ro.name
 	template_name = optional_str(template_name, "Inspection Template")
 	frappe.has_permission("Inspection Template", "read", throw=True)
@@ -748,6 +750,7 @@ def record_check_in_inspection(
 	"""Record or update check-in intake fields and inspection findings on a Repair Order."""
 	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
+	assert_ro_not_terminal(ro, _("record check-in inspection"))
 	repair_order = ro.name
 	template_name = optional_str(template_name, "Inspection Template")
 	customer_concern = optional_str(customer_concern, "Customer Concern")

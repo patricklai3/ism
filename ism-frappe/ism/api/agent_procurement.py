@@ -41,6 +41,7 @@ from ism.api.parts_procurement import (
 from ism.api.parts_stock import (
 	_get_ro_parts_stock_internal,
 	_normalize_bin_code,
+	_resolve_default_warehouse,
 	_validate_storage_bin_exists,
 	adjust_bin_stock as _adjust_bin_stock_impl,
 	create_bin_location as _create_bin_location_impl,
@@ -53,6 +54,7 @@ from ism.api.tesla import (
 	_find_existing_service_package_name,
 	import_tesla_procedure as _import_tesla_ro_procedure,
 )
+from ism.ism.doctype.repair_order.pricing import _is_customer_supplied_part
 from ism.permissions import require_manager_or_advisor
 from ism.utils.tesla_manual import parse_tesla_manual_url
 
@@ -124,13 +126,20 @@ def _collect_required_part_qtys(repair_order: Optional[str], ro_doc: Any = None)
 			return req
 		ro_doc = _get_ro_doc(repair_order, ptype="read")
 	for svc in ro_doc.services or []:
+		if str(getattr(svc, "status", "") or "").strip() == "Declined":
+			continue
 		parts = parse_json_arg(svc.parts, [], label="Service Parts") or []
 		if not isinstance(parts, list):
 			continue
 		for p in parts:
-			if isinstance(p, dict) and p.get("item_code"):
-				code = str(p["item_code"]).strip()
-				req[code] = req.get(code, 0.0) + flt(p.get("qty", 1.0))
+			if not isinstance(p, dict) or not p.get("item_code"):
+				continue
+			if _is_customer_supplied_part(p.get("part_source")):
+				continue
+			code = str(p["item_code"]).strip()
+			if not code:
+				continue
+			req[code] = req.get(code, 0.0) + flt(p.get("qty", 1.0))
 	return req
 
 
@@ -577,10 +586,15 @@ def check_parts_stock(
 		if dim_meta.get("enabled"):
 			sle_col = dim_meta["sle_fieldname"]
 			sle_params: list[Any] = [filter_bin]
+			target_wh = (
+				_resolve_default_warehouse(company)
+				if company
+				else (bin_doc.get("warehouse") if bin_doc else None)
+			)
 			wh_clause = ""
-			if bin_doc and bin_doc.get("warehouse") and not company:
+			if target_wh:
 				wh_clause = " AND warehouse = %s"
-				sle_params.append(bin_doc["warehouse"])
+				sle_params.append(target_wh)
 			sle_items = frappe.db.sql(
 				f"""
 				SELECT item_code
@@ -624,7 +638,7 @@ def check_parts_stock(
 	for code, info in stock_map.items():
 		if not isinstance(info, dict):
 			continue
-		req_qty = req_qtys.get(code, 1.0)
+		req_qty = req_qtys.get(code, 0.0 if ro else 1.0)
 		if "deficit" in info:
 			deficit = max(0.0, flt(info["deficit"]))
 		else:

@@ -31,6 +31,7 @@ from ism.board.contracts import CAPTURE_LOCKED_RO_STATUSES, ro_thread_key
 from ism.board.gateways import _as_system_user, resolve_actor_role
 from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.permissions import (
+	_INACTIVE_SCHEDULE_STATUSES,
 	TECH_VISIBLE_APPROVAL_STATUSES,
 	assert_can_access_ro,
 	assert_can_access_schedule_entry,
@@ -1068,6 +1069,13 @@ def get_tech_schedule_entry(schedule_entry: str) -> dict[str, Any]:
 
 	se = frappe.get_doc("Schedule Entry", clean_se)
 	se.check_permission("read")
+	if (se.status or "").strip() in _INACTIVE_SCHEDULE_STATUSES:
+		frappe.throw(
+			_("Schedule Entry {0} is {1} and cannot be accessed in the Tech Workbench.").format(
+				se.name, se.status
+			),
+			frappe.PermissionError,
+		)
 
 	if se.repair_order:
 		return {

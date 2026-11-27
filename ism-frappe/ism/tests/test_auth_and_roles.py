@@ -393,3 +393,54 @@ class TestAuthAndRoles(ISMTestCase):
 			self.assertTrue(ro_adv.has_permlevel_access_to(fname, permission_type="write"))
 		for fname in ("labor_rate", "labor_amount", "discount_amount"):
 			self.assertTrue(ro_adv.has_permlevel_access_to(fname, df=ro_adv.services[0].meta.get_field(fname), permission_type="write"))
+
+	def test_ch629_get_employee_for_user_requires_active_status(self):
+		"""CH-629: Inactive/Left Employee records do not grant technician permission scope."""
+		from ism.permissions import (
+			get_employee_for_user,
+			is_ro_visible_to_user,
+			is_schedule_entry_assigned_to_user,
+			repair_order_permission_query_conditions,
+			schedule_entry_permission_query_conditions,
+		)
+
+		frappe.set_user("Administrator")
+		tech_user = self._create_test_user("ch629_left_tech", "ISM Technician")
+		emp = frappe.get_doc({
+			"doctype": "Employee",
+			"first_name": "CH629Left",
+			"employee_name": "CH629Left",
+			"status": "Active",
+			"designation": "Technician",
+			"company": self.get_manifest().company,
+			"gender": "Male",
+			"date_of_birth": "1990-01-01",
+			"date_of_joining": "2020-01-01",
+			"user_id": tech_user,
+		}).insert(ignore_permissions=True)
+		self.track(emp)
+		ro = self._make_ro(
+			[{"service_title": "Left Tech Test", "status": "Approved", "labor_hours": 1.0, "labor_rate": 140.0}],
+			status="Authorized - In Progress",
+			approval_status="Approved",
+		)
+		se = self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=emp.name,
+			status="Confirmed",
+		)
+
+		self.assertEqual(get_employee_for_user(tech_user), emp.name)
+		self.assertTrue(is_ro_visible_to_user(ro.name, tech_user))
+		self.assertTrue(is_schedule_entry_assigned_to_user(se.name, tech_user))
+
+		try:
+			frappe.db.set_value("Employee", emp.name, "status", "Left", update_modified=False)
+			self.assertIsNone(get_employee_for_user(tech_user))
+			self.assertEqual(repair_order_permission_query_conditions(tech_user), "1=0")
+			self.assertEqual(schedule_entry_permission_query_conditions(tech_user), "1=0")
+			self.assertFalse(is_ro_visible_to_user(ro.name, tech_user))
+			self.assertFalse(is_schedule_entry_assigned_to_user(se.name, tech_user))
+		finally:
+			frappe.db.set_value("Employee", emp.name, "status", "Active", update_modified=False)
+

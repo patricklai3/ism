@@ -107,22 +107,21 @@ def is_technician_scoped_user(user: str | None = None) -> bool:
 
 
 def get_employee_for_user(user: str | None = None) -> str | None:
-	"""Resolve Employee record linked to target_user via Employee.user_id."""
+	"""Resolve active Employee record linked to target_user via Employee.user_id."""
 	target_user = _resolve_user(user)
 	if not target_user or target_user == "Guest":
 		return None
 	if not frappe.db.exists("DocType", "Employee"):
 		return None
 
-	active_emp = frappe.db.get_value(
-		"Employee",
-		{"user_id": target_user, "status": "Active"},
-		"name",
+	return (
+		frappe.db.get_value(
+			"Employee",
+			{"user_id": target_user, "status": "Active"},
+			"name",
+		)
+		or None
 	)
-	if active_emp:
-		return active_emp
-
-	return frappe.db.get_value("Employee", {"user_id": target_user}, "name") or None
 
 
 def _is_ro_tech_ready(ro_row: Any) -> bool:
@@ -294,8 +293,17 @@ def is_schedule_entry_assigned_to_user(se_name: str | None, user: str | None = N
 	if not emp:
 		return False
 
-	assigned_tech = frappe.db.get_value("Schedule Entry", clean_se, "assigned_technician")
-	return bool(assigned_tech and assigned_tech == emp)
+	se_row = frappe.db.get_value(
+		"Schedule Entry",
+		clean_se,
+		["assigned_technician", "status"],
+		as_dict=True,
+	)
+	if not se_row:
+		return False
+	if (se_row.get("status") or "").strip() in _INACTIVE_SCHEDULE_STATUSES:
+		return False
+	return bool(se_row.get("assigned_technician") and se_row.get("assigned_technician") == emp)
 
 
 def assert_can_access_schedule_entry(se_name: str | None, user: str | None = None) -> None:
@@ -487,7 +495,11 @@ def schedule_entry_permission_query_conditions(user: str | None = None) -> str:
 		return ""
 	if not emp:
 		return "1=0"
-	return f"`tabSchedule Entry`.`assigned_technician` = {frappe.db.escape(emp)}"
+	inactive_sql = ", ".join(frappe.db.escape(s) for s in _INACTIVE_SCHEDULE_STATUSES)
+	return (
+		f"(`tabSchedule Entry`.`assigned_technician` = {frappe.db.escape(emp)} "
+		f"AND IFNULL(`tabSchedule Entry`.`status`, '') NOT IN ({inactive_sql}))"
+	)
 
 
 def schedule_entry_has_permission(doc: Any, ptype: str | None = None, user: str | None = None) -> bool:
