@@ -206,16 +206,52 @@ def update_parts_waiting_status(ro) -> None:
 
 
 def handle_cancel_check(ro, persist_direct: bool = False) -> None:
-	"""Validate cancellation guards and update status consistently."""
-	if ro.sales_invoice:
-		si_docstatus = frappe.db.get_value("Sales Invoice", ro.sales_invoice, "docstatus")
+	"""Validate cancellation guards against locked DB and in-memory state, then set Cancelled."""
+	locked = {}
+	if ro.name and not ro.is_new():
+		rows = frappe.db.sql(
+			"""
+			SELECT status, sales_invoice, vehicle_released
+			FROM `tabRepair Order`
+			WHERE name = %s
+			FOR UPDATE
+			""",
+			(ro.name,),
+			as_dict=True,
+		)
+		if rows:
+			locked = rows[0]
+
+	for si_name in dict.fromkeys(
+		s for s in (locked.get("sales_invoice"), getattr(ro, "sales_invoice", None)) if s
+	):
+		si_docstatus = cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus"))
 		if si_docstatus == 1:
 			frappe.throw(
 				_(
 					"Cannot cancel Repair Order while active Sales Invoice {0} exists. "
 					"Please cancel the Sales Invoice first."
-				).format(ro.sales_invoice)
+				).format(si_name)
 			)
+
+	if cint(locked.get("vehicle_released")) == 1 or cint(getattr(ro, "vehicle_released", 0)) == 1:
+		frappe.throw(
+			_("Cannot cancel Repair Order {0} after the vehicle has been released.").format(
+				ro.name or _("(new)")
+			)
+		)
+
+	terminal_cancel_blocked_statuses = ("Closed / Released", "Billed / Paid")
+	live_status = (locked.get("status") or "").strip()
+	mem_status = (getattr(ro, "status", None) or "").strip()
+	if live_status in terminal_cancel_blocked_statuses or mem_status in terminal_cancel_blocked_statuses:
+		blocked_status = live_status if live_status in terminal_cancel_blocked_statuses else mem_status
+		frappe.throw(
+			_("Cannot cancel Repair Order {0} in status '{1}'.").format(
+				ro.name or _("(new)"), blocked_status
+			)
+		)
+
 	ro.status = "Cancelled"
 	if persist_direct and ro.name and not ro.is_new() and frappe.db.exists("Repair Order", ro.name):
 		ro.db_set("status", "Cancelled")
@@ -774,12 +810,14 @@ def complete_linked_schedule_entries(ro_name, ignore_permissions: bool = False) 
 			"Schedule Entry",
 			filters={"repair_order": ro_name, "status": ["in", ["Draft", "Scheduled", "Confirmed", "In Progress"]]},
 			pluck="name",
+			limit_page_length=0,
 		)
 	else:
 		open_entries = frappe.get_all(
 			"Schedule Entry",
 			filters={"repair_order": ro_name, "status": ["in", ["Draft", "Scheduled", "Confirmed", "In Progress"]]},
 			pluck="name",
+			limit_page_length=0,
 		)
 	if not open_entries:
 		return []
@@ -931,6 +969,7 @@ def query_vehicle_customers(vehicle: str):
 			"Customer",
 			filters={"name": ["in", customer_ids]},
 			fields=["name", "customer_name"],
+			limit_page_length=0,
 		)
 	}
 
