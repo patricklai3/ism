@@ -1,6 +1,8 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
@@ -588,3 +590,42 @@ class TestCommsOTP(ISMTestCase):
 		self.assertTrue(required_exports.issubset(exported))
 		for sym in comms_facade.__all__:
 			self.assertTrue(hasattr(comms_facade, sym), f"Missing attribute on ism.comms: {sym}")
+
+	def test_otp_verify_and_consume_use_for_update_current_read_without_stale_get_doc(self):
+		"""CH-1012: verify_sms_otp and consume_verified_otp_challenge read locked row directly without get_doc."""
+		phone = "+14165550157"
+		req_res = request_sms_otp(phone, purpose="portal_login", client_ip="198.51.100.57")
+		self._track_challenges_for_phone(phone)
+		self.assertTrue(req_res.success)
+		challenge_id = req_res.challenge_id
+		code = get_last_mock_otp(phone)
+		self.assertTrue(code)
+		wrong_code = "000000" if code != "000000" else "999999"
+
+		with patch(
+			"ism.comms.otp.frappe.get_doc",
+			side_effect=AssertionError("Non-locking frappe.get_doc must not be called after FOR UPDATE"),
+		):
+			bad = verify_sms_otp(challenge_id, wrong_code, phone=phone, purpose="portal_login", consume=False)
+			self.assertFalse(bad.verified)
+			self.assertEqual(bad.error_code, "INVALID_CODE")
+			self.assertEqual(bad.attempts_remaining, 4)
+
+			good = verify_sms_otp(challenge_id, code, phone=phone, purpose="portal_login", consume=False)
+			self.assertTrue(good.verified)
+			self.assertEqual(good.attempts_remaining, 4)
+
+			consumed = consume_verified_otp_challenge(
+				challenge_id,
+				expected_purpose="portal_login",
+				expected_phone=phone,
+			)
+			self.assertTrue(consumed.verified)
+
+			replay = consume_verified_otp_challenge(
+				challenge_id,
+				expected_purpose="portal_login",
+				expected_phone=phone,
+			)
+			self.assertFalse(replay.verified)
+			self.assertEqual(replay.error_code, "ALREADY_CONSUMED")

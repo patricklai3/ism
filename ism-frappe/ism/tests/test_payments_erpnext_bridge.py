@@ -35,10 +35,12 @@ from ism.payments.contracts import (
 	WebhookEventNormalized,
 )
 from ism.payments.erpnext_bridge import (
+	_load_locked_tx_doc,
 	execute_tokenized_payment,
 	process_square_webhook_event,
 	reconcile_and_post_square_payment,
 	resolve_square_accounting_config,
+	retry_square_payment_posting,
 )
 from ism.setup_tasks.seed import ensure_square_bank_account_and_mop
 from ism.tests.base import ISMTestCase
@@ -1175,3 +1177,224 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 			)
 			if tx_name:
 				self.track("ISM Payment Transaction", tx_name)
+
+	def test_14_locked_tx_doc_syncs_current_read_over_stale_get_doc(self):
+		"""CH-1010: _load_locked_tx_doc syncs Document from FOR UPDATE row over stale REPEATABLE READ snapshot."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 60.0)
+		tx = frappe.get_doc({
+			"doctype": "ISM Payment Transaction",
+			"repair_order": ro.name,
+			"customer": ro.customer,
+			"company": ro.company,
+			"payment_intent": INTENT_MANUAL_DEPOSIT,
+			"status": TX_STATUS_INITIATED,
+			"erpnext_sync_status": "Not Posted",
+			"amount": 60.0,
+			"amount_cents": 6000,
+			"currency": SQUARE_CURRENCY,
+			"idempotency_key": f"ch1010-{uuid.uuid4().hex[:12]}",
+		}).insert(ignore_permissions=True)
+		self.track("ISM Payment Transaction", tx.name)
+		frappe.db.commit()  # nosemgrep
+
+		# Capture a stale in-memory snapshot before a concurrent update commits
+		stale_snapshot = frappe.get_doc("ISM Payment Transaction", tx.name)
+		concurrent_sq_id = f"sq_win_{uuid.uuid4().hex[:8]}"
+		frappe.db.set_value(
+			"ISM Payment Transaction",
+			tx.name,
+			{
+				"status": TX_STATUS_POSTED,
+				"erpnext_sync_status": "Posted",
+				"square_payment_id": concurrent_sq_id,
+				"square_status": "COMPLETED",
+			},
+			update_modified=True,
+		)
+		frappe.db.commit()  # nosemgrep
+		live_modified = frappe.db.get_value("ISM Payment Transaction", tx.name, "modified")
+
+		with patch("ism.payments.erpnext_bridge.frappe.get_doc", return_value=stale_snapshot):
+			loaded = _load_locked_tx_doc(tx.name)
+
+		self.assertEqual(loaded.status, TX_STATUS_POSTED)
+		self.assertEqual(loaded.square_payment_id, concurrent_sq_id)
+		self.assertEqual(loaded.square_status, "COMPLETED")
+		self.assertEqual(loaded._original_modified, live_modified)
+		self.assertIsNone(loaded._doc_before_save)
+
+		# End-to-end: reconcile_and_post_square_payment with stale get_doc must short-circuit via locked row
+		real_get_doc = frappe.get_doc
+		stale_for_reconcile = real_get_doc("ISM Payment Transaction", tx.name)
+		stale_for_reconcile.status = TX_STATUS_INITIATED
+		stale_for_reconcile.payment_entry = None
+		stale_for_reconcile.square_payment_id = None
+		stale_returned = False
+
+		def _stale_once(doctype, name=None, *args, **kwargs):
+			nonlocal stale_returned
+			if not stale_returned and doctype == "ISM Payment Transaction" and name == tx.name:
+				stale_returned = True
+				return stale_for_reconcile
+			return real_get_doc(doctype, name, *args, **kwargs)
+
+		with patch("ism.payments.erpnext_bridge.frappe.get_doc", side_effect=_stale_once):
+			res = reconcile_and_post_square_payment(
+				tx.name,
+				{
+					"id": loaded.square_payment_id,
+					"status": "COMPLETED",
+					"amount_money": {"amount": 6000, "currency": SQUARE_CURRENCY},
+				},
+				source="webhook",
+				webhook_event_id=f"evt_ch1010_{uuid.uuid4().hex[:8]}",
+				webhook_event_type="payment.updated",
+			)
+		self.assertTrue(stale_returned)
+		self.assertTrue(res["idempotent_replay"])
+		self.assertEqual(res["status"], TX_STATUS_POSTED)
+		self.assertEqual(res["square_payment_id"], concurrent_sq_id)
+		self.assertEqual(self._count_ro_payment_entries(ro.name), 0)
+
+	def test_15_unposted_terminal_webhook_guards_and_webhook_mismatch_retry(self):
+		"""CH-1011: Guard unposted Refunded/Reconciliation Error rows and record stable payment.amount_mismatch."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 80.0)
+
+		# (a) Unposted Refunded / Partially Refunded tx must NOT post a phantom PE on late COMPLETED webhook
+		for term_status in (TX_STATUS_REFUNDED, TX_STATUS_PARTIALLY_REFUNDED):
+			tx = frappe.get_doc({
+				"doctype": "ISM Payment Transaction",
+				"repair_order": ro.name,
+				"customer": ro.customer,
+				"company": ro.company,
+				"payment_intent": INTENT_MANUAL_DEPOSIT,
+				"status": term_status,
+				"erpnext_sync_status": "Manual Review Required",
+				"amount": 80.0,
+				"amount_cents": 8000,
+				"currency": SQUARE_CURRENCY,
+				"idempotency_key": f"ch1011-comp-{uuid.uuid4().hex[:10]}",
+				"square_payment_id": f"sq_ref_{uuid.uuid4().hex[:8]}",
+				"square_status": "COMPLETED",
+			}).insert(ignore_permissions=True)
+			self.track("ISM Payment Transaction", tx.name)
+			frappe.db.commit()  # nosemgrep
+
+			res = reconcile_and_post_square_payment(
+				tx.name,
+				{
+					"id": tx.square_payment_id,
+					"status": "COMPLETED",
+					"amount_money": {"amount": 8000, "currency": SQUARE_CURRENCY},
+				},
+				source="webhook",
+				webhook_event_id=f"evt_comp_{uuid.uuid4().hex[:8]}",
+				webhook_event_type="payment.updated",
+			)
+			self.assertTrue(res["idempotent_replay"])
+			self.assertIsNone(res["payment_entry"])
+			tx.reload()
+			self.assertEqual(tx.status, term_status)
+			self.assertEqual(tx.erpnext_sync_status, "Manual Review Required")
+			self.assertEqual(self._count_ro_payment_entries(ro.name), 0)
+
+		# (b) FAILED/CANCELED webhook must preserve unposted Reconciliation Error, Refunded, Partially Refunded,
+		# and square_status=COMPLETED rows in Manual Review with an alert instead of regressing to Failed/Voided
+		guarded_cases = [
+			(TX_STATUS_RECONCILIATION_ERROR, "COMPLETED", "FAILED"),
+			(TX_STATUS_REFUNDED, "COMPLETED", "CANCELED"),
+			(TX_STATUS_PARTIALLY_REFUNDED, "COMPLETED", "FAILED"),
+			(TX_STATUS_PENDING, "COMPLETED", "CANCELED"),
+		]
+		for init_status, init_sq_status, incoming_sq_status in guarded_cases:
+			sq_id = f"sq_guard_{uuid.uuid4().hex[:8]}"
+			tx = frappe.get_doc({
+				"doctype": "ISM Payment Transaction",
+				"repair_order": ro.name,
+				"customer": ro.customer,
+				"company": ro.company,
+				"payment_intent": INTENT_MANUAL_DEPOSIT,
+				"status": init_status,
+				"erpnext_sync_status": "Not Posted",
+				"amount": 80.0,
+				"amount_cents": 8000,
+				"currency": SQUARE_CURRENCY,
+				"idempotency_key": f"ch1011-fail-{uuid.uuid4().hex[:10]}",
+				"square_payment_id": sq_id,
+				"square_status": init_sq_status,
+			}).insert(ignore_permissions=True)
+			self.track("ISM Payment Transaction", tx.name)
+			frappe.db.commit()  # nosemgrep
+
+			res = reconcile_and_post_square_payment(
+				tx.name,
+				{"id": sq_id, "status": incoming_sq_status},
+				source="webhook",
+				webhook_event_id=f"evt_fail_{uuid.uuid4().hex[:8]}",
+				webhook_event_type="payment.updated",
+			)
+			self.assertEqual(res["status"], init_status)
+			self.assertEqual(res["erpnext_sync_status"], "Manual Review Required")
+			tx.reload()
+			self.assertEqual(tx.status, init_status)
+			self.assertEqual(tx.erpnext_sync_status, "Manual Review Required")
+			alerts = frappe.get_all(
+				"Shop Action Item",
+				filters={"dedup_key": f"square:post_settlement_void_or_fail:{sq_id}"},
+				fields=["name", "priority"],
+			)
+			self.assertEqual(len(alerts), 1)
+			self.assertEqual(alerts[0].priority, "Critical")
+
+		# (c) Webhook-originated amount mismatch records 'payment.amount_mismatch' and blocks unsafe retry
+		mismatch_sq_id = f"sq_mm_{uuid.uuid4().hex[:8]}"
+		mm_tx = frappe.get_doc({
+			"doctype": "ISM Payment Transaction",
+			"repair_order": ro.name,
+			"customer": ro.customer,
+			"company": ro.company,
+			"payment_intent": INTENT_MANUAL_DEPOSIT,
+			"status": TX_STATUS_PENDING,
+			"erpnext_sync_status": "Not Posted",
+			"amount": 80.0,
+			"amount_cents": 8000,
+			"currency": SQUARE_CURRENCY,
+			"idempotency_key": f"ch1011-mm-{uuid.uuid4().hex[:10]}",
+			"square_payment_id": mismatch_sq_id,
+		}).insert(ignore_permissions=True)
+		self.track("ISM Payment Transaction", mm_tx.name)
+		frappe.db.commit()  # nosemgrep
+
+		mm_res = reconcile_and_post_square_payment(
+			mm_tx.name,
+			{
+				"id": mismatch_sq_id,
+				"status": "COMPLETED",
+				"amount_money": {"amount": 7500, "currency": SQUARE_CURRENCY},
+			},
+			source="webhook",
+			webhook_event_id=f"evt_mm_{uuid.uuid4().hex[:8]}",
+			webhook_event_type="payment.updated",
+		)
+		self.assertEqual(mm_res["status"], TX_STATUS_RECONCILIATION_ERROR)
+		mm_tx.reload()
+		audit_entries = json.loads(mm_tx.webhook_audit_trace or "[]")
+		self.assertTrue(any(e.get("event_type") == "payment.amount_mismatch" for e in audit_entries))
+
+		mismatch_client = type(
+			"_MismatchSquareClient",
+			(),
+			{
+				"get_payment": lambda self, pid: {
+					"payment": {
+						"id": pid,
+						"status": "COMPLETED",
+						"amount_money": {"amount": 7500, "currency": SQUARE_CURRENCY},
+					}
+				}
+			},
+		)()
+		with self.assertRaises(frappe.ValidationError):
+			retry_square_payment_posting(mm_tx.name, square_client=mismatch_client)
