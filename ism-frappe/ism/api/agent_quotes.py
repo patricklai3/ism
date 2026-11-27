@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union  # noqa: UP035
 from urllib.parse import quote
 
 import frappe
@@ -55,13 +55,6 @@ from ism.utils.agent_quotes_helpers import (
 	_resolve_and_validate_parts,
 	_resolve_service_package_name,  # noqa: F401
 )
-
-_TERMINAL_RO_STATUSES: Tuple[str, ...] = (
-	"Billed / Paid",
-	"Closed / Released",
-	"Cancelled",
-)
-
 
 def _require_str(value: Any, label: str) -> str:
 	return require_str(value, label)
@@ -545,11 +538,7 @@ def amend_quote(
 	"""Safely amend lines on an unapproved Repair Order in Draft Estimate state."""
 	require_manager_or_advisor()
 	ro = _get_ro_doc(repair_order, ptype="write")
-	if ro.status in _TERMINAL_RO_STATUSES:
-		frappe.throw(
-			_("Cannot amend a Repair Order in '{0}' status.").format(ro.status),
-			frappe.ValidationError,
-		)
+	assert_ro_not_terminal(ro, _("amend quote"))
 
 	parsed_remove_raw = parse_json_arg(remove_service_indices, [], label="remove_service_indices")
 	validated_remove: List[int] = []
@@ -1002,13 +991,7 @@ def execute_toggle_ro_services_completion(
 	completed_flag: int,
 ) -> List[Any]:
 	"""Shared execution helper for toggling service completion on a Repair Order."""
-	if ro.status in _TERMINAL_RO_STATUSES:
-		frappe.throw(
-			_("Cannot modify service completion on Repair Order {0} because its status is '{1}'.").format(
-				ro.name, ro.status
-			),
-			frappe.ValidationError,
-		)
+	assert_ro_not_terminal(ro, _("modify service completion"))
 
 	matched_rows: List[Any] = []
 	for row_id in targets:

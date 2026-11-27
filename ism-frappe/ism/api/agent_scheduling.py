@@ -42,6 +42,7 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import (
 	NON_BLOCKING_ENTRY_STATUSES,
@@ -420,6 +421,7 @@ def book_appointment(
 	ro = None
 	if repair_order:
 		ro = _get_ro_doc(repair_order, ptype="read")
+		assert_ro_not_terminal(ro, _("book appointment"))
 		dur = max(15, explicit_dur) if explicit_dur is not None else _estimate_duration_minutes(ro)
 		resolved_entry_type = _infer_schedule_entry_type(ro, entry_type=entry_type)
 		booking_notes = notes if notes is not None else ro.customer_concern
@@ -531,6 +533,9 @@ def reschedule_appointment(
 			_("Cannot reschedule Schedule Entry {0} in '{1}' state.").format(doc.name, doc.status),
 			frappe.ValidationError,
 		)
+	if doc.repair_order:
+		linked_ro = _get_ro_doc(doc.repair_order, ptype="read")
+		assert_ro_not_terminal(linked_ro, _("reschedule appointment"))
 
 	target_date = normalize_date(scheduled_date) if scheduled_date else str(doc.scheduled_date)
 	target_time = normalize_time(start_time) if start_time else str(doc.scheduled_time)

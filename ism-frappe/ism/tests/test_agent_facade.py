@@ -3136,6 +3136,173 @@ class TestAgentFacade(ISMTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				_resolve_and_validate_parts([bad_part])
 
+	def test_ch992_amend_quote_and_toggle_completion_block_released_and_invoiced_ros(self):
+		"""CH-992: amend_quote and execute_toggle_ro_services_completion enforce assert_ro_not_terminal."""
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46100,
+			services=[{"service_title": "CH-992 Terminal Guard Service", "labor_hours": 1.0, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+		row_id = q_res["data"]["services"][0]["name"]
+
+		orig_get_value = frappe.db.get_value
+
+		def _fake_si_docstatus(docstatus_val):
+			def _get_value(doctype, filters=None, fieldname="name", *args, **kwargs):
+				if doctype == "Sales Invoice" and filters == "SINV-CH992-ACTIVE" and fieldname == "docstatus":
+					return docstatus_val
+				return orig_get_value(doctype, filters, fieldname, *args, **kwargs)
+			return _get_value
+
+		try:
+			# 1. amend_quote blocked when vehicle_released=1 even if status is Draft Estimate
+			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			with self.assertRaises(frappe.ValidationError):
+				amend_quote(repair_order=ro_name, notes="Should fail when released")
+
+			# 2. amend_quote blocked when linked to an active submitted Sales Invoice (docstatus=1)
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
+				with self.assertRaises(frappe.ValidationError):
+					amend_quote(repair_order=ro_name, notes="Should fail when actively invoiced")
+
+			# Cancelled invoice (docstatus=2) does not trigger terminal block
+			from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
+
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(2)):
+				assert_ro_not_terminal(frappe.get_doc("Repair Order", ro_name), "amend quote")
+
+			# 3. toggle_service_completion blocked when vehicle_released=1 or active submitted Sales Invoice
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"sales_invoice": None, "approval_status": "Approved", "status": "Authorized - In Progress"},
+				update_modified=False,
+			)
+			frappe.db.set_value("Repair Order Service", row_id, "status", "Approved", update_modified=False)
+			update_job_status(repair_order=ro_name, action="start")
+
+			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			with self.assertRaises(frappe.ValidationError):
+				toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
+				with self.assertRaises(frappe.ValidationError):
+					toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+		finally:
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+	def test_ch993_book_and_reschedule_appointment_reject_terminal_ros(self):
+		"""CH-993: book_appointment and reschedule_appointment reject terminal, released, or invoiced ROs."""
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46200,
+			services=[{"service_title": "CH-993 Scheduling Guard", "labor_hours": 1.0, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+
+		target_date = add_days(today(), 5)
+		reschedule_date = add_days(today(), 6)
+		book_res = book_appointment(
+			repair_order=ro_name,
+			scheduled_date=target_date,
+			start_time="10:00",
+			estimated_duration=60,
+		)
+		self.assertTrue(book_res["success"])
+		se_name = book_res["data"]["name"]
+		self.track("Schedule Entry", se_name)
+
+		try:
+			# Terminal statuses block both booking and rescheduling
+			for terminal_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", terminal_status, update_modified=False)
+				with self.assertRaises(frappe.ValidationError):
+					book_appointment(
+						repair_order=ro_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+						estimated_duration=60,
+					)
+				with self.assertRaises(frappe.ValidationError):
+					reschedule_appointment(
+						schedule_entry=se_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+					)
+
+			# vehicle_released=1 blocks both booking and rescheduling
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Authorized - In Progress", "vehicle_released": 1},
+				update_modified=False,
+			)
+			with self.assertRaises(frappe.ValidationError):
+				book_appointment(
+					repair_order=ro_name,
+					scheduled_date=reschedule_date,
+					start_time="11:00",
+					estimated_duration=60,
+				)
+			with self.assertRaises(frappe.ValidationError):
+				reschedule_appointment(
+					schedule_entry=se_name,
+					scheduled_date=reschedule_date,
+					start_time="11:00",
+				)
+
+			# Active submitted Sales Invoice blocks both booking and rescheduling
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH993-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
+				with self.assertRaises(frappe.ValidationError):
+					book_appointment(
+						repair_order=ro_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+						estimated_duration=60,
+					)
+				with self.assertRaises(frappe.ValidationError):
+					reschedule_appointment(
+						schedule_entry=se_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+					)
+		finally:
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+
 
 
 

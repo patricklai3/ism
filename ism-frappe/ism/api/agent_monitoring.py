@@ -677,13 +677,21 @@ def get_cockpit_snapshot(
 		if frappe.db.has_column("Shop Action Item", extra_col):
 			action_fields.append(extra_col)
 
-	raw_actions = frappe.get_list(
+	active_actions = frappe.get_list(
 		"Shop Action Item",
-		filters={"status": ["in", ["Open", "In Progress", "Dismissed"]]},
+		filters={"status": ["in", ["Open", "In Progress"]]},
+		fields=action_fields,
+		order_by="modified desc",
+		limit_page_length=0,
+	)
+	dismissed_actions = frappe.get_list(
+		"Shop Action Item",
+		filters={"status": "Dismissed", "dedup_key": ["is", "set"]},
 		fields=action_fields,
 		order_by="modified desc",
 		limit_page_length=200,
 	)
+	raw_actions = [*active_actions, *dismissed_actions]
 	action_items = [
 		{
 			**row,
