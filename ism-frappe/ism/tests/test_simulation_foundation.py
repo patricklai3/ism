@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import json
-
 import frappe
 from frappe.utils import flt
 
@@ -404,3 +402,17 @@ class TestSimulationFoundation(ISMTestCase):
 		self.assertEqual(before_qty, after_qty)
 		self.assertEqual(second["company"], "Lightspeed EV")
 		self.assertEqual(len(second["packages"]), 10)
+
+	def test_setup_default_ism_settings_preserves_zero_cost_tolerance(self):
+		"""Explicit 0.0 cost tolerance thresholds must survive setup_default_ism_settings()."""
+		from ism.setup_tasks.seed import setup_default_ism_settings
+
+		settings = frappe.get_single("ISM Settings")
+		settings.cost_tolerance_percentage = 0.0
+		settings.cost_tolerance_flat_amount = 0.0
+		settings.save(ignore_permissions=True)
+
+		setup_default_ism_settings()
+		settings.reload()
+		self.assertAlmostEqual(flt(settings.cost_tolerance_percentage), 0.0, places=2)
+		self.assertAlmostEqual(flt(settings.cost_tolerance_flat_amount), 0.0, places=2)

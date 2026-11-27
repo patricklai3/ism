@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import random
-from typing import Any, Optional
+from typing import Any
 
 import frappe
 from frappe.core.doctype.user.user import generate_keys
@@ -15,10 +15,10 @@ from frappe.utils import flt
 
 from ism.testing.builder import SimContext, _normalize_anchor_date, seed_historical_telemetry
 from ism.testing.catalog import (
+	_PART_SPECS,
 	CANONICAL_COMPANY,
 	CANONICAL_MAIN_WAREHOUSE,
 	CATALOG_SEED,
-	_PART_SPECS,
 	get_master_manifest,
 	seed_catalog_manifest,
 	seed_inventory_and_parts,
@@ -50,7 +50,7 @@ def _ensure_canonical_bay_states(manifest: SimManifest) -> None:
 			frappe.db.set_value("Service Bay", offline_bay, "is_active", 0)
 
 
-def _ensure_layer1_manifest(anchor_date: Optional[str] = None, force_seed: bool = False) -> SimManifest:
+def _ensure_layer1_manifest(anchor_date: str | None = None, force_seed: bool = False) -> SimManifest:
 	"""Return a Layer 1 SimManifest, seeding canonical masters if absent or requested."""
 	if force_seed or not frappe.db.exists("Company", CANONICAL_COMPANY):
 		return seed_catalog_manifest(seed=CATALOG_SEED, anchor_date=anchor_date, commit=False)
@@ -128,8 +128,25 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 	target_ros = frappe.get_all("Repair Order", filters=ro_filters, pluck="name")
 
 	for ro_name in target_ros:
-		if frappe.db.get_value("Repair Order", ro_name, "sales_invoice"):
-			frappe.db.set_value("Repair Order", ro_name, "sales_invoice", None, update_modified=False)
+		ro_links = (
+			frappe.db.get_value(
+				"Repair Order",
+				ro_name,
+				["sales_invoice", "deposit_request_transaction"],
+				as_dict=True,
+			)
+			or {}
+		)
+		updates: dict[str, Any] = {}
+		if ro_links.get("sales_invoice"):
+			updates["sales_invoice"] = None
+		if ro_links.get("deposit_request_transaction"):
+			updates["deposit_request_transaction"] = None
+		if updates:
+			frappe.db.set_value("Repair Order", ro_name, updates, update_modified=False)
+
+	if frappe.db.exists("DocType", "Shop Action Item") and frappe.db.has_column("Shop Action Item", "board_event"):
+		frappe.db.sql("UPDATE `tabShop Action Item` SET board_event = NULL WHERE COALESCE(board_event, '') != ''")
 
 	if frappe.db.exists("DocType", "Vehicle Deferred Service"):
 		if preserved_ros:
@@ -159,6 +176,25 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 			continue
 		for name in frappe.get_all(doctype, pluck="name"):
 			_cancel_and_delete_doc(doctype, name)
+
+	for doctype in (
+		"Shop Board Event",
+		"Shop Board Thread",
+		"ISM Payment Transaction",
+		"Service Time Observation",
+		"Customer Portal Session",
+		"Portal OTP Challenge",
+		"SMS Audit Log",
+	):
+		if not frappe.db.exists("DocType", doctype):
+			continue
+		if preserved_ros and frappe.db.has_column(doctype, "repair_order"):
+			rows = frappe.get_all(doctype, fields=["name", "repair_order"])
+			names = [r["name"] for r in rows if r.get("repair_order") not in preserved_ros]
+		else:
+			names = frappe.get_all(doctype, pluck="name")
+		if names:
+			frappe.db.delete(doctype, {"name": ["in", names]})
 
 	for ro_name in target_ros:
 		_cancel_and_delete_doc("Repair Order", ro_name)
@@ -611,7 +647,7 @@ def build_profile(
 	profile: str = "eval_standard",
 	*,
 	seed: int = 42,
-	anchor_date: Optional[str] = None,
+	anchor_date: str | None = None,
 	commit: bool = False,
 ) -> SimManifest:
 	"""Build and return a populated SimManifest for one of `VALID_PROFILES`."""
@@ -645,7 +681,7 @@ def build_profile(
 def seed_profile(
 	profile: str = "eval_standard",
 	seed: int = 42,
-	anchor_date: Optional[str] = None,
+	anchor_date: str | None = None,
 	commit: bool = True,
 ) -> dict[str, Any]:
 	"""Bench-executable entry point returning `SimManifest.to_dict()` without spurious stdout."""
