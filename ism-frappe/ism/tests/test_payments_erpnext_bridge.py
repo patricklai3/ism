@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unittest
 import uuid
+from unittest.mock import patch
 
 import frappe
 import requests
@@ -94,6 +96,13 @@ class _FakeSquareClient:
 			)
 		if source_id == "mock_tok_timeout":
 			raise requests.Timeout("Simulated Square API read timeout")
+		if source_id == "mock_tok_503":
+			raise _FakeSquareApiError(
+				code="SERVICE_UNAVAILABLE",
+				detail="Square gateway temporarily unavailable (503).",
+				status_code=503,
+				retryable=True,
+			)
 
 		digest = hashlib.sha256(f"{idempotency_key}:{reference_id}".encode()).hexdigest()[:16]
 		sq_id = f"sq_mock_{digest}"
@@ -1034,6 +1043,24 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		refund_entries = json.loads(tx.refund_ids_json or "[]")
 		self.assertEqual(refund_entries[0]["status"], "COMPLETED")
 
+		# Out-of-order FAILED refund.updated for same refund_id must NOT corrupt refund totals or status
+		ref_stale_fail = process_square_webhook_event({
+			"event_id": "evt_ref_stale_failed_1",
+			"event_type": "refund.updated",
+			"square_payment_id": sq_id,
+			"refund_id": "ref_ooo_1",
+			"refund_status": "FAILED",
+			"refund_amount_cents": 0,
+			"currency": SQUARE_CURRENCY,
+			"ignored": False,
+		})
+		self.assertEqual(ref_stale_fail["tx_status"], TX_STATUS_PARTIALLY_REFUNDED)
+		self.assertEqual(flt(ref_stale_fail["refunded_amount"], 2), 40.0)
+		tx.reload()
+		refund_entries = json.loads(tx.refund_ids_json or "[]")
+		self.assertEqual(refund_entries[0]["status"], "COMPLETED")
+		self.assertEqual(refund_entries[0]["amount_cents"], 4000)
+
 		# (c) Delayed PENDING / APPROVED webhook must NOT resurrect any terminal transaction status
 		terminal_statuses = (
 			TX_STATUS_FAILED,
@@ -1061,14 +1088,90 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 			frappe.db.commit()
 
 			delayed_sq_status = "PENDING" if idx % 2 == 0 else "APPROVED"
-			res = reconcile_and_post_square_payment(
-				term_tx.name,
-				{"id": term_tx.square_payment_id, "status": delayed_sq_status},
-				source="webhook",
-				webhook_event_id=f"evt_delayed_{idx}_{uuid.uuid4().hex[:8]}",
-				webhook_event_type="payment.updated",
-			)
-			self.assertTrue(res["idempotent_replay"])
-			self.assertEqual(res["status"], term_status)
+			wh_res = process_square_webhook_event({
+				"event_id": f"evt_delayed_{idx}_{uuid.uuid4().hex[:8]}",
+				"event_type": "payment.updated",
+				"square_payment_id": term_tx.square_payment_id,
+				"reference_id": term_tx.name,
+				"payment_status": delayed_sq_status,
+				"amount_cents": 2500,
+				"currency": SQUARE_CURRENCY,
+				"ignored": False,
+			})
+			self.assertEqual(wh_res["status"], "duplicate_ignored")
+			self.assertEqual(wh_res["result"]["status"], term_status)
 			term_tx.reload()
 			self.assertEqual(term_tx.status, term_status)
+
+	def test_12_post_charge_pe_posting_failure_preserves_square_id_and_blocks_reentry(self):
+		"""CH-467: PE submit failure after Square settlement preserves square_payment_id and avoids Initiated."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 75.0)
+		client = _FakeSquareClient()
+
+		with patch(
+			"erpnext.accounts.doctype.payment_entry.payment_entry.PaymentEntry.submit",
+			side_effect=frappe.ValidationError("Simulated ERPNext PE submit failure"),
+		):
+			res = execute_tokenized_payment(
+				ro.name,
+				INTENT_MANUAL_DEPOSIT,
+				"mock_tok_ok",
+				idempotency_key=f"pefail-{uuid.uuid4().hex[:16]}",
+				square_client=client,
+			)
+
+		self.track("ISM Payment Transaction", res["transaction"])
+		self.assertEqual(res["status"], TX_STATUS_RECONCILIATION_ERROR)
+		self.assertEqual(res["erpnext_sync_status"], "Manual Review Required")
+		self.assertIsNone(res["payment_entry"])
+		self.assertTrue(res["square_payment_id"])
+
+		tx = frappe.get_doc("ISM Payment Transaction", res["transaction"])
+		self.assertEqual(tx.status, TX_STATUS_RECONCILIATION_ERROR)
+		self.assertNotEqual(tx.status, TX_STATUS_INITIATED)
+		self.assertEqual(tx.square_payment_id, res["square_payment_id"])
+		self.assertEqual(tx.square_status, "COMPLETED")
+		self.assertFalse(tx.payment_entry)
+		self.assertEqual(self._count_ro_payment_entries(ro.name), 0)
+
+		alerts = frappe.get_all(
+			"Shop Action Item",
+			filters={"dedup_key": f"square:erpnext_posting_error:{res['square_payment_id']}"},
+			fields=["name", "priority"],
+		)
+		self.assertEqual(len(alerts), 1)
+		self.assertEqual(alerts[0].priority, "Critical")
+
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				ro.name,
+				INTENT_MANUAL_DEPOSIT,
+				"mock_tok_ok",
+				idempotency_key=f"pefail-retry-{uuid.uuid4().hex[:16]}",
+				square_client=client,
+			)
+
+	@unittest.expectedFailure
+	def test_13_retryable_5xx_square_api_error_marks_pending_ch468(self):
+		"""CH-468 (open): retryable 5xx SquareApiError should mark Pending instead of Failed."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 65.0)
+		idem_key = f"sq503-{uuid.uuid4().hex[:16]}"
+		try:
+			res = execute_tokenized_payment(
+				ro.name,
+				INTENT_MANUAL_DEPOSIT,
+				"mock_tok_503",
+				idempotency_key=idem_key,
+				square_client=_FakeSquareClient(),
+			)
+			self.assertEqual(res["status"], TX_STATUS_PENDING)
+		finally:
+			tx_name = frappe.db.get_value(
+				"ISM Payment Transaction",
+				{"idempotency_key": idem_key},
+				"name",
+			)
+			if tx_name:
+				self.track("ISM Payment Transaction", tx_name)

@@ -708,9 +708,15 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self.assertEqual(resp["action"], "inbound_logged")
 		self.assertTrue(is_phone_opted_out(conv_phone))
 
-		# Canonical two-word and hyphenated opt-out phrases MUST opt out
+		# Canonical two-word and hyphenated opt-out phrases MUST opt out (including mixed case/extra spaces)
 		for idx, (phrase, expected_kw) in enumerate(
-			[("OPT OUT", "OPTOUT"), ("OPT-OUT", "OPTOUT"), ("STOP ALL", "STOPALL")]
+			[
+				("OPT OUT", "OPTOUT"),
+				("  opt   out  ", "OPTOUT"),
+				("OPT-OUT", "OPTOUT"),
+				("STOP ALL", "STOPALL"),
+				("Stop   all!", "STOPALL"),
+			]
 		):
 			p = f"+1416555017{idx + 2}"
 			c, r = _send_inbound(p, f"evt_kw_{idx}", phrase)
@@ -718,6 +724,24 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			self.assertEqual(r["action"], "opted_out")
 			self.assertEqual(r["keyword"], expected_kw)
 			self.assertTrue(is_phone_opted_out(p))
+
+		# Conversational sentences containing opt-out/opt-in words must NOT opt out or re-opt-in
+		for idx, conv_text in enumerate(
+			[
+				"Please opt out of marketing emails",
+				"I will stop by at 3pm",
+			]
+		):
+			p = f"+1416555016{idx}"
+			c, r = _send_inbound(p, f"evt_conv_fp_{idx}", conv_text)
+			self.assertEqual(c, 200)
+			self.assertEqual(r["action"], "inbound_logged")
+			self.assertFalse(is_phone_opted_out(p))
+
+		c, r = _send_inbound(conv_phone, "evt_conv_start", "Start the repair please")
+		self.assertEqual(c, 200)
+		self.assertEqual(r["action"], "inbound_logged")
+		self.assertTrue(is_phone_opted_out(conv_phone))
 
 	def test_upsert_sms_opt_out_handles_concurrent_duplicate_insert_and_deadlock(self):
 		"""CH-473: concurrent first-time STOP insert collision and MariaDB 1213 deadlock recover idempotently."""
