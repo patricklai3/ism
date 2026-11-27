@@ -94,6 +94,8 @@ class TeslaManualParser:
 		_validate_tesla_url(url)
 
 		parsed = self.client.fetch_tesla_procedure(url, repair_order=repair_order)
+		if isinstance(parsed, dict) and parsed.get("success") is False:
+			return parsed
 		proc_payload = parsed.get("data") if isinstance(parsed, dict) and isinstance(parsed.get("data"), dict) else parsed
 		normalized = self.normalize_procedure(proc_payload if isinstance(proc_payload, dict) else {}, url=url)
 		title = normalized.get("title") or "Tesla Service Procedure"

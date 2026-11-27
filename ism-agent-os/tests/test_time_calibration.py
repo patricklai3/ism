@@ -20,6 +20,7 @@ from tools.time_calibration import (
 	SIGMA_CLAMP_MAX,
 	SIGMA_CLAMP_MIN,
 	TimeCalibrationConfig,
+	allocate_ro_pools,
 	compute_bayesian_package_posterior,
 	compute_overlap_group_posterior,
 	load_time_calibration_config,
@@ -629,6 +630,61 @@ class TestTimeCalibrationPipelineAndCli(unittest.TestCase):
 			call_kwargs = fake_client.apply_time_calibration.call_args.kwargs
 			self.assertEqual(len(call_kwargs["packages"]), 2)
 			self.assertEqual(len(call_kwargs["overlap_groups"]), 1)
+
+	def test_manual_time_only_log_with_supplement_does_not_crash(self) -> None:
+		from datetime import datetime
+
+		ro = {
+			"name": "RO-MANUAL-SUP",
+			"status": "Work Completed",
+			"total_bay_hours": 2.0,
+			"approval_logs": [{"approval_datetime": "2026-11-24 10:00:00"}],
+			"services": [
+				{
+					"name": "ROS-1",
+					"service_package": "PKG-UCA",
+					"service_title": "Front Upper Control Arm - LH",
+					"correction_code": "31011002",
+					"service_position": "LH",
+					"labor_hours": 1.0,
+					"status": "Approved",
+					"is_completed": 1,
+					"is_supplement": 0,
+				},
+				{
+					"name": "ROS-2",
+					"service_package": "PKG-KNUCKLE",
+					"service_title": "Front Knuckle - LH",
+					"correction_code": "31012002",
+					"service_position": "LH",
+					"labor_hours": 1.0,
+					"status": "Approved",
+					"is_completed": 1,
+					"is_supplement": 1,
+					"authorized_at": "2026-11-24 10:00:00",
+				},
+			],
+			"time_logs": [
+				{
+					"name": "TL-1",
+					"session_status": "Closed",
+					"from_time": None,
+					"to_time": None,
+					"time_in_hours": 2.0,
+				}
+			],
+		}
+		res = allocate_ro_pools(
+			ro,
+			pkg_map={},
+			overlap_factors={},
+			default_labor_rate=185.0,
+			shop_hours=None,
+			config=load_time_calibration_config(),
+			ref_now=datetime(2026, 11, 25, 12, 0, 0),
+		)
+		self.assertEqual(len(res["clean_pools"]), 1)
+		self.assertEqual(res["flagged_items"], [])
 
 
 if __name__ == "__main__":
