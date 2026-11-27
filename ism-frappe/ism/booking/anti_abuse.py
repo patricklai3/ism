@@ -411,8 +411,15 @@ def clear_booking_rate_limits() -> None:
 	cache = _cache_or_none()
 	if cache is None:
 		return
+	pattern = f"{_BOOKING_CACHE_PREFIX}:*"
 	try:
 		if hasattr(cache, "delete_keys"):
-			cache.delete_keys(f"{_BOOKING_CACHE_PREFIX}:*")
-	except Exception:
-		pass
+			cache.delete_keys(pattern)
+	except Exception as exc:
+		frappe.logger("ism").warning(
+			"booking.rate_limit_clear_failed pattern=%s error_type=%s error=%s",
+			pattern,
+			type(exc).__name__,
+			exc,
+			exc_info=True,
+		)

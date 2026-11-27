@@ -633,3 +633,102 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 						self.assertFalse(alias.name.startswith("ism.board"), f"{fname} imports {alias.name}")
 				elif isinstance(node, ast.ImportFrom) and node.module:
 					self.assertFalse(node.module.startswith("ism.board"), f"{fname} imports {node.module}")
+
+	def test_desk_secret_reveal_enforces_post_only_and_no_store_headers(self):
+		"""CH-497: All four Desk PIN/Phone Key reveal endpoints require POST and emit no-store cache headers."""
+		import frappe.app as frappe_app
+		from frappe.utils import add_days, nowdate
+		from frappe.utils.response import build_response
+		from werkzeug.datastructures import Headers
+
+		desk_endpoints = (
+			pin_vault.reveal_ro_pin_desk,
+			pin_vault.reveal_schedule_entry_pin_desk,
+			phone_key_vault.reveal_ro_phone_key_desk,
+			phone_key_vault.reveal_schedule_entry_phone_key_desk,
+			portal_api.reveal_ro_pin,
+			portal_api.reveal_schedule_entry_pin,
+			portal_api.reveal_ro_phone_key,
+			portal_api.reveal_schedule_entry_phone_key,
+		)
+		for fn in desk_endpoints:
+			allowed = frappe.allowed_http_methods_for_whitelisted_func.get(fn)
+			self.assertEqual(allowed, ["POST"], f"{fn.__name__} must restrict HTTP methods to POST only")
+
+		ro = self._create_ro()
+		se = self.create_test_schedule_entry(
+			customer=self.customer.name,
+			vehicle=self.vehicle.name,
+			scheduled_date=add_days(nowdate(), 3),
+			scheduled_time="10:00:00",
+			estimated_duration=60,
+			status="Scheduled",
+			provisional_vehicle_model="Tesla Model Y",
+		)
+		pin_vault.submit_ro_pin(ro.name, "2468")
+		phone_key_vault.submit_ro_phone_key(ro.name, "https://ts.la/add-driver/ro-497-check")
+		pin_vault.submit_schedule_entry_pin(se.name, "1359")
+		phone_key_vault.submit_schedule_entry_phone_key(se.name, "https://ts.la/add-driver/se-497-check")
+		self._track_action_items("Repair Order", ro.name)
+		self._track_action_items("Schedule Entry", se.name)
+
+		had_response_headers = hasattr(frappe.local, "response_headers")
+		prev_response_headers = getattr(frappe.local, "response_headers", None)
+		had_response = hasattr(frappe.local, "response")
+		prev_response = getattr(frappe.local, "response", None)
+		had_cm = hasattr(frappe.local, "cookie_manager")
+		prev_cm = getattr(frappe.local, "cookie_manager", None)
+		self._attach_request()
+
+		def _assert_no_store_response(payload: dict) -> None:
+			frappe.local.response = frappe._dict({"message": payload})
+			prev_msg_log = getattr(frappe.local, "message_log", None)
+			frappe.local.message_log = []
+			try:
+				resp = build_response("json")
+				frappe_app.process_response(resp)
+			finally:
+				frappe.local.message_log = prev_msg_log if prev_msg_log is not None else []
+			self.assertEqual(resp.headers.get("Cache-Control"), "private, no-store, max-age=0")
+			self.assertEqual(resp.headers.get("Pragma"), "no-cache")
+
+		frappe.set_user("Administrator")
+		try:
+			# 1. RO PIN reveal (unset response_headers -> initialized cleanly)
+			if hasattr(frappe.local, "response_headers"):
+				delattr(frappe.local, "response_headers")
+			ro_pin = pin_vault.reveal_ro_pin_desk(ro.name)
+			self.assertEqual(ro_pin["pin"], "2468")
+			_assert_no_store_response(ro_pin)
+
+			# 2. Schedule Entry PIN reveal (pre-existing Headers)
+			frappe.local.response_headers = Headers()
+			se_pin = pin_vault.reveal_schedule_entry_pin_desk(se.name)
+			self.assertEqual(se_pin["pin"], "1359")
+			_assert_no_store_response(se_pin)
+
+			# 3. RO Phone Key reveal (plain dict response_headers)
+			frappe.local.response_headers = {}
+			ro_pk = phone_key_vault.reveal_ro_phone_key_desk(ro.name)
+			self.assertEqual(ro_pk["invite_url"], "https://ts.la/add-driver/ro-497-check")
+			_assert_no_store_response(ro_pk)
+
+			# 4. Schedule Entry Phone Key reveal (unset response_headers)
+			if hasattr(frappe.local, "response_headers"):
+				delattr(frappe.local, "response_headers")
+			se_pk = phone_key_vault.reveal_schedule_entry_phone_key_desk(se.name)
+			self.assertEqual(se_pk["invite_url"], "https://ts.la/add-driver/se-497-check")
+			_assert_no_store_response(se_pk)
+		finally:
+			if had_response_headers:
+				frappe.local.response_headers = prev_response_headers
+			elif hasattr(frappe.local, "response_headers"):
+				delattr(frappe.local, "response_headers")
+			if had_response:
+				frappe.local.response = prev_response
+			elif hasattr(frappe.local, "response"):
+				delattr(frappe.local, "response")
+			if had_cm:
+				frappe.local.cookie_manager = prev_cm
+			elif hasattr(frappe.local, "cookie_manager"):
+				delattr(frappe.local, "cookie_manager")

@@ -2058,3 +2058,43 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertTrue(warning_kwargs.get("exc_info"))
 		self.assertNotIn("+14165550199", str(warning_args))
 
+	def test_clear_booking_rate_limits_logs_warning_on_cache_failure(self) -> None:
+		"""CH-255: Cache clear failure logs structured warning without raising."""
+		from unittest.mock import MagicMock, patch
+
+		failing_cache = MagicMock()
+		failing_cache.delete_keys.side_effect = RuntimeError("redis unavailable")
+		mock_logger = MagicMock()
+
+		with (
+			patch("ism.booking.anti_abuse._cache_or_none", return_value=failing_cache),
+			patch("ism.booking.anti_abuse.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
+			clear_booking_rate_limits()
+
+		mock_get_logger.assert_called_once_with("ism")
+		mock_logger.warning.assert_called_once()
+		warning_args, warning_kwargs = mock_logger.warning.call_args
+		self.assertIn("rate_limit_clear_failed", warning_args[0])
+		self.assertTrue(warning_kwargs.get("exc_info"))
+
+	def test_rollback_savepoint_safe_logs_warning_without_masking_error(self) -> None:
+		"""CH-257: Savepoint rollback failure logs structured warning without masking the caller exception."""
+		from unittest.mock import MagicMock, patch
+
+		from ism.booking.service import _rollback_savepoint_safe
+
+		mock_logger = MagicMock()
+		with (
+			patch("ism.booking.service.frappe.db.rollback", side_effect=RuntimeError("SAVEPOINT does not exist")),
+			patch("ism.booking.service.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
+			_rollback_savepoint_safe("p5_booking_commit")
+
+		mock_get_logger.assert_called_once_with("ism")
+		mock_logger.warning.assert_called_once()
+		warning_args, warning_kwargs = mock_logger.warning.call_args
+		self.assertIn("savepoint_rollback_failed", warning_args[0])
+		self.assertEqual(warning_args[1], "p5_booking_commit")
+		self.assertTrue(warning_kwargs.get("exc_info"))
+
