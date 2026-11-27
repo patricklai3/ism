@@ -170,8 +170,14 @@ def _release_savepoint_safe(savepoint_name: str) -> None:
 	if hasattr(frappe.db, "release_savepoint"):
 		try:
 			frappe.db.release_savepoint(savepoint_name)
-		except Exception:
-			pass
+		except Exception as exc:
+			frappe.logger("ism").warning(
+				"booking.savepoint_release_failed savepoint=%s error_type=%s error=%s",
+				savepoint_name,
+				type(exc).__name__,
+				exc,
+				exc_info=True,
+			)
 
 
 @contextmanager

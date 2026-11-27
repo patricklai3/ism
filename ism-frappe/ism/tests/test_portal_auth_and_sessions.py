@@ -939,3 +939,88 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		self.assertEqual(u_opt["error_code"], "OPTED_OUT")
 		self.assertEqual(k_opt["error"], u_opt["error"])
 		self.assertEqual(set(k_opt.keys()), set(u_opt.keys()))
+
+	def test_noop_otp_enforces_fixed_expires_at_and_preserves_remaining_ttl(self):
+		"""CH-1003: Synthetic noop OTP enforces fixed expires_at without extending TTL on failed attempts."""
+		from ism.portal.auth import _PORTAL_NOOP_OTP_PREFIX
+
+		unknown_phone = "+14165550199"
+		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 5, "otp_lockout_seconds": 600})
+		frappe.set_user("Guest")
+
+		t0 = now_datetime()
+		with patch("ism.portal.auth.now_datetime", return_value=t0):
+			req = request_portal_login_otp(unknown_phone, client_ip="198.51.100.99")
+		self.assertTrue(req["success"])
+		challenge_id = req["challenge_id"]
+		noop_key = f"{_PORTAL_NOOP_OTP_PREFIX}:{challenge_id}"
+
+		cache = frappe.cache()
+		marker = cache.get_value(noop_key)
+		self.assertIsInstance(marker, dict)
+		self.assertTrue(marker.get("expires_at"))
+
+		# Failed attempt at t0 + 120s must preserve remaining TTL (~180s), NOT reset to 300s
+		t1 = add_to_date(t0, seconds=120)
+		recorded_ttls: list[int] = []
+		real_set_value = cache.set_value
+
+		def _capture_set_value(key, val, *args, **kwargs):
+			if key == noop_key and "expires_in_sec" in kwargs:
+				recorded_ttls.append(kwargs["expires_in_sec"])
+			return real_set_value(key, val, *args, **kwargs)
+
+		with (
+			patch("ism.portal.auth.now_datetime", return_value=t1),
+			patch.object(cache, "set_value", side_effect=_capture_set_value),
+			patch("ism.portal.auth._cache_or_none", return_value=cache),
+		):
+			v1 = verify_portal_login_otp(
+				challenge_id,
+				"000001",
+				raw_phone=unknown_phone,
+				client_ip="198.51.100.99",
+				set_response_cookie=False,
+			)
+		self.assertFalse(v1["verified"])
+		self.assertEqual(v1["error_code"], "INVALID_CODE")
+		self.assertEqual(len(recorded_ttls), 1)
+		self.assertLessEqual(recorded_ttls[0], 180)
+		self.assertGreaterEqual(recorded_ttls[0], 178)
+
+		# After expires_at (t0 + 301s), Pending noop marker is rejected and deleted from cache
+		t_expired = add_to_date(t0, seconds=301)
+		with patch("ism.portal.auth.now_datetime", return_value=t_expired):
+			v_exp = verify_portal_login_otp(
+				challenge_id,
+				"000002",
+				raw_phone=unknown_phone,
+				client_ip="198.51.100.99",
+				set_response_cookie=False,
+			)
+		self.assertFalse(v_exp["verified"])
+		self.assertEqual(v_exp["error_code"], "INVALID_CODE")
+		self.assertIsNone(cache.get_value(noop_key))
+
+		# Locked noop marker still returns LOCKED_OUT even after expires_at (parity with comms/otp.py)
+		locked_phone = "+14165550193"
+		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 1, "otp_lockout_seconds": 600})
+		with patch("ism.portal.auth.now_datetime", return_value=t0):
+			req_lock = request_portal_login_otp(locked_phone, client_ip="198.51.100.93")
+			v_lock = verify_portal_login_otp(
+				req_lock["challenge_id"],
+				"000001",
+				raw_phone=locked_phone,
+				client_ip="198.51.100.93",
+				set_response_cookie=False,
+			)
+		self.assertEqual(v_lock["error_code"], "LOCKED_OUT")
+		with patch("ism.portal.auth.now_datetime", return_value=t_expired):
+			v_lock_after_exp = verify_portal_login_otp(
+				req_lock["challenge_id"],
+				"000002",
+				raw_phone=locked_phone,
+				client_ip="198.51.100.93",
+				set_response_cookie=False,
+			)
+		self.assertEqual(v_lock_after_exp["error_code"], "LOCKED_OUT")

@@ -422,3 +422,88 @@ class TestPortalPagesAndSSR(ISMTestCase):
 		self.assertIn("isManualDepositIntent", payments_src)
 		self.assertIn("Pay Requested Deposit", payments_src)
 		self.assertIn("Pay Invoice Balance", payments_src)
+
+	def test_quote_approval_ssr_exchanges_before_loading_and_blocks_pii_on_rate_limit_or_failure(self):
+		"""CH-1002: /quote_approval gates token exchange first, handles 429 without log_error, and leaks zero PII."""
+		customer, vehicle, ro, _se = self._create_seeded_visit()
+		token, _url = get_or_create_approval_token(ro.name)
+
+		# 1. Rate-limited exchange: get_public_quote_approval must NOT be called, no Error Log spam, zero PII
+		self._attach_request(cookie_value=None, path="/quote-approval")
+		self._attach_cookie_manager()
+		with (
+			patch.object(frappe, "form_dict", frappe._dict({"token": token})),
+			patch(
+				"ism.templates.pages.quote_approval.exchange_ro_approval_token",
+				side_effect=frappe.TooManyRequestsError("Too many portal link attempts."),
+			) as mock_exchange,
+			patch("ism.templates.pages.quote_approval.get_public_quote_approval") as mock_get_public,
+			patch("ism.templates.pages.quote_approval.frappe.log_error") as mock_log_error,
+		):
+			ctx = frappe._dict()
+			get_quote_approval_context(ctx)
+			mock_exchange.assert_called_once_with(token, set_response_cookie=True)
+			html = get_response_content("quote_approval")
+
+		mock_get_public.assert_not_called()
+		mock_log_error.assert_not_called()
+		self.assertFalse(ctx.portal_boot["authenticated"])
+		self.assertIsNone(ctx.portal_boot["active_ro"])
+		self.assertFalse(ctx.approval_data["valid"])
+		self.assertIn("Too many portal link attempts.", ctx.approval_data["error"])
+		self.assertEqual(ctx.portal_boot["token_error"], ctx.approval_data["error"])
+		self.assertNotIn("repair_order", ctx.approval_data)
+		self.assertNotIn("vehicle", ctx.approval_data)
+		for secret in (customer.customer_name, vehicle.vin, vehicle.license_plate, ro.name):
+			self.assertNotIn(secret, html)
+
+		# 2. Failed exchange ({valid: False}): get_public_quote_approval must NOT be called, zero PII
+		self._attach_request(cookie_value=None, path="/quote-approval")
+		self._attach_cookie_manager()
+		with (
+			patch.object(frappe, "form_dict", frappe._dict({"token": token})),
+			patch(
+				"ism.templates.pages.quote_approval.exchange_ro_approval_token",
+				return_value={"valid": False, "error": "Link expired."},
+			),
+			patch("ism.templates.pages.quote_approval.get_public_quote_approval") as mock_get_public,
+			patch("ism.templates.pages.quote_approval.frappe.log_error") as mock_log_error,
+		):
+			ctx_fail = frappe._dict()
+			get_quote_approval_context(ctx_fail)
+
+		mock_get_public.assert_not_called()
+		mock_log_error.assert_not_called()
+		self.assertFalse(ctx_fail.portal_boot["authenticated"])
+		self.assertFalse(ctx_fail.approval_data["valid"])
+		self.assertEqual(ctx_fail.approval_data["error"], "Link expired.")
+		self.assertNotIn("repair_order", ctx_fail.approval_data)
+		self.assertNotIn("vehicle", ctx_fail.approval_data)
+
+		# 3. Call order on valid token: exchange_ro_approval_token runs strictly before get_public_quote_approval
+		call_order: list[str] = []
+		from ism.api.approval import get_public_quote_approval as real_get_public
+		from ism.portal.auth import exchange_ro_approval_token as real_exchange
+
+		def _tracked_exchange(*args, **kwargs):
+			call_order.append("exchange")
+			return real_exchange(*args, **kwargs)
+
+		def _tracked_get_public(*args, **kwargs):
+			call_order.append("get_public")
+			return real_get_public(*args, **kwargs)
+
+		self._attach_request(cookie_value=None, path="/quote-approval")
+		self._attach_cookie_manager()
+		with (
+			patch.object(frappe, "form_dict", frappe._dict({"token": token})),
+			patch("ism.templates.pages.quote_approval.exchange_ro_approval_token", side_effect=_tracked_exchange),
+			patch("ism.templates.pages.quote_approval.get_public_quote_approval", side_effect=_tracked_get_public),
+		):
+			ctx_ok = frappe._dict()
+			get_quote_approval_context(ctx_ok)
+
+		self.assertEqual(call_order, ["exchange", "get_public"])
+		self.assertTrue(ctx_ok.portal_boot["authenticated"])
+		self.assertTrue(ctx_ok.approval_data["valid"])
+		self.assertEqual(ctx_ok.portal_boot["active_ro"], ro.name)

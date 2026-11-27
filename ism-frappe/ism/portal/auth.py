@@ -866,6 +866,7 @@ def request_portal_login_otp(
 	challenge_id = secrets.token_urlsafe(24)
 	cache = _cache_or_none()
 	if cache is not None:
+		expires_at = add_to_date(now_datetime(), seconds=cfg["ttl_seconds"])
 		cache.set_value(
 			f"{_PORTAL_NOOP_OTP_PREFIX}:{challenge_id}",
 			{
@@ -874,6 +875,7 @@ def request_portal_login_otp(
 				"max_attempts": cfg["max_attempts"],
 				"status": "Pending",
 				"locked_until": None,
+				"expires_at": str(expires_at),
 			},
 			expires_in_sec=cfg["ttl_seconds"],
 		)
@@ -933,6 +935,13 @@ def verify_portal_login_otp(
 			if normalized_phone and marker_phone_hash and _hash_phone(normalized_phone) != marker_phone_hash:
 				return _generic_otp_verify_failure(clean_challenge_id)
 
+			now = now_datetime()
+			expires_at_raw = noop_marker.get("expires_at")
+			expires_at_dt = get_datetime(expires_at_raw) if expires_at_raw else None
+			if expires_at_dt is not None and now > expires_at_dt:
+				cache.delete_value(noop_key)
+				return _generic_otp_verify_failure(clean_challenge_id)
+
 			lock_info = _get_noop_lockout(marker_phone_hash)
 			if lock_info["locked"]:
 				return {
@@ -948,7 +957,7 @@ def verify_portal_login_otp(
 			attempts = cint(noop_marker.get("attempts") or 0) + 1
 			max_attempts = cint(noop_marker.get("max_attempts") or cfg["max_attempts"])
 			if attempts >= max_attempts:
-				locked_until = add_to_date(now_datetime(), seconds=cfg["lockout_seconds"])
+				locked_until = add_to_date(now, seconds=cfg["lockout_seconds"])
 				locked_until_str = str(locked_until)
 				_set_noop_lockout(marker_phone_hash, locked_until, cfg["lockout_seconds"])
 				noop_marker["attempts"] = attempts
@@ -969,7 +978,12 @@ def verify_portal_login_otp(
 				}
 
 			noop_marker["attempts"] = attempts
-			cache.set_value(noop_key, noop_marker, expires_in_sec=cfg["ttl_seconds"])
+			remaining_ttl = (
+				max(1, int((expires_at_dt - now).total_seconds()))
+				if expires_at_dt is not None
+				else cfg["ttl_seconds"]
+			)
+			cache.set_value(noop_key, noop_marker, expires_in_sec=remaining_ttl)
 		return _generic_otp_verify_failure(clean_challenge_id)
 
 	source_challenge_id: str | None = None

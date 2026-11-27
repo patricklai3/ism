@@ -2098,3 +2098,28 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertEqual(warning_args[1], "p5_booking_commit")
 		self.assertTrue(warning_kwargs.get("exc_info"))
 
+	def test_release_savepoint_safe_logs_warning_without_raising(self) -> None:
+		"""CH-258: Savepoint release failure logs structured warning without raising."""
+		from unittest.mock import MagicMock, patch
+
+		from ism.booking.service import _release_savepoint_safe
+
+		mock_logger = MagicMock()
+		with (
+			patch.object(
+				frappe.db,
+				"release_savepoint",
+				side_effect=RuntimeError("SAVEPOINT does not exist"),
+				create=True,
+			),
+			patch("ism.booking.service.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
+			_release_savepoint_safe("p5_booking_commit")
+
+		mock_get_logger.assert_called_once_with("ism")
+		mock_logger.warning.assert_called_once()
+		warning_args, warning_kwargs = mock_logger.warning.call_args
+		self.assertIn("savepoint_release_failed", warning_args[0])
+		self.assertEqual(warning_args[1], "p5_booking_commit")
+		self.assertTrue(warning_kwargs.get("exc_info"))
+
