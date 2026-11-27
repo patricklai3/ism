@@ -2283,7 +2283,15 @@ function init() {
 			bay_id: state.roData ? state.roData.bay : null,
 			tech_id: boot.tech_id || null,
 		}),
-		onCaptureSent: (res) => {
+		onCaptureSent: (res, payload) => {
+			const targetThreadKey =
+				(payload && payload.thread_key) || (res && res.thread && res.thread.thread_key) || null;
+			if (!targetThreadKey || targetThreadKey !== state.boardThreadKey) {
+				if (res && res.ai_enqueued) {
+					refreshJobsQueue({ silent: true });
+				}
+				return;
+			}
 			if (res && res.thread) {
 				state.boardThread = res.thread;
 				renderLayer3Header();
@@ -2312,7 +2320,12 @@ function init() {
 				}
 				const prevCount = state.boardEvents.length;
 				syncBoardDelta().then(() => {
-					if (state.boardEvents.length > prevCount && evStatus !== "FAILED" && el.aiStatusBar) {
+					if (
+						targetThreadKey === state.boardThreadKey &&
+						state.boardEvents.length > prevCount &&
+						evStatus !== "FAILED" &&
+						el.aiStatusBar
+					) {
 						el.aiStatusBar.classList.add("is-hidden");
 					}
 					refreshJobsQueue({ silent: true });
