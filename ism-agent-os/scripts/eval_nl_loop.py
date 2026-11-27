@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import io
 import json
+import logging
 import re
 import shlex
 import sys
@@ -54,6 +55,7 @@ _PI_PATTERN = re.compile(r"\b(?:ACC-)?PINV-\d{4}-\d+\b")
 _PE_PATTERN = re.compile(r"\b(?:ACC-PAY-\d{4}-\d+|PE-(?:SIM|MC)-\d+(?:-\d+)?)\b")
 _SI_PATTERN = re.compile(r"\b(?:ACC-)?SINV-\d{4}-\d+\b")
 _URL_PATTERN = re.compile(r"https?://[^\s\)\]>\"']+")
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -742,8 +744,8 @@ def _resolve_target_date(client: Optional[IsmAgentClient], manifest: Optional[di
 			d = res.get("data", {}).get("date")
 			if isinstance(d, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", d):
 				return (date.fromisoformat(d) + timedelta(days=1)).isoformat()
-		except Exception:
-			pass
+		except (IsmApiError, OSError, ValueError, TypeError, AttributeError) as exc:
+			_logger.warning("Failed to resolve target_date from shop floor status; falling back to local tomorrow: %s", exc)
 	return (date.today() + timedelta(days=1)).isoformat()
 
 

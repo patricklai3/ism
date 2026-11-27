@@ -174,6 +174,45 @@ class TestEvalRegressions(unittest.TestCase):
 		self.assertFalse(by_id[sc_s23.id]["db_verification"]["db_verified"])
 		self.assertTrue(by_id[sc_s07.id]["db_verification"]["db_verified"])
 
+	# --- CH-459: _resolve_target_date narrows exception handling and logs warning ---
+
+	def test_resolve_target_date_handles_expected_errors_with_warning_and_fallback(self) -> None:
+		from datetime import date, timedelta
+
+		expected_tomorrow = (date.today() + timedelta(days=1)).isoformat()
+
+		# Expected errors log a warning and fall back to local tomorrow
+		for side_effect_or_return in (
+			{"side_effect": IsmApiError("503 Service Unavailable")},
+			{"return_value": {"data": {"date": "2027-02-30"}}},
+			{"return_value": {"data": None}},
+		):
+			client = MagicMock()
+			if "side_effect" in side_effect_or_return:
+				client.get_shop_floor_status.side_effect = side_effect_or_return["side_effect"]
+			else:
+				client.get_shop_floor_status.return_value = side_effect_or_return["return_value"]
+
+			with self.assertLogs(eval_nl_loop.__name__, level="WARNING") as cm:
+				resolved = eval_nl_loop._resolve_target_date(client)
+			self.assertEqual(resolved, expected_tomorrow)
+			self.assertTrue(any("Failed to resolve target_date" in msg for msg in cm.output))
+
+		# Unexpected programming errors must propagate instead of being swallowed
+		bad_client = MagicMock()
+		bad_client.get_shop_floor_status.side_effect = RuntimeError("unexpected bug")
+		with self.assertRaises(RuntimeError):
+			eval_nl_loop._resolve_target_date(bad_client)
+
+		# Valid server date and manifest metadata still work as expected
+		ok_client = MagicMock()
+		ok_client.get_shop_floor_status.return_value = {"data": {"date": "2027-02-17"}}
+		self.assertEqual(eval_nl_loop._resolve_target_date(ok_client), "2027-02-18")
+		self.assertEqual(
+			eval_nl_loop._resolve_target_date(bad_client, manifest={"metadata": {"target_date": "2027-03-01"}}),
+			"2027-03-01",
+		)
+
 
 if __name__ == "__main__":
 	unittest.main()
