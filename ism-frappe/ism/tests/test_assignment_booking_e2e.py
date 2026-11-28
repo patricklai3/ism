@@ -722,3 +722,226 @@ class TestAssignmentBookingE2E(ISMTestCase):
 		self.assertEqual(conflicts_by_se[se_unlocked.name]["assignment_locked"], 0)
 		self.assertIn(se_locked.name, conflicts_by_se)
 		self.assertEqual(conflicts_by_se[se_locked.name]["assignment_locked"], 1)
+
+	def test_zero_profile_rebalance_inputs_and_apply_fallback(self):
+		"""Zero active Technician Profiles triggers generalist rebalance fallback while preserving strict mode when >=1 active profile exists."""
+		from ism.api.agent_assignment import apply_rebalance_assignments, get_rebalance_inputs
+
+		target_date = self._next_workdays(count=1, start_offset=25)[0]
+		veh2 = self.create_test_vehicle(customer=self.customer)
+
+		# Snapshot and remove all Technician Profiles in this transaction to simulate a zero-profile site.
+		existing_names = frappe.get_all("Technician Profile", pluck="name", ignore_permissions=True)
+		saved_profiles: list[dict[str, Any]] = []
+		for pname in existing_names:
+			pdoc = frappe.get_doc("Technician Profile", pname)
+			saved_profiles.append(
+				{
+					"doctype": "Technician Profile",
+					"employee": pdoc.employee,
+					"is_active": pdoc.is_active,
+					"assignment_tier": pdoc.assignment_tier,
+					"target_load_weight": pdoc.target_load_weight,
+					"daily_soft_cap_pct": pdoc.daily_soft_cap_pct,
+					"skills": [
+						{
+							"skill": s.skill,
+							"max_difficulty": s.max_difficulty,
+							"skill_role": s.skill_role,
+						}
+						for s in (pdoc.skills or [])
+					],
+					"weekly_schedule": [
+						{
+							"day_of_week": w.day_of_week,
+							"is_working_day": w.is_working_day,
+							"shift_start": w.shift_start,
+							"shift_end": w.shift_end,
+							"break_start": w.break_start,
+							"break_end": w.break_end,
+						}
+						for w in (pdoc.weekly_schedule or [])
+					],
+				}
+			)
+
+		try:
+			for pname in existing_names:
+				frappe.delete_doc("Technician Profile", pname, force=True, ignore_permissions=True)
+			self.assertEqual(frappe.db.count("Technician Profile"), 0)
+
+			ro_unlocked = self._make_repair_order(
+				services=[{
+					"service_title": "Brake Pad Swap",
+					"status": "Estimating",
+					"labor_hours": 1.0,
+					"required_skill": "Brakes & Suspension",
+					"difficulty_level": 2,
+				}],
+			)
+			se_unlocked = frappe.get_doc({
+				"doctype": "Schedule Entry",
+				"repair_order": ro_unlocked.name,
+				"entry_type": "Repair",
+				"status": "Scheduled",
+				"scheduled_date": target_date,
+				"scheduled_time": "09:00:00",
+				"estimated_duration": 60,
+				"service_bay": self.bay_main,
+				"assigned_technician": self.marcus,
+				"assignment_mode": "Auto",
+				"assignment_locked": 0,
+				"required_skills_json": json.dumps([["Brakes & Suspension", 2]]),
+			}).insert(ignore_permissions=True)
+			self.track(se_unlocked)
+
+			ro_locked = self._make_repair_order(
+				vehicle=veh2.name,
+				services=[{
+					"service_title": "Suspension Inspection",
+					"status": "Estimating",
+					"labor_hours": 1.0,
+					"required_skill": "Brakes & Suspension",
+					"difficulty_level": 2,
+				}],
+			)
+			se_locked = frappe.get_doc({
+				"doctype": "Schedule Entry",
+				"repair_order": ro_locked.name,
+				"entry_type": "Repair",
+				"status": "Scheduled",
+				"scheduled_date": target_date,
+				"scheduled_time": "11:00:00",
+				"estimated_duration": 60,
+				"service_bay": self.bay_main,
+				"assigned_technician": self.marcus,
+				"assignment_mode": "Manual Override",
+				"assignment_locked": 1,
+				"required_skills_json": json.dumps([["Brakes & Suspension", 2]]),
+			}).insert(ignore_permissions=True)
+			self.track(se_locked)
+
+			leave_type = frappe.db.get_value("Leave Type", {"allow_negative": 1}, "name")
+			if not leave_type:
+				lt = frappe.get_doc({
+					"doctype": "Leave Type",
+					"leave_type_name": f"{TEST_PREFIX}ZeroProfLeave_{frappe.generate_hash(length=5)}",
+					"allow_negative": 1,
+				}).insert(ignore_permissions=True)
+				self.track(lt)
+				leave_type = lt.name
+
+			leave = frappe.get_doc({
+				"doctype": "Leave Application",
+				"employee": self.marcus,
+				"company": self.manifest.company,
+				"leave_type": leave_type,
+				"from_date": target_date,
+				"to_date": target_date,
+				"total_leave_days": 1,
+				"status": "Approved",
+				"description": f"{TEST_PREFIX}ZeroProfLeave",
+			})
+			leave.flags.ignore_validate = True
+			leave.flags.ignore_mandatory = True
+			leave.insert(ignore_permissions=True)
+			self.track(leave)
+			leave.flags.ignore_validate = True
+			leave.submit()
+
+			# 1. Zero active profiles -> synthesized generalists, leaves fetched, conflicts surfaced, required_skills=[].
+			inputs = get_rebalance_inputs(target_date=target_date)
+			self.assertTrue(inputs["success"])
+			data = inputs["data"]
+			tech_by_emp = {t["employee"]: t for t in data["technicians"]}
+			for emp_id in self.canonical_techs:
+				self.assertIn(emp_id, tech_by_emp)
+				self.assertIsNone(tech_by_emp[emp_id]["profile_name"])
+				self.assertEqual(tech_by_emp[emp_id]["is_active"], 1)
+				self.assertEqual(tech_by_emp[emp_id]["skills"], {})
+
+			leave_names = {lv["name"] for lv in data["leaves"]}
+			self.assertIn(leave.name, leave_names)
+			conflicts_by_se = {c["schedule_entry"]: c for c in data["leave_conflicts"]}
+			self.assertIn(se_unlocked.name, conflicts_by_se)
+			self.assertIn(se_locked.name, conflicts_by_se)
+
+			entries_by_name = {e["name"]: e for e in data["window_entries"]}
+			self.assertEqual(entries_by_name[se_unlocked.name]["required_skills"], [])
+			self.assertEqual(entries_by_name[se_locked.name]["required_skills"], [])
+
+			# 2. apply_rebalance_assignments reassigns unlocked entry to available generalist, skips locked entry.
+			res_apply = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[
+					{"schedule_entry": se_unlocked.name, "to_tech": self.elena, "reason": "Leave fallback move"},
+					{"schedule_entry": se_locked.name, "to_tech": self.elena, "reason": "Should stay locked"},
+				],
+			)
+			self.assertTrue(res_apply["success"])
+			self.assertEqual(res_apply["data"]["applied_count"], 1)
+			self.assertEqual(res_apply["data"]["applied"][0]["schedule_entry"], se_unlocked.name)
+			self.assertEqual(res_apply["data"]["applied"][0]["to_tech"], self.elena)
+			skipped_map = {s["schedule_entry"]: s["skip_reason"] for s in res_apply["data"]["skipped"]}
+			self.assertEqual(skipped_map.get(se_locked.name), "locked")
+			se_unlocked.reload()
+			self.assertEqual(se_unlocked.assigned_technician, self.elena)
+
+			# Leave conflict enforcement still blocks moving onto a technician on approved leave.
+			res_leave_block = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[{"schedule_entry": se_unlocked.name, "to_tech": self.marcus, "reason": "Back to leave tech"}],
+			)
+			self.assertEqual(res_leave_block["data"]["applied_count"], 0)
+			self.assertEqual(res_leave_block["data"]["skipped"][0]["skip_reason"], "shift_or_leave_conflict")
+
+			# 3. Explicitly deactivated profile (is_active=0) is excluded even when zero active profiles exist.
+			inactive_prof = frappe.get_doc({
+				"doctype": "Technician Profile",
+				"employee": self.noah,
+				"is_active": 0,
+				"assignment_tier": 1,
+				"target_load_weight": 1.0,
+			}).insert(ignore_permissions=True)
+			self.track(inactive_prof)
+
+			inputs_inactive = get_rebalance_inputs(target_date=target_date)
+			tech_ids_inactive = {t["employee"] for t in inputs_inactive["data"]["technicians"]}
+			self.assertNotIn(self.noah, tech_ids_inactive)
+			self.assertIn(self.elena, tech_ids_inactive)
+
+			res_inactive = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[{"schedule_entry": se_unlocked.name, "to_tech": self.noah, "reason": "Deactivated tech"}],
+			)
+			self.assertEqual(res_inactive["data"]["applied_count"], 0)
+			self.assertEqual(res_inactive["data"]["skipped"][0]["skip_reason"], "unqualified")
+
+			# 4. Strict mode resumes as soon as >=1 active Technician Profile exists.
+			strict_prof = frappe.get_doc({
+				"doctype": "Technician Profile",
+				"employee": self.devon,
+				"is_active": 1,
+				"assignment_tier": 1,
+				"target_load_weight": 1.0,
+			}).insert(ignore_permissions=True)
+			self.track(strict_prof)
+
+			inputs_strict = get_rebalance_inputs(target_date=target_date)
+			strict_techs = {t["employee"] for t in inputs_strict["data"]["technicians"]}
+			self.assertEqual(strict_techs, {self.devon})
+			strict_entries = {e["name"]: e for e in inputs_strict["data"]["window_entries"]}
+			self.assertEqual(strict_entries[se_unlocked.name]["required_skills"], [["Brakes & Suspension", 2]])
+
+			res_strict = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[{"schedule_entry": se_unlocked.name, "to_tech": self.devon, "reason": "Unskilled in strict mode"}],
+			)
+			self.assertEqual(res_strict["data"]["applied_count"], 0)
+			self.assertEqual(res_strict["data"]["skipped"][0]["skip_reason"], "unqualified")
+		finally:
+			for name in frappe.get_all("Technician Profile", pluck="name", ignore_permissions=True):
+				frappe.delete_doc("Technician Profile", name, force=True, ignore_permissions=True)
+			for pdata in saved_profiles:
+				if not frappe.db.exists("Technician Profile", pdata["employee"]):
+					frappe.get_doc(pdata).insert(ignore_permissions=True)

@@ -78,6 +78,55 @@ def _rollback_savepoint_safe(savepoint_name: str) -> None:
 		pass
 
 
+def _resolve_rebalance_profiles(
+	emp_ids: Sequence[str],
+	emp_name_map: dict[str, str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
+	"""Load active Technician Profiles, or synthesize generalist fallbacks when zero active profiles exist.
+
+	Returns ``(profiles_by_emp_id, using_generalist_fallback)``. Strict profile/skill enforcement
+	remains active whenever at least one active ``Technician Profile`` exists in the database.
+	"""
+	if not emp_ids:
+		return ({}, False)
+
+	profiles = load_active_technician_profiles(emp_ids)
+	if profiles:
+		return (profiles, False)
+
+	has_profile_dt = bool(frappe.db.exists("DocType", "Technician Profile"))
+	if has_profile_dt and frappe.db.exists("Technician Profile", {"is_active": 1}):
+		return ({}, False)
+
+	inactive_ids: set[str] = set()
+	if has_profile_dt:
+		rows = frappe.get_all(
+			"Technician Profile",
+			filters={"employee": ["in", list(emp_ids)], "is_active": 0},
+			pluck="employee",
+			ignore_permissions=True,
+		)
+		inactive_ids = {str(emp) for emp in rows if emp}
+
+	names = emp_name_map or {}
+	fallback_profiles: dict[str, dict[str, Any]] = {}
+	for emp_id in emp_ids:
+		if emp_id in inactive_ids:
+			continue
+		fallback_profiles[emp_id] = {
+			"name": None,
+			"employee": emp_id,
+			"employee_name": names.get(emp_id) or emp_id,
+			"is_active": 1,
+			"assignment_tier": 1,
+			"target_load_weight": 1.0,
+			"daily_soft_cap_pct": None,
+			"skills": {},
+			"weekly_schedule": {},
+		}
+	return (fallback_profiles, True)
+
+
 def _serialize_weekly_schedule(raw_schedule: Any) -> dict[str, dict[str, Any]]:
 	out: dict[str, dict[str, Any]] = {}
 	if not isinstance(raw_schedule, dict):
@@ -326,7 +375,7 @@ def get_rebalance_inputs(
 		):
 			emp_name_map[str(row["name"])] = str(row.get("employee_name") or row["name"])
 
-	profiles = load_active_technician_profiles(emp_ids) if emp_ids else {}
+	profiles, generalist_fallback = _resolve_rebalance_profiles(emp_ids, emp_name_map)
 	technicians_out: list[dict[str, Any]] = []
 	for emp_id in sorted(profiles.keys()):
 		prof = profiles[emp_id]
@@ -423,7 +472,11 @@ def get_rebalance_inputs(
 		reqs: list[list[Any]] = []
 		if overlaps_target:
 			target_day_rows.append(row)
-			reqs = [[s, d] for s, d in get_required_skills_for_schedule_entry(row)]
+			reqs = (
+				[]
+				if generalist_fallback
+				else [[s, d] for s, d in get_required_skills_for_schedule_entry(row)]
+			)
 			ro_name = (row.get("repair_order") or "").strip()
 			if ro_name and ro_name not in target_ro_names:
 				target_ro_names.append(ro_name)
@@ -667,7 +720,7 @@ def apply_rebalance_assignments(
 		acquire_canonical_rebalance_locks(iso_date, shop)
 
 		active_emp_ids = load_active_technician_employee_ids(settings=shop)
-		profiles = load_active_technician_profiles(active_emp_ids)
+		profiles, generalist_fallback = _resolve_rebalance_profiles(active_emp_ids)
 		is_holiday_fn = build_holiday_checker(shop.get("holiday_list"), min_date=iso_date)
 
 		fetched_rows: dict[str, dict[str, Any]] = {}
@@ -739,7 +792,7 @@ def apply_rebalance_assignments(
 				continue
 
 			profile = profiles.get(to_tech)
-			reqs = get_required_skills_for_schedule_entry(row)
+			reqs = [] if generalist_fallback else get_required_skills_for_schedule_entry(row)
 			if not profile or not is_technician_qualified(profile, reqs):
 				skipped.append({"schedule_entry": se_name, "to_tech": to_tech, "skip_reason": "unqualified"})
 				continue
