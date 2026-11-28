@@ -573,6 +573,30 @@ class TestCliHooksAndInstaller(unittest.TestCase):
 			self.assertTrue(status["manifest_exists"])
 			self.assertFalse(status["config_entry"]["enabled"])
 
+	def test_get_only_agent_endpoints_use_http_get_with_query_params(self) -> None:
+		from tools.client import IsmAgentClient
+		from tools.config import IsmConfig
+
+		cfg = IsmConfig(url="http://localhost:8000", api_key="k", api_secret="s")
+		with IsmAgentClient(cfg) as client, patch.object(
+			client._tx, "request_json", return_value={"message": {"success": True}}
+		) as req_mock:
+			client.get_rebalance_inputs(target_date="2026-11-27", fairness_window_days=7)
+			client.get_time_calibration_inputs(lookback_days=90, include_summary=True)
+
+		self.assertEqual(req_mock.call_count, 2)
+		url1, verb1 = req_mock.call_args_list[0].args[:2]
+		self.assertEqual(verb1, "GET")
+		self.assertIn("/api/method/ism.api.agent.get_rebalance_inputs?", url1)
+		self.assertIn("target_date=2026-11-27", url1)
+		self.assertIn("fairness_window_days=7", url1)
+
+		url2, verb2 = req_mock.call_args_list[1].args[:2]
+		self.assertEqual(verb2, "GET")
+		self.assertIn("/api/method/ism.api.agent.get_time_calibration_inputs?", url2)
+		self.assertIn("lookback_days=90", url2)
+		self.assertIn("include_summary=1", url2)
+
 
 if __name__ == "__main__":
 	unittest.main()

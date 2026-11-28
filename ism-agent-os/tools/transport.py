@@ -84,11 +84,27 @@ class FrappeTransport:
 				return
 		_close_connection_quietly(conn, "full connection pool eviction")
 
-	def call_rest_method(self, method: str, args: dict[str, Any]) -> Any:
-		"""Invoke a whitelisted Frappe method over POST /api/method/{method}."""
+	def call_rest_method(self, method: str, args: dict[str, Any], *, http_method: str = "POST") -> Any:
+		"""Invoke a whitelisted Frappe method over POST or GET /api/method/{method}."""
 		if not isinstance(method, str) or not _METHOD_NAME_RE.fullmatch(method) or ".." in method:
 			raise IsmApiError(f"Invalid REST method path: {method!r}", status_code=400)
-		res = self.request_json(f"{self.config.base_url}/api/method/{method}", "POST", args)
+		verb = http_method.upper()
+		if verb == "GET":
+			query: dict[str, str] = {}
+			for k, v in (args or {}).items():
+				if v is None:
+					continue
+				if isinstance(v, bool):
+					query[k] = "1" if v else "0"
+				elif isinstance(v, (dict, list)):
+					query[k] = json.dumps(v)
+				else:
+					query[k] = str(v)
+			qs = urllib.parse.urlencode(query)
+			url = f"{self.config.base_url}/api/method/{method}" + (f"?{qs}" if qs else "")
+			res = self.request_json(url, "GET")
+		else:
+			res = self.request_json(f"{self.config.base_url}/api/method/{method}", "POST", args)
 		if isinstance(res, dict) and "message" in res:
 			return res["message"]
 		return res

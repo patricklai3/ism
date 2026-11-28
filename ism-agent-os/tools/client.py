@@ -9,6 +9,7 @@ from .config import IsmConfig, validate_tesla_url
 from .transport import FrappeTransport, IsmApiError  # noqa: F401
 
 __all__ = ["IsmAgentClient", "IsmApiError"]
+_GET_AGENT_ENDPOINTS = frozenset({"get_rebalance_inputs", "get_time_calibration_inputs"})
 
 
 class IsmAgentClient:
@@ -38,7 +39,8 @@ class IsmAgentClient:
 		args = _drop_none(kwargs)
 		if include_summary:
 			args["include_summary"] = True
-		return self.call_method(f"ism.api.agent.{endpoint}", args)
+		http_method = "GET" if endpoint in _GET_AGENT_ENDPOINTS else "POST"
+		return self.call_method(f"ism.api.agent.{endpoint}", args, http_method=http_method)
 
 	# --- Curated ISM Agent Facade Methods ---
 
@@ -1317,9 +1319,15 @@ class IsmAgentClient:
 
 	# --- Generic Frappe Operations ---
 
-	def call_method(self, method: str, args: Optional[dict[str, Any]] = None) -> Any:
+	def call_method(
+		self,
+		method: str,
+		args: Optional[dict[str, Any]] = None,
+		*,
+		http_method: str = "POST",
+	) -> Any:
 		"""Execute a whitelisted Frappe method over direct REST."""
-		return self._tx.call_rest_method(method, args or {})
+		return self._tx.call_rest_method(method, args or {}, http_method=http_method)
 
 	def list_documents(
 		self,
