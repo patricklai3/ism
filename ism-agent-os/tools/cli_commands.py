@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import shlex
 import sys
@@ -31,6 +32,7 @@ from .cli_validation import (
 from .client import IsmAgentClient, IsmApiError
 from .monitoring import build_cockpit_view
 from .pricing import calculate_part_price, load_pricing_config
+from .sidecar_state import bind_session, record_agent_action
 from .technician_assignment import load_technician_assignment_config, run_rebalance_analysis
 from .time_calibration import load_time_calibration_config, run_time_calibration_analysis
 
@@ -697,6 +699,126 @@ def _parse_batch_subcommand(
 	return cmd_label, sub_args
 
 
+_SIDECAR_LINK_COMMANDS = frozenset({
+	"book",
+	"intake-slots",
+	"reschedule",
+	"quote",
+	"create-ro-from-entry",
+	"amend-quote",
+	"add-supplement",
+	"board-post",
+	"action-cards",
+})
+
+
+def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]:
+	"""Extract SE:<name> and RO:<name> session keys from CLI args and response payloads."""
+	keys: list[str] = []
+
+	def _add(prefix: str, val: Any) -> None:
+		if isinstance(val, str):
+			cleaned = val.strip()
+			if cleaned:
+				keys.append(f"{prefix}:{cleaned}")
+
+	_add("SE", getattr(args, "schedule_entry", None))
+	_add("RO", getattr(args, "repair_order", None))
+
+	if not isinstance(res, dict):
+		return list(dict.fromkeys(keys))
+
+	data = res.get("data") if isinstance(res.get("data"), dict) else res
+	containers: list[dict[str, Any]] = [c for c in (res, data) if isinstance(c, dict)]
+	for nested_key in ("quote", "appointment", "repair_order", "schedule_entry"):
+		nested = data.get(nested_key) if isinstance(data, dict) else None
+		if isinstance(nested, dict):
+			containers.append(nested)
+
+	for obj in containers:
+		_add("SE", obj.get("schedule_entry"))
+		_add("SE", obj.get("origin_schedule_entry"))
+		if isinstance(obj.get("repair_order"), str):
+			_add("RO", obj.get("repair_order"))
+		name_val = obj.get("name")
+		if isinstance(name_val, str) and name_val.strip():
+			cleaned_name = name_val.strip()
+			if cleaned_name.startswith("SE-") or cmd in ("book", "reschedule"):
+				_add("SE", cleaned_name)
+			elif cleaned_name.startswith("RO-") or cmd in (
+				"quote",
+				"intake-slots",
+				"create-ro-from-entry",
+				"amend-quote",
+				"add-supplement",
+			):
+				_add("RO", cleaned_name)
+		se_rows = obj.get("schedule_entries")
+		if isinstance(se_rows, list):
+			for row in se_rows:
+				if isinstance(row, dict):
+					_add("SE", row.get("schedule_entry"))
+
+	if cmd == "action-cards":
+		items = data.get("items") if isinstance(data.get("items"), list) else res.get("items")
+		if isinstance(items, list):
+			for item in items:
+				if not isinstance(item, dict):
+					continue
+				ref_dt = str(item.get("reference_doctype") or "").strip()
+				ref_name = item.get("reference_name")
+				if ref_dt == "Repair Order":
+					_add("RO", ref_name)
+				elif ref_dt == "Schedule Entry":
+					_add("SE", ref_name)
+		ro_collection = (
+			data.get("repair_orders")
+			if data.get("repair_orders") is not None
+			else res.get("repair_orders")
+		)
+		ro_objs: list[dict[str, Any]] = []
+		if isinstance(ro_collection, dict):
+			ro_objs = [v for v in ro_collection.values() if isinstance(v, dict)]
+		elif isinstance(ro_collection, list):
+			ro_objs = [v for v in ro_collection if isinstance(v, dict)]
+		for ro_obj in ro_objs:
+			_add("RO", ro_obj.get("name"))
+			_add("SE", ro_obj.get("origin_schedule_entry"))
+			se_rows = ro_obj.get("schedule_entries")
+			if isinstance(se_rows, list):
+				for row in se_rows:
+					if isinstance(row, dict):
+						_add("SE", row.get("schedule_entry"))
+
+	return list(dict.fromkeys(keys))
+
+
+def _record_sidecar_side_effects(cmd: str, args: argparse.Namespace, res: Any) -> None:
+	"""Best-effort post-execution hook updating sidecar loop ledgers and SE/RO session links."""
+	try:
+		if "unittest" in sys.modules and not os.environ.get("ISM_SIDECAR_DATA_DIR"):
+			return
+		if isinstance(res, dict) and res.get("success") is False:
+			return
+		data = res.get("data") if isinstance(res, dict) and isinstance(res.get("data"), dict) else res
+		if cmd == "create-action" and isinstance(res, dict):
+			act_name = None
+			if isinstance(data, dict):
+				act_name = data.get("name")
+			if not act_name:
+				act_name = res.get("name")
+			if isinstance(act_name, str) and act_name.strip():
+				record_agent_action(act_name.strip())
+
+		conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+		if conv_id and cmd in _SIDECAR_LINK_COMMANDS:
+			keys = _collect_job_keys(cmd, args, res)
+			if keys:
+				bind_session(keys, conv_id)
+	except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+		return
+
+
 def _cmd_batch(
 	a: argparse.Namespace,
 	c: IsmAgentClient,
@@ -725,6 +847,8 @@ def _cmd_batch(
 				raise ValueError(f"Unknown batch command '{sub_args.command}'.")
 			res = handler(sub_args, c, s)
 			is_ok = not (isinstance(res, dict) and res.get("success") is False)
+			if is_ok:
+				_record_sidecar_side_effects(sub_args.command, sub_args, res)
 			entry: dict[str, Any] = {
 				"index": idx,
 				"command": sub_args.command,

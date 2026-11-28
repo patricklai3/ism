@@ -24,9 +24,16 @@ from tools.cli import (  # noqa: E402
 	_load_batch_items,
 	validate_write_command_args,
 )
-from tools.cli_validation import DIRECT_HOUSEKEEPING_COMMANDS  # noqa: E402
+from tools.cli_validation import (  # noqa: E402
+	DIRECT_HOUSEKEEPING_COMMANDS,
+	is_sidecar_auto_executable,
+)
+from tools.sidecar_state import verify_event_nonce  # noqa: E402
 
 PRE_DISPATCH_MARKER = "ISM Pre-Dispatch Summary"
+_SIDECAR_EVENT_RE = re.compile(
+	r"^(?:\s*<USER_REQUEST>\s*)?\[ISM-SIDECAR-EVENT\s+id=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
+)
 
 
 def allow() -> None:
@@ -192,6 +199,19 @@ def _is_turn_boundary(entry: dict[str, Any]) -> bool:
 		match = _AGENT_MSG_SENDER_RE.search(content)
 		if match and "/task-" not in match.group(1):
 			return True
+	return False
+
+
+def _is_verified_sidecar_turn(entries: list[dict[str, Any]]) -> bool:
+	"""Return True iff the latest USER_INPUT carries a valid, unexpired sidecar event nonce."""
+	for entry in reversed(entries):
+		if entry.get("type") != "USER_INPUT":
+			continue
+		content = entry.get("content") or ""
+		match = _SIDECAR_EVENT_RE.match(content)
+		if not match:
+			return False
+		return verify_event_nonce(match.group(1))
 	return False
 
 
@@ -426,6 +446,11 @@ def evaluate_hook_payload(payload: dict[str, Any]) -> tuple[str, Optional[str]]:
 
 	transcript_path = payload.get("transcriptPath") or payload.get("transcript_path")
 	entries = _load_transcript_entries(transcript_path)
+	if _is_verified_sidecar_turn(entries):
+		gated_namespaces = [ns for ns in gated_namespaces if not is_sidecar_auto_executable(ns)]
+		if not gated_namespaces:
+			return ("allow", None)
+
 	ok, reason = _has_confirmed_summary_in_transcript(entries, [ns.command for ns in gated_namespaces])
 	if not ok:
 		return (

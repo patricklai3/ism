@@ -46,6 +46,33 @@ DIRECT_HOUSEKEEPING_COMMANDS = frozenset({
 	"resolve-action",
 })
 
+SIDECAR_AUTO_EXECUTE_COMMANDS = frozenset({
+	"book",
+	"reschedule",
+	"apply-rebalance",
+	"quote",
+	"amend-quote",
+	"add-supplement",
+	"add-deferred",
+	"board-post",
+	"resolve-action",
+	"sync-action",
+	"create-action",
+})
+
+SIDECAR_AUTO_JOB_STATUS_ACTIONS = frozenset({"hold", "park"})
+
+
+def is_sidecar_auto_executable(ns: argparse.Namespace) -> bool:
+	"""Return True if a parsed write command is allowed to auto-execute inside a verified sidecar turn."""
+	cmd = str(getattr(ns, "command", "") or "").strip()
+	if cmd in SIDECAR_AUTO_EXECUTE_COMMANDS:
+		return True
+	if cmd == "job-status":
+		action = str(getattr(ns, "action", "") or "").strip().lower()
+		return action in SIDECAR_AUTO_JOB_STATUS_ACTIONS
+	return False
+
 _STEP_PATH_RE = r"[A-Za-z0-9_-]+(?:\[\d+\])*(?:\.[A-Za-z0-9_-]+(?:\[\d+\])*)*"
 _STEP_REF_PATTERN = re.compile(
 	rf"(?:"

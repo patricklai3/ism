@@ -24,6 +24,7 @@ from .cli_commands import (
 	_load_batch_items,
 	_parse_batch_subcommand,
 	_print_result,
+	_record_sidecar_side_effects,
 	SupplierCatalogSanitizer,
 	TeslaManualParser,
 	validate_batch_step_references,
@@ -162,6 +163,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 		else:
 			with IsmAgentClient(config) as client:
 				res = handler(args, client, show_summary)
+		_record_sidecar_side_effects(args.command, args, res)
 		_print_result(res, raw_json=args.json)
 		if isinstance(res, dict) and res.get("success") is False:
 			return 1
