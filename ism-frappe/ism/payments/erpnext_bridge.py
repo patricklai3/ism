@@ -493,7 +493,7 @@ def _record_webhook_event_id(tx, event_id: str | None, event_type: str | None) -
 def _lock_tx_row(tx_name: str) -> dict[str, Any] | None:
 	rows = frappe.db.sql(
 		"""
-		SELECT name, repair_order, sales_invoice, payment_intent, status, payment_entry
+		SELECT *
 		FROM `tabISM Payment Transaction`
 		WHERE name = %s
 		FOR UPDATE
@@ -502,6 +502,21 @@ def _lock_tx_row(tx_name: str) -> dict[str, Any] | None:
 		as_dict=True,
 	)
 	return rows[0] if rows else None
+
+
+def _load_locked_tx_doc(tx_name: str, locked_row: dict[str, Any] | None = None):
+	"""Load ISM Payment Transaction synced from a FOR UPDATE current read (avoids REPEATABLE READ staleness)."""
+	row = locked_row if locked_row is not None else _lock_tx_row(tx_name)
+	if not row:
+		frappe.throw(
+			_("ISM Payment Transaction {0} not found.").format(tx_name),
+			frappe.DoesNotExistError,
+		)
+	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	tx.update(row)
+	tx._original_modified = row.get("modified")
+	tx._doc_before_save = None
+	return tx
 
 
 def _lock_ro_row(ro_name: str) -> dict[str, Any] | None:
@@ -773,8 +788,7 @@ def execute_tokenized_payment(
 			buyer_email_address=_clean_str(buyer_email),
 		)
 	except requests.RequestException as exc:
-		_lock_tx_row(tx.name)
-		tx_doc = frappe.get_doc("ISM Payment Transaction", tx.name)
+		tx_doc = _load_locked_tx_doc(tx.name)
 		if (
 			tx_doc.payment_entry
 			or tx_doc.square_payment_id
@@ -798,8 +812,7 @@ def execute_tokenized_payment(
 	except Exception as exc:
 		if _is_square_api_error(exc):
 			clean_err = _format_square_api_error(exc)
-			_lock_tx_row(tx.name)
-			tx_doc = frappe.get_doc("ISM Payment Transaction", tx.name)
+			tx_doc = _load_locked_tx_doc(tx.name)
 			if (
 				tx_doc.payment_entry
 				or tx_doc.square_payment_id
@@ -859,7 +872,14 @@ def retry_square_payment_posting(
 
 	audit_entries = _load_json_list(tx.webhook_audit_trace)
 	has_amount_mismatch = any(
-		isinstance(entry, dict) and entry.get("event_type") == "payment.amount_mismatch"
+		isinstance(entry, dict)
+		and (
+			entry.get("event_type") == "payment.amount_mismatch"
+			or (
+				isinstance(entry.get("summary"), str)
+				and "Square payment mismatch for " in entry.get("summary")
+			)
+		)
 		for entry in audit_entries
 	)
 	if has_amount_mismatch:
@@ -943,7 +963,7 @@ def reconcile_and_post_square_payment(
 		si_name = _clean_str(ro_row.get("sales_invoice"))
 	si_row = _lock_si_row(si_name) if si_name else None
 
-	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	tx = _load_locked_tx_doc(tx_name, locked_row=tx_row)
 
 	# Deduplicate webhook event_id
 	if _record_webhook_event_id(tx, webhook_event_id, webhook_event_type):
@@ -991,11 +1011,19 @@ def reconcile_and_post_square_payment(
 
 	if sq_status_upper == "COMPLETED":
 		# At-most-once posting short-circuit
-		if tx.payment_entry or tx.status == TX_STATUS_POSTED:
+		if (
+			tx.payment_entry
+			or tx.status in (TX_STATUS_POSTED, TX_STATUS_REFUNDED, TX_STATUS_PARTIALLY_REFUNDED)
+		):
+			reason = (
+				f"Payment Entry {tx.payment_entry} already posted"
+				if tx.payment_entry
+				else f"transaction is already in terminal status '{tx.status}'"
+			)
 			tx.append_audit_entry(
 				source=source,
 				event_type=webhook_event_type or "payment.completed.duplicate",
-				summary=f"Duplicate COMPLETED reconciliation ignored; Payment Entry {tx.payment_entry} already posted.",
+				summary=f"Duplicate COMPLETED reconciliation ignored; {reason}.",
 				event_id=webhook_event_id,
 				status_before=status_before,
 				status_after=tx.status,
@@ -1024,7 +1052,7 @@ def reconcile_and_post_square_payment(
 			tx.error_message = mismatch_msg
 			tx.append_audit_entry(
 				source=source,
-				event_type=webhook_event_type or "payment.amount_mismatch",
+				event_type="payment.amount_mismatch",
 				summary=mismatch_msg,
 				event_id=webhook_event_id,
 				status_before=status_before,
@@ -1330,6 +1358,7 @@ def reconcile_and_post_square_payment(
 		return _build_charge_result(tx)
 
 	if sq_status_upper in ("CANCELED", "FAILED"):
+		prev_square_status = (tx.square_status or "").upper()
 		tx.square_status = sq_status_upper
 		if tx.payment_entry:
 			# NEVER cancel submitted Payment Entry / Sales Invoice from webhook
@@ -1365,6 +1394,42 @@ def reconcile_and_post_square_payment(
 			frappe.db.commit()
 			return _build_charge_result(tx)
 
+		if (
+			tx.status in (TX_STATUS_RECONCILIATION_ERROR, TX_STATUS_REFUNDED, TX_STATUS_PARTIALLY_REFUNDED)
+			or prev_square_status == "COMPLETED"
+		):
+			preserve_msg = (
+				f"Square payment {effective_sq_id} reported {sq_status_upper} while transaction "
+				f"was in status '{tx.status}' (previous Square status: {prev_square_status or 'UNKNOWN'}). "
+				"Existing status was preserved for manual accounting review."
+			)
+			tx.erpnext_sync_status = _SYNC_STATUS_MANUAL_REVIEW
+			tx.error_message = preserve_msg
+			tx.append_audit_entry(
+				source=source,
+				event_type=webhook_event_type or f"payment.{sq_status_upper.lower()}_after_settlement",
+				summary=preserve_msg,
+				event_id=webhook_event_id,
+				status_before=status_before,
+				status_after=tx.status,
+			)
+			tx.save(ignore_permissions=True)
+			_emit_payment_alert(
+				ro_name=tx.repair_order,
+				tx_name=tx.name,
+				square_payment_id=tx.square_payment_id,
+				kind="post_settlement_void_or_fail",
+				title=f"Square Payment {sq_status_upper.title()} Requires Manual Review ({tx.repair_order})",
+				priority="Critical",
+				details=preserve_msg,
+				payment_intent=tx.payment_intent,
+				tx_status=tx.status,
+				amount=tx.amount,
+				payment_entry=None,
+			)
+			frappe.db.commit()  # nosemgrep
+			return _build_charge_result(tx)
+
 		target_status = TX_STATUS_VOIDED if sq_status_upper == "CANCELED" else TX_STATUS_FAILED
 		msg = f"Square payment {effective_sq_id} {sq_status_upper.lower()}."
 		tx.status = target_status
@@ -1397,8 +1462,7 @@ def reconcile_and_post_square_payment(
 
 
 def _handle_refund_webhook_event(tx_name: str, event: WebhookEventNormalized) -> dict[str, Any]:
-	_lock_tx_row(tx_name)
-	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	tx = _load_locked_tx_doc(tx_name)
 
 	event_id = _clean_str(event.get("event_id"))
 	event_type = _clean_str(event.get("event_type")) or "refund.updated"
@@ -1547,8 +1611,7 @@ def _handle_refund_webhook_event(tx_name: str, event: WebhookEventNormalized) ->
 
 
 def _handle_dispute_webhook_event(tx_name: str, event: WebhookEventNormalized) -> dict[str, Any]:
-	_lock_tx_row(tx_name)
-	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+	tx = _load_locked_tx_doc(tx_name)
 
 	event_id = _clean_str(event.get("event_id"))
 	event_type = _clean_str(event.get("event_type")) or "dispute.created"

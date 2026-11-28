@@ -32,6 +32,7 @@ from frappe.utils.password import (
 	remove_encrypted_password,
 	set_encrypted_password,
 )
+from werkzeug.datastructures import Headers
 
 from ism.portal.contracts import (
 	DEFAULT_PHONE_KEY_DISCLAIMER,
@@ -117,6 +118,23 @@ def _get_vault_fernet():
 	from ism.portal.pin_vault import _get_pin_fernet
 
 	return _get_pin_fernet()
+
+
+def _commit_defensive_purge() -> None:
+	"""Persist a defensive Phone Key purge before raising PermissionError so request rollback cannot restore __Auth ciphertext."""
+	if not getattr(frappe.flags, "in_test", False):
+		# Intentional commit so defensive purge survives PermissionError rollback (CH-496)
+		frappe.db.commit()  # nosemgrep
+
+
+def _set_secret_no_store_headers() -> None:
+	"""Attach private non-cacheable HTTP headers for sensitive secret reveal responses."""
+	headers = getattr(frappe.local, "response_headers", None)
+	if headers is None:
+		headers = Headers()
+		frappe.local.response_headers = headers
+	headers["Cache-Control"] = "private, no-store, max-age=0"
+	headers["Pragma"] = "no-cache"
 
 
 def _normalize_ro_name(repair_order: Any) -> str:
@@ -465,6 +483,7 @@ def remove_ro_phone_key(
 
 def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[str, Any]:
 	"""Advisor/Manager-only audited reveal of a Repair Order Tesla Phone Key invitation link."""
+	_set_secret_no_store_headers()
 	user = getattr(frappe.session, "user", None)
 	if not user or user == "Guest":
 		frappe.throw(
@@ -493,6 +512,7 @@ def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> d
 			reason=ro.status,
 			released=(ro.status == "Closed / Released"),
 		)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("Tesla Phone Key invitation has been purged because Repair Order {0} is {1}.").format(
 				ro.name, ro.status
@@ -577,7 +597,7 @@ def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> d
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_ro_phone_key_desk(repair_order: str) -> dict[str, Any]:
 	"""Authenticated Desk endpoint for Repair Order 'Tesla Phone Key Invite' button."""
 	return get_ro_phone_key_for_staff(repair_order, channel="Desk")
@@ -841,6 +861,7 @@ def get_schedule_entry_phone_key_for_staff(
 	channel: str = "Desk",
 ) -> dict[str, Any]:
 	"""Advisor/Manager-only audited reveal of a Schedule Entry Tesla Phone Key (delegates to RO when linked)."""
+	_set_secret_no_store_headers()
 	user = getattr(frappe.session, "user", None)
 	if not user or user == "Guest":
 		frappe.throw(
@@ -871,6 +892,7 @@ def get_schedule_entry_phone_key_for_staff(
 
 	if se.status in SE_PHONE_KEY_PURGE_STATUSES:
 		purge_schedule_entry_phone_key(se.name, reason=se.status)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("Tesla Phone Key invitation has been purged because appointment {0} is {1}.").format(
 				se.name, se.status
@@ -958,7 +980,7 @@ def get_schedule_entry_phone_key_for_staff(
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_schedule_entry_phone_key_desk(schedule_entry: str) -> dict[str, Any]:
 	"""Authenticated Desk endpoint for Schedule Entry 'Tesla Phone Key Invite' button."""
 	return get_schedule_entry_phone_key_for_staff(schedule_entry, channel="Desk")

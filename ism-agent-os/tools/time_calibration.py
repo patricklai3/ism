@@ -881,15 +881,17 @@ def _detect_mid_job_supplement_mixed(
 		if dt is not None:
 			anchors.append(dt)
 
-	earliest_pickup = sessions[0]["from_time"]
+	earliest_pickup = min((s["from_time"] for s in sessions if s.get("from_time") is not None), default=None)
 	for log in ro.get("approval_logs") or ():
 		dt = _parse_dt(log.get("approval_datetime"))
-		if dt is not None and dt > earliest_pickup:
+		if dt is not None and earliest_pickup is not None and dt > earliest_pickup:
 			anchors.append(dt)
 
 	for sess in sessions:
 		f_dt = sess["from_time"]
 		t_dt = sess["to_time"]
+		if f_dt is None or t_dt is None:
+			continue
 		for ts in anchors:
 			if f_dt < ts < t_dt:
 				return True
@@ -1012,7 +1014,7 @@ def allocate_ro_pools(
 		flagged_items.append({"repair_order": ro_name, "time_log": None, "flag_reason": "Manual Parts Hold Active"})
 		return {"clean_pools": [], "solo_observations": [], "flagged_items": flagged_items, "discovered_groups": {}}
 
-	earliest_pickup = raw_sessions[0]["from_time"]
+	earliest_pickup = min((s["from_time"] for s in raw_sessions if s["from_time"] is not None), default=None)
 	is_diag_to_supplement = False
 	clip_start_at: Optional[datetime] = None
 	if concrete_supplements and not pre_sup_concrete:

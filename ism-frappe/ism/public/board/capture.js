@@ -485,16 +485,19 @@ export class BoardCaptureController {
 				},
 			});
 
-			this.el.textInput.value = "";
-			this.selectedIntent = null;
-			for (const child of this.el.intentPills.querySelectorAll(".intent-pill")) {
-				child.classList.remove("is-active");
+			const currentCtx = this.getContext();
+			if (currentCtx && currentCtx.thread_key === payload.thread_key) {
+				this.el.textInput.value = "";
+				this.selectedIntent = null;
+				for (const child of this.el.intentPills.querySelectorAll(".intent-pill")) {
+					child.classList.remove("is-active");
+				}
+				this._clearStagedPhotos();
 			}
-			this._clearStagedPhotos();
 			this.lastFailedCapture = null;
 
 			if (this.onCaptureSent) {
-				this.onCaptureSent(res);
+				this.onCaptureSent(res, payload);
 			}
 		} catch (err) {
 			this.lastFailedCapture = payload;

@@ -24,6 +24,7 @@ from frappe.utils.password import (
 	remove_encrypted_password,
 	set_encrypted_password,
 )
+from werkzeug.datastructures import Headers
 
 from ism.portal.contracts import (
 	DEFAULT_PIN_PROMPT_DISCLAIMER,
@@ -137,6 +138,23 @@ def _get_pin_fernet() -> Fernet:
 			_("Invalid PIN-to-Drive encryption key configured in ISM Settings."),
 			frappe.ValidationError,
 		)
+
+
+def _commit_defensive_purge() -> None:
+	"""Persist a defensive PIN purge before raising PermissionError so request rollback cannot restore __Auth ciphertext."""
+	if not getattr(frappe.flags, "in_test", False):
+		# Intentional commit so defensive purge survives PermissionError rollback (CH-496)
+		frappe.db.commit()  # nosemgrep
+
+
+def _set_secret_no_store_headers() -> None:
+	"""Attach private non-cacheable HTTP headers for sensitive secret reveal responses."""
+	headers = getattr(frappe.local, "response_headers", None)
+	if headers is None:
+		headers = Headers()
+		frappe.local.response_headers = headers
+	headers["Cache-Control"] = "private, no-store, max-age=0"
+	headers["Pragma"] = "no-cache"
 
 
 def _normalize_ro_name(repair_order: Any) -> str:
@@ -500,6 +518,7 @@ def get_ro_pin_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[st
 	verifies RO-bound Fernet decryption, increments audit counters, and records
 	a non-sensitive audit Comment on the Repair Order.
 	"""
+	_set_secret_no_store_headers()
 	user = getattr(frappe.session, "user", None)
 	if not user or user == "Guest":
 		frappe.throw(
@@ -524,6 +543,7 @@ def get_ro_pin_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[st
 
 	if ro.status in RO_PIN_PURGE_STATUSES:
 		purge_ro_pin(ro.name, reason=ro.status)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("PIN-to-Drive has been purged because Repair Order {0} is {1}.").format(
 				ro.name, ro.status
@@ -607,7 +627,7 @@ def get_ro_pin_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[st
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_ro_pin_desk(repair_order: str) -> dict[str, Any]:
 	"""Authenticated Desk endpoint for Repair Order Workshop 'Reveal PIN-to-Drive' button."""
 	return get_ro_pin_for_staff(repair_order, channel="Desk")
@@ -901,6 +921,7 @@ def opt_out_schedule_entry_pin(
 
 def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Desk") -> dict[str, Any]:
 	"""Staff-only audited reveal of a Schedule Entry PIN (delegates to linked RO once created)."""
+	_set_secret_no_store_headers()
 	user = getattr(frappe.session, "user", None)
 	if not user or user == "Guest":
 		frappe.throw(
@@ -931,6 +952,7 @@ def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Des
 
 	if se.status in SE_PIN_PURGE_STATUSES:
 		purge_schedule_entry_pin(se.name, reason=se.status)
+		_commit_defensive_purge()
 		frappe.throw(
 			_("PIN-to-Drive has been purged because appointment {0} is {1}.").format(
 				se.name, se.status
@@ -1018,7 +1040,7 @@ def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Des
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_schedule_entry_pin_desk(schedule_entry: str) -> dict[str, Any]:
 	"""Authenticated Desk endpoint for Schedule Entry 'Reveal PIN-to-Drive' button."""
 	return get_schedule_entry_pin_for_staff(schedule_entry, channel="Desk")

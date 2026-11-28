@@ -2554,6 +2554,97 @@ class TestRepairOrder(ISMTestCase):
 		self.assertTrue(observed[0]["ignore_permissions"])
 		self.assertEqual(observed[0]["db_status"], "Closed / Released")
 
+	def test_cancel_blocked_by_live_db_sales_invoice_when_ro_stale(self):
+		"""CH-1009: Stale in-memory RO cannot cancel if live DB has an active Sales Invoice."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 60000,
+			"approval_status": "Approved",
+			"status": "Work Completed",
+			"services": [{
+				"service_title": "Alignment Check",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 100.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		# Capture stale in-memory reference before checkout sets sales_invoice in DB
+		stale_ro = frappe.get_doc("Repair Order", ro.name)
+		self.assertFalse(stale_ro.sales_invoice)
+
+		res = ro.process_payment_and_release(payment_method="Cash", odometer_out=60005)
+		self.assertEqual(res.get("status"), "success")
+		si_name = frappe.db.get_value("Repair Order", ro.name, "sales_invoice")
+		self.assertTrue(si_name)
+
+		# Reset status in DB to non-terminal so sales_invoice guard is isolated
+		frappe.db.set_value("Repair Order", ro.name, {"status": "Work Completed", "vehicle_released": 0})
+		with self.assertRaises(frappe.ValidationError):
+			stale_ro.cancel()
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), "Work Completed")
+
+	def test_cancel_blocked_by_live_db_vehicle_released_and_terminal_statuses(self):
+		"""CH-1009: Stale in-memory RO cannot cancel if DB has vehicle_released=1 or terminal status."""
+		ro = frappe.get_doc({
+			"doctype": "Repair Order",
+			"customer": self.customer.name,
+			"vehicle": self.vehicle.name,
+			"odometer_in": 61000,
+			"approval_status": "Approved",
+			"status": "Authorized - In Progress",
+			"services": [{
+				"service_title": "Diagnostic",
+				"status": "Approved",
+				"labor_hours": 1.0,
+				"labor_rate": 100.0,
+			}],
+		}).insert()
+		self.track(ro)
+
+		stale_ro = frappe.get_doc("Repair Order", ro.name)
+		frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 1)
+		with self.assertRaises(frappe.ValidationError):
+			stale_ro.cancel()
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), "Authorized - In Progress")
+
+		frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 0)
+		for terminal_status in ("Billed / Paid", "Closed / Released"):
+			frappe.db.set_value("Repair Order", ro.name, "status", terminal_status)
+			with self.assertRaises(frappe.ValidationError):
+				stale_ro.cancel()
+			self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), terminal_status)
+
+		# In-memory terminal guards also block even if DB is still open
+		frappe.db.set_value("Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 0})
+		for field, value in (("vehicle_released", 1), ("status", "Billed / Paid"), ("status", "Closed / Released")):
+			mem_ro = frappe.get_doc("Repair Order", ro.name)
+			setattr(mem_ro, field, value)
+			with self.assertRaises(frappe.ValidationError):
+				mem_ro.cancel()
+
+	def test_complete_linked_schedule_entries_and_vehicle_customers_no_20_row_truncation(self):
+		"""CH-633 & CH-634: get_list calls pass explicit limit_page_length=0 to avoid 20-row truncation."""
+		from ism.ism.doctype.repair_order.fulfillment import (
+			complete_linked_schedule_entries,
+			query_vehicle_customers,
+		)
+
+		with patch("frappe.has_permission"), patch("frappe.get_list", return_value=[]) as mock_get_list:
+			complete_linked_schedule_entries("RO-TEST-001", ignore_permissions=False)
+			mock_get_list.assert_called_once()
+			self.assertEqual(mock_get_list.call_args.kwargs.get("limit_page_length"), 0)
+
+		with patch("frappe.get_list", wraps=frappe.get_list) as mock_get_list:
+			customers = query_vehicle_customers(self.vehicle.name)
+			self.assertTrue(any(c["customer"] == self.customer.name for c in customers))
+			mock_get_list.assert_called_once()
+			self.assertEqual(mock_get_list.call_args.kwargs.get("limit_page_length"), 0)
+
+
 
 
 

@@ -3136,6 +3136,305 @@ class TestAgentFacade(ISMTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				_resolve_and_validate_parts([bad_part])
 
+	def test_ch992_amend_quote_and_toggle_completion_block_released_and_invoiced_ros(self):
+		"""CH-992: amend_quote and execute_toggle_ro_services_completion enforce assert_ro_not_terminal."""
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46100,
+			services=[{"service_title": "CH-992 Terminal Guard Service", "labor_hours": 1.0, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+		row_id = q_res["data"]["services"][0]["name"]
+
+		orig_get_value = frappe.db.get_value
+
+		def _fake_si_docstatus(docstatus_val):
+			def _get_value(doctype, filters=None, fieldname="name", *args, **kwargs):
+				if doctype == "Sales Invoice" and filters == "SINV-CH992-ACTIVE" and fieldname == "docstatus":
+					return docstatus_val
+				return orig_get_value(doctype, filters, fieldname, *args, **kwargs)
+			return _get_value
+
+		try:
+			# 1. amend_quote blocked when vehicle_released=1 even if status is Draft Estimate
+			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			with self.assertRaises(frappe.ValidationError):
+				amend_quote(repair_order=ro_name, notes="Should fail when released")
+
+			# 2. amend_quote blocked when linked to an active submitted Sales Invoice (docstatus=1)
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
+				with self.assertRaises(frappe.ValidationError):
+					amend_quote(repair_order=ro_name, notes="Should fail when actively invoiced")
+
+			# Cancelled invoice (docstatus=2) does not trigger terminal block
+			from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
+
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(2)):
+				assert_ro_not_terminal(frappe.get_doc("Repair Order", ro_name), "amend quote")
+
+			# 3. toggle_service_completion blocked when vehicle_released=1 or active submitted Sales Invoice
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"sales_invoice": None, "approval_status": "Approved", "status": "Authorized - In Progress"},
+				update_modified=False,
+			)
+			frappe.db.set_value("Repair Order Service", row_id, "status", "Approved", update_modified=False)
+			update_job_status(repair_order=ro_name, action="start")
+
+			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			with self.assertRaises(frappe.ValidationError):
+				toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
+				with self.assertRaises(frappe.ValidationError):
+					toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
+		finally:
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+	def test_ch993_book_and_reschedule_appointment_reject_terminal_ros(self):
+		"""CH-993: book_appointment and reschedule_appointment reject terminal, released, or invoiced ROs."""
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46200,
+			services=[{"service_title": "CH-993 Scheduling Guard", "labor_hours": 1.0, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+
+		target_date = add_days(today(), 5)
+		reschedule_date = add_days(today(), 6)
+		book_res = book_appointment(
+			repair_order=ro_name,
+			scheduled_date=target_date,
+			start_time="10:00",
+			estimated_duration=60,
+		)
+		self.assertTrue(book_res["success"])
+		se_name = book_res["data"]["name"]
+		self.track("Schedule Entry", se_name)
+
+		try:
+			# Terminal statuses block both booking and rescheduling
+			for terminal_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", terminal_status, update_modified=False)
+				with self.assertRaises(frappe.ValidationError):
+					book_appointment(
+						repair_order=ro_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+						estimated_duration=60,
+					)
+				with self.assertRaises(frappe.ValidationError):
+					reschedule_appointment(
+						schedule_entry=se_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+					)
+
+			# vehicle_released=1 blocks both booking and rescheduling
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Authorized - In Progress", "vehicle_released": 1},
+				update_modified=False,
+			)
+			with self.assertRaises(frappe.ValidationError):
+				book_appointment(
+					repair_order=ro_name,
+					scheduled_date=reschedule_date,
+					start_time="11:00",
+					estimated_duration=60,
+				)
+			with self.assertRaises(frappe.ValidationError):
+				reschedule_appointment(
+					schedule_entry=se_name,
+					scheduled_date=reschedule_date,
+					start_time="11:00",
+				)
+
+			# Active submitted Sales Invoice blocks both booking and rescheduling
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH993-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
+				with self.assertRaises(frappe.ValidationError):
+					book_appointment(
+						repair_order=ro_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+						estimated_duration=60,
+					)
+				with self.assertRaises(frappe.ValidationError):
+					reschedule_appointment(
+						schedule_entry=se_name,
+						scheduled_date=reschedule_date,
+						start_time="11:00",
+					)
+		finally:
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+	def test_ch907_inspection_endpoints_reject_terminal_ros(self):
+		"""CH-907: apply_inspection_template and record_check_in_inspection reject terminal, released, or invoiced ROs."""
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46300,
+			services=[{"service_title": "CH-907 Inspection Guard", "labor_hours": 1.0, "labor_rate": 140.0}],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+
+		try:
+			for terminal_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+				frappe.db.set_value("Repair Order", ro_name, "status", terminal_status, update_modified=False)
+				with self.assertRaises(frappe.ValidationError):
+					apply_inspection_template(repair_order=ro_name)
+				with self.assertRaises(frappe.ValidationError):
+					record_check_in_inspection(repair_order=ro_name, odometer_in=46305)
+
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Authorized - In Progress", "vehicle_released": 1},
+				update_modified=False,
+			)
+			with self.assertRaises(frappe.ValidationError):
+				apply_inspection_template(repair_order=ro_name)
+			with self.assertRaises(frappe.ValidationError):
+				record_check_in_inspection(repair_order=ro_name, odometer_in=46305)
+
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH907-ACTIVE"},
+				update_modified=False,
+			)
+			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
+				with self.assertRaises(frappe.ValidationError):
+					apply_inspection_template(repair_order=ro_name)
+				with self.assertRaises(frappe.ValidationError):
+					record_check_in_inspection(repair_order=ro_name, odometer_in=46305)
+		finally:
+			frappe.db.set_value(
+				"Repair Order",
+				ro_name,
+				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+	def test_ch628_check_parts_stock_skips_declined_and_customer_supplied_and_scopes_company_bin(self):
+		"""CH-628: check_parts_stock ignores Declined services & Customer Supplied parts and scopes bin SQL by company."""
+		import json
+
+		suffix = frappe.generate_hash(length=6).upper()
+		item_active = self.create_test_item(f"CH628-ACT-{suffix}", is_stock_item=1, standard_rate=40.0).name
+		item_declined = self.create_test_item(f"CH628-DEC-{suffix}", is_stock_item=1, standard_rate=50.0).name
+		item_cust = self.create_test_item(f"CH628-CST-{suffix}", is_stock_item=1, standard_rate=0.0).name
+
+		q_res = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=46400,
+			services=[
+				{
+					"service_title": "CH-628 Active Shop Part",
+					"labor_hours": 1.0,
+					"labor_rate": 140.0,
+					"parts": [{"item_code": item_active, "qty": 2, "rate": 40.0}],
+				},
+				{
+					"service_title": "CH-628 Declined Service",
+					"labor_hours": 1.0,
+					"labor_rate": 140.0,
+					"parts": [{"item_code": item_declined, "qty": 3, "rate": 50.0}],
+				},
+				{
+					"service_title": "CH-628 Customer Supplied Service",
+					"labor_hours": 1.0,
+					"labor_rate": 140.0,
+					"parts": [{"item_code": item_cust, "qty": 2, "rate": 0.0, "part_source": "Customer Supplied"}],
+				},
+			],
+		)
+		ro_name = q_res["data"]["name"]
+		self.track("Repair Order", ro_name)
+
+		ro = frappe.get_doc("Repair Order", ro_name)
+		ro.services[1].status = "Declined"
+		# Ensure Customer Supplied part_source is preserved on the third service
+		svc_parts = json.loads(ro.services[2].parts or "[]")
+		for p in svc_parts:
+			p["part_source"] = "Customer Supplied"
+		ro.services[2].parts = json.dumps(svc_parts)
+		ro.save(ignore_permissions=True)
+
+		res = check_parts_stock(repair_order=ro_name)
+		self.assertTrue(res["success"])
+		items_map = res["data"]["items"]
+		self.assertEqual(items_map[item_active]["required_qty"], 2.0)
+		self.assertEqual(items_map[item_active]["deficit"], 2.0)
+		self.assertEqual(items_map[item_declined]["required_qty"], 0.0)
+		self.assertEqual(items_map[item_declined]["deficit"], 0.0)
+		self.assertEqual(items_map[item_cust]["required_qty"], 0.0)
+		self.assertEqual(items_map[item_cust]["deficit"], 0.0)
+		self.assertEqual(res["data"]["deficit_count"], 1)
+		self.assertFalse(res["data"]["all_available"])
+
+		# Company-scoped bin lookup must include warehouse predicate from _resolve_default_warehouse(company)
+		captured_sql = []
+		orig_sql = frappe.db.sql
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if "tabStock Ledger Entry" in str(query) and "GROUP BY item_code" in str(query):
+				captured_sql.append((str(query), values))
+				return []
+			return orig_sql(query, values, *args, **kwargs)
+
+		with (
+			patch("ism.api.agent_procurement._validate_storage_bin_exists", return_value={"name": "A1-01", "warehouse": "Other WH"}),
+			patch("ism.api.agent_procurement.get_bin_dimension_meta", return_value={"enabled": True, "sle_fieldname": "bin_location"}),
+			patch("ism.api.agent_procurement._resolve_default_warehouse", return_value="Company WH - ISM") as mock_wh,
+			patch("ism.api.agent_procurement._get_ro_parts_stock_internal", return_value={}),
+			patch("ism.api.agent_procurement.frappe.db.sql", side_effect=_spy_sql),
+		):
+			bin_res = check_parts_stock(bin_location="A1-01", company="Test Company")
+			self.assertTrue(bin_res["success"])
+			mock_wh.assert_called_once_with("Test Company")
+			self.assertEqual(len(captured_sql), 1)
+			self.assertIn("AND warehouse = %s", captured_sql[0][0])
+			self.assertEqual(captured_sql[0][1], ("A1-01", "Company WH - ISM"))
+
+
+
 
 
 

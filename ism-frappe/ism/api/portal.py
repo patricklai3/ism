@@ -33,6 +33,7 @@ from ism.payments.erpnext_bridge import execute_tokenized_payment
 from ism.payments.square_client import get_sdk_boot_config
 from ism.portal.auth import (
 	_PORTAL_INVOICE_PDF_RL_PREFIX,
+	assert_portal_enabled,
 	assert_ro_mutating_unlocked,
 	assert_session_owns_ro,
 	assert_session_owns_schedule_entry,
@@ -196,11 +197,17 @@ def get_portal_bootstrap(
 ) -> dict[str, Any]:
 	"""Return strictly public shop branding when unauthenticated (ZERO PII) or full hub when signed in."""
 	_set_portal_no_store_headers()
+	branding = get_public_portal_branding()
+	if not branding.get("portal_enabled"):
+		return {
+			"authenticated": False,
+			"shop": branding,
+		}
 	session = get_active_portal_session(touch=True)
 	if session is None:
 		return {
 			"authenticated": False,
-			"shop": get_public_portal_branding(),
+			"shop": branding,
 		}
 
 	clean_ro = active_ro if isinstance(active_ro, str) and active_ro.strip() else None
@@ -226,6 +233,7 @@ def exchange_portal_link(
 	booking_token: str | None = None,
 ) -> dict[str, Any]:
 	"""Path 1 (Zero OTP Friction): Exchange RO approval token or booking token into persistent session cookie."""
+	assert_portal_enabled()
 	client_ip = get_client_ip()
 	user_agent = _get_user_agent()
 
@@ -280,6 +288,7 @@ def exchange_portal_link(
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def request_login_otp(phone: str) -> dict[str, Any]:
 	"""Path 2 (SMS-only, non-enumerating): Request a 6-digit SMS login OTP."""
+	assert_portal_enabled()
 	return request_portal_login_otp(
 		phone,
 		client_ip=get_client_ip(),
@@ -295,6 +304,7 @@ def verify_login_otp(
 	upgrade_existing_session: int | bool | str = 0,
 ) -> dict[str, Any]:
 	"""Verify SMS OTP, issue or upgrade persistent ism_portal_session cookie, and return hub payload."""
+	assert_portal_enabled()
 	result = verify_portal_login_otp(
 		challenge_id,
 		code,

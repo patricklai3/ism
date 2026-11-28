@@ -26,10 +26,10 @@
         "ism-frappe/ism/api/inspection.py"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
-      "last_audited_at": "2026-11-26T12:46:34Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "c8926ba9e2975cad97e7a8cd90106159108686f0",
-      "audit_count": 3
+      "last_audited_at": "2026-11-27T18:19:31Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "25aa87b88bea8b579f6d0374070acbb8773a3e32",
+      "audit_count": 4
     },
     {
       "id": "frappe-scheduling",
@@ -51,10 +51,10 @@
         "ism-frappe/ism/ism/doctype/equipment_tag"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "last_audited_at": "2026-11-26T13:08:38Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "fa2d35af60758abf514abc40194a0fbc4d76025d",
-      "audit_count": 2
+      "last_audited_at": "2026-11-27T18:37:01Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "3eb6f81188bf7821c50b99e8f82cd694ac3f8e0c",
+      "audit_count": 3
     },
     {
       "id": "frappe-parts-inventory",
@@ -96,10 +96,10 @@
         "ism-frappe/ism/ism/doctype/shop_health_snapshot"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "last_audited_at": "2026-11-26T13:06:57Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "285207ad82a194469970ab18b131146a7b5a6a1a",
-      "audit_count": 2
+      "last_audited_at": "2026-11-27T18:33:33Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "3eb6f81188bf7821c50b99e8f82cd694ac3f8e0c",
+      "audit_count": 3
     },
     {
       "id": "frappe-portal-booking",
@@ -119,10 +119,10 @@
         "ism-frappe/ism/ism/doctype/portal_otp_challenge"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
-      "last_audited_at": "2026-11-26T12:19:33Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "42e123888181d10f2a79f3cab70af0751d31fb2d",
-      "audit_count": 2
+      "last_audited_at": "2026-11-27T18:07:08Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "42f2a0ec53378533017466fd05abde3660964481",
+      "audit_count": 3
     },
     {
       "id": "frappe-payments-comms",
@@ -143,10 +143,10 @@
         "ism-frappe/ism/ism/doctype/sms_opt_out"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "last_audited_at": "2026-11-26T12:52:00Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "42bf63202c8e5b6636cfab9ddd255c6deddf9c5d",
-      "audit_count": 2
+      "last_audited_at": "2026-11-27T18:22:47Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "25aa87b88bea8b579f6d0374070acbb8773a3e32",
+      "audit_count": 3
     },
     {
       "id": "frappe-agent-facade",
@@ -170,10 +170,10 @@
         "ism-frappe/ism/utils"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_mcp_protocol,ism.tests.test_auth_and_roles,ism.tests.test_tech_execution_and_isolation,ism.tests.test_monitoring_cockpit",
-      "last_audited_at": "2026-11-26T12:15:11Z",
-      "last_audited_run": "run-004",
-      "last_audited_commit": "5992ce8435daf557d4543c7918ad864cf19e029d",
-      "audit_count": 3
+      "last_audited_at": "2026-11-27T17:35:54Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "c9a9c0486f99a510fae40d28ba5993cc847fb75a",
+      "audit_count": 4
     },
     {
       "id": "frappe-frontend-spas",
@@ -210,10 +210,10 @@
         "ism-frappe/ism/setup.py"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "last_audited_at": "2026-11-25T09:42:27Z",
-      "last_audited_run": "run-003",
-      "last_audited_commit": "f3a26659c5a88e4509a9a17201ee069a2633888d",
-      "audit_count": 1
+      "last_audited_at": "2026-11-27T17:32:45Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "c9a9c0486f99a510fae40d28ba5993cc847fb75a",
+      "audit_count": 2
     },
     {
       "id": "agent-os-core",
@@ -228,10 +228,10 @@
         "ism-agent-os/tests"
       ],
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
-      "last_audited_at": "2026-11-25T09:08:56Z",
-      "last_audited_run": "run-003",
-      "last_audited_commit": "cbe95f3d57fde29feeace246f24550786dd993e6",
-      "audit_count": 1
+      "last_audited_at": "2026-11-27T18:01:58Z",
+      "last_audited_run": "run-005",
+      "last_audited_commit": "42f2a0ec53378533017466fd05abde3660964481",
+      "audit_count": 2
     },
     {
       "id": "agent-os-skills-evals",

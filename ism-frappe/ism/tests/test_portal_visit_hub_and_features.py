@@ -1392,3 +1392,97 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			elif hasattr(frappe.local, "cookie_manager"):
 				delattr(frappe.local, "cookie_manager")
 			self._track_session_artifacts(phone_e164="+14165550298", ro_name=ro.name)
+
+	def test_defensive_vault_purge_persists_across_permission_error_rollback(self):
+		"""CH-496: Defensive PIN and Phone Key purges commit before throwing PermissionError so rollback cannot restore ciphertext."""
+		from frappe.utils.password import get_decrypted_password
+
+		from ism.portal.phone_key_vault import (
+			get_ro_phone_key_for_staff,
+			get_schedule_entry_phone_key_for_staff,
+			submit_ro_phone_key,
+			submit_schedule_entry_phone_key,
+		)
+		from ism.portal.pin_vault import (
+			get_schedule_entry_pin_for_staff,
+			submit_schedule_entry_pin,
+		)
+
+		frappe.set_user("Administrator")
+		cust = self.create_test_customer(mobile_no="+14165550299")
+		veh = self.create_test_vehicle(
+			customer=cust.name,
+			manufacturer="Tesla",
+			model="Model Y",
+			vin="5YJYGDEE9MF000496",
+		)
+		ro = self.create_test_repair_order(
+			customer=cust.name,
+			vehicle=veh.name,
+			status="Checked In",
+		)
+		se = self.create_test_schedule_entry(
+			customer=cust.name,
+			vehicle=veh.name,
+			scheduled_date=add_days(nowdate(), 4),
+			scheduled_time="10:00:00",
+			estimated_duration=60,
+			status="Scheduled",
+			provisional_vehicle_model="Tesla Model Y",
+		)
+
+		submit_ro_pin(ro.name, "4829", actor_label="Customer Portal")
+		submit_ro_phone_key(ro.name, "https://ts.la/key/ro496test", actor_label="Customer Portal")
+		submit_schedule_entry_pin(se.name, "7315", actor_label="Customer Portal")
+		submit_schedule_entry_phone_key(se.name, "https://ts.la/key/se496test", actor_label="Customer Portal")
+
+		# Simulate closed/cancelled state with residual __Auth ciphertext (bypassing on_update hook)
+		frappe.db.set_value("Repair Order", ro.name, "status", "Closed / Released", update_modified=False)
+		frappe.db.set_value("Schedule Entry", se.name, "status", "Cancelled", update_modified=False)
+		# Test-only commit establishing baseline before PermissionError rollback assertion (CH-496)
+		frappe.db.commit()  # nosemgrep
+
+		prev_in_test = getattr(frappe.flags, "in_test", False)
+		frappe.flags.in_test = False
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				get_ro_pin_for_staff(ro.name)
+			frappe.db.rollback()
+
+			with self.assertRaises(frappe.PermissionError):
+				get_ro_phone_key_for_staff(ro.name)
+			frappe.db.rollback()
+
+			with self.assertRaises(frappe.PermissionError):
+				get_schedule_entry_pin_for_staff(se.name)
+			frappe.db.rollback()
+
+			with self.assertRaises(frappe.PermissionError):
+				get_schedule_entry_phone_key_for_staff(se.name)
+			frappe.db.rollback()
+		finally:
+			frappe.flags.in_test = prev_in_test
+
+		# All 4 __Auth ciphertexts must remain permanently deleted after simulated request rollback
+		self.assertIsNone(
+			get_decrypted_password("Repair Order", ro.name, fieldname="pin_to_drive_encrypted", raise_exception=False)
+		)
+		self.assertIsNone(
+			get_decrypted_password(
+				"Repair Order", ro.name, fieldname="tesla_phone_key_encrypted", raise_exception=False
+			)
+		)
+		self.assertIsNone(
+			get_decrypted_password(
+				"Schedule Entry", se.name, fieldname="pin_to_drive_encrypted", raise_exception=False
+			)
+		)
+		self.assertIsNone(
+			get_decrypted_password(
+				"Schedule Entry", se.name, fieldname="tesla_phone_key_encrypted", raise_exception=False
+			)
+		)
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "pin_to_drive_status"), PIN_STATUS_PURGED)
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_status"), "Released")
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "pin_to_drive_status"), PIN_STATUS_PURGED)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "tesla_phone_key_status"), "Purged")

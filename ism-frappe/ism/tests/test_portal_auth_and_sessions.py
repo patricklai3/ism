@@ -805,3 +805,222 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		self.assertTrue(any("portal_invoice_pdf_rl" in pat for pat in attempted_patterns))
 		mock_logger.assert_called_with("ism.portal.auth")
 		self.assertEqual(mock_logger.return_value.warning.call_count, 3)
+
+	def test_portal_kill_switch_enforced_across_auth_api_and_ssr_with_demo_override(self):
+		"""CH-494: enable_customer_portal=0 blocks portal auth, API, and SSR routes while bootstrap degrades cleanly."""
+		import ism.api.portal as portal_api
+		from ism.portal.auth import assert_portal_enabled
+		from ism.templates.pages.quote_approval import get_context as get_quote_approval_context
+		from ism.www.portal import get_context as get_portal_page_context
+
+		phone = "+14165550194"
+		customer = self.create_test_customer(mobile_no=phone)
+		sess = issue_portal_session(
+			auth_method="sms_otp",
+			scope_type="customer",
+			customer=customer.name,
+			phone_e164=phone,
+			set_response_cookie=False,
+		)
+		self._track_session(sess.session_id)
+		self._attach_request_cookie(sess.cookie_value)
+
+		self._save_settings({"enable_customer_portal": 0})
+		frappe.set_user("Guest")
+
+		with self.assertRaises(frappe.PermissionError):
+			assert_portal_enabled()
+		with self.assertRaises(frappe.PermissionError):
+			require_portal_session(touch=False)
+		with self.assertRaises(frappe.PermissionError):
+			portal_api.exchange_portal_link(token="any-token")
+		with self.assertRaises(frappe.PermissionError):
+			portal_api.request_login_otp(phone=phone)
+		with self.assertRaises(frappe.PermissionError):
+			portal_api.verify_login_otp(challenge_id="any-chal", code="123456")
+		with self.assertRaises(frappe.PermissionError):
+			get_portal_page_context(frappe._dict())
+		with self.assertRaises(frappe.PermissionError):
+			get_quote_approval_context(frappe._dict())
+
+		# get_portal_bootstrap short-circuits to unauthenticated branding (never leaks hub)
+		boot = portal_api.get_portal_bootstrap()
+		self.assertFalse(boot["authenticated"])
+		self.assertNotIn("hub", boot)
+		self.assertFalse(boot["shop"]["portal_enabled"])
+
+		# Demo mode overrides enable_customer_portal=0
+		with patch("ism.portal.auth.is_demo_mode", return_value=True):
+			assert_portal_enabled()
+			self.assertTrue(get_public_portal_branding()["portal_enabled"])
+
+	def test_unknown_phone_otp_lockout_and_opt_out_parity(self):
+		"""CH-495: Unknown phones mirror known-phone LOCKED_OUT and OPTED_OUT responses without enumeration."""
+		known_phone = "+14165550195"
+		unknown_phone = "+14165550196"
+		self.create_test_customer(mobile_no=known_phone)
+		self.addCleanup(self._track_otp_artifacts, known_phone)
+
+		self._save_settings({"otp_max_verify_attempts": 2, "otp_lockout_seconds": 600})
+		frappe.set_user("Guest")
+
+		known_req = request_portal_login_otp(known_phone, client_ip="198.51.100.95")
+		unknown_req = request_portal_login_otp(unknown_phone, client_ip="198.51.100.96")
+		self.assertTrue(known_req["success"])
+		self.assertTrue(unknown_req["success"])
+
+		# Attempt 1: identical INVALID_CODE
+		k_v1 = verify_portal_login_otp(
+			known_req["challenge_id"],
+			"000001",
+			raw_phone=known_phone,
+			client_ip="198.51.100.95",
+			set_response_cookie=False,
+		)
+		u_v1 = verify_portal_login_otp(
+			unknown_req["challenge_id"],
+			"000001",
+			raw_phone=unknown_phone,
+			client_ip="198.51.100.96",
+			set_response_cookie=False,
+		)
+		self.assertEqual(k_v1["error_code"], "INVALID_CODE")
+		self.assertEqual(u_v1["error_code"], "INVALID_CODE")
+		self.assertEqual(set(k_v1.keys()), set(u_v1.keys()))
+
+		# Attempt 2 (max_attempts): identical LOCKED_OUT + locked_until
+		k_v2 = verify_portal_login_otp(
+			known_req["challenge_id"],
+			"000002",
+			raw_phone=known_phone,
+			client_ip="198.51.100.95",
+			set_response_cookie=False,
+		)
+		u_v2 = verify_portal_login_otp(
+			unknown_req["challenge_id"],
+			"000002",
+			raw_phone=unknown_phone,
+			client_ip="198.51.100.96",
+			set_response_cookie=False,
+		)
+		self.assertEqual(k_v2["error_code"], "LOCKED_OUT")
+		self.assertEqual(u_v2["error_code"], "LOCKED_OUT")
+		self.assertTrue(k_v2.get("locked_until"))
+		self.assertTrue(u_v2.get("locked_until"))
+		self.assertEqual(k_v2["error"], u_v2["error"])
+		self.assertEqual(set(k_v2.keys()), set(u_v2.keys()))
+
+		# Subsequent request_portal_login_otp enforces LOCKED_OUT uniformly for both
+		k_locked_req = request_portal_login_otp(known_phone, client_ip="198.51.100.95")
+		u_locked_req = request_portal_login_otp(unknown_phone, client_ip="198.51.100.96")
+		self.assertEqual(k_locked_req["error_code"], "LOCKED_OUT")
+		self.assertEqual(u_locked_req["error_code"], "LOCKED_OUT")
+		self.assertTrue(k_locked_req.get("locked_until"))
+		self.assertTrue(u_locked_req.get("locked_until"))
+		self.assertGreater(u_locked_req["resend_available_in_seconds"], 0)
+		self.assertEqual(set(k_locked_req.keys()), set(u_locked_req.keys()))
+		self.assertEqual(len(get_mock_sms_outbox()), 1)
+
+		# Opt-out parity: fresh known & unknown phones return identical OPTED_OUT shape
+		known_optout = "+14165550197"
+		unknown_optout = "+14165550198"
+		frappe.set_user("Administrator")
+		self.create_test_customer(mobile_no=known_optout)
+		frappe.set_user("Guest")
+		with (
+			patch("ism.portal.auth.is_phone_opted_out", return_value=True),
+			patch("ism.comms.otp.is_phone_opted_out", return_value=True),
+		):
+			k_opt = request_portal_login_otp(known_optout, client_ip="198.51.100.97")
+			u_opt = request_portal_login_otp(unknown_optout, client_ip="198.51.100.98")
+		self.assertFalse(k_opt["success"])
+		self.assertFalse(u_opt["success"])
+		self.assertEqual(k_opt["error_code"], "OPTED_OUT")
+		self.assertEqual(u_opt["error_code"], "OPTED_OUT")
+		self.assertEqual(k_opt["error"], u_opt["error"])
+		self.assertEqual(set(k_opt.keys()), set(u_opt.keys()))
+
+	def test_noop_otp_enforces_fixed_expires_at_and_preserves_remaining_ttl(self):
+		"""CH-1003: Synthetic noop OTP enforces fixed expires_at without extending TTL on failed attempts."""
+		from ism.portal.auth import _PORTAL_NOOP_OTP_PREFIX
+
+		unknown_phone = "+14165550199"
+		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 5, "otp_lockout_seconds": 600})
+		frappe.set_user("Guest")
+
+		t0 = now_datetime()
+		with patch("ism.portal.auth.now_datetime", return_value=t0):
+			req = request_portal_login_otp(unknown_phone, client_ip="198.51.100.99")
+		self.assertTrue(req["success"])
+		challenge_id = req["challenge_id"]
+		noop_key = f"{_PORTAL_NOOP_OTP_PREFIX}:{challenge_id}"
+
+		cache = frappe.cache()
+		marker = cache.get_value(noop_key)
+		self.assertIsInstance(marker, dict)
+		self.assertTrue(marker.get("expires_at"))
+
+		# Failed attempt at t0 + 120s must preserve remaining TTL (~180s), NOT reset to 300s
+		t1 = add_to_date(t0, seconds=120)
+		recorded_ttls: list[int] = []
+		real_set_value = cache.set_value
+
+		def _capture_set_value(key, val, *args, **kwargs):
+			if key == noop_key and "expires_in_sec" in kwargs:
+				recorded_ttls.append(kwargs["expires_in_sec"])
+			return real_set_value(key, val, *args, **kwargs)
+
+		with (
+			patch("ism.portal.auth.now_datetime", return_value=t1),
+			patch.object(cache, "set_value", side_effect=_capture_set_value),
+			patch("ism.portal.auth._cache_or_none", return_value=cache),
+		):
+			v1 = verify_portal_login_otp(
+				challenge_id,
+				"000001",
+				raw_phone=unknown_phone,
+				client_ip="198.51.100.99",
+				set_response_cookie=False,
+			)
+		self.assertFalse(v1["verified"])
+		self.assertEqual(v1["error_code"], "INVALID_CODE")
+		self.assertEqual(len(recorded_ttls), 1)
+		self.assertLessEqual(recorded_ttls[0], 180)
+		self.assertGreaterEqual(recorded_ttls[0], 178)
+
+		# After expires_at (t0 + 301s), Pending noop marker is rejected and deleted from cache
+		t_expired = add_to_date(t0, seconds=301)
+		with patch("ism.portal.auth.now_datetime", return_value=t_expired):
+			v_exp = verify_portal_login_otp(
+				challenge_id,
+				"000002",
+				raw_phone=unknown_phone,
+				client_ip="198.51.100.99",
+				set_response_cookie=False,
+			)
+		self.assertFalse(v_exp["verified"])
+		self.assertEqual(v_exp["error_code"], "INVALID_CODE")
+		self.assertIsNone(cache.get_value(noop_key))
+
+		# Locked noop marker still returns LOCKED_OUT even after expires_at (parity with comms/otp.py)
+		locked_phone = "+14165550193"
+		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 1, "otp_lockout_seconds": 600})
+		with patch("ism.portal.auth.now_datetime", return_value=t0):
+			req_lock = request_portal_login_otp(locked_phone, client_ip="198.51.100.93")
+			v_lock = verify_portal_login_otp(
+				req_lock["challenge_id"],
+				"000001",
+				raw_phone=locked_phone,
+				client_ip="198.51.100.93",
+				set_response_cookie=False,
+			)
+		self.assertEqual(v_lock["error_code"], "LOCKED_OUT")
+		with patch("ism.portal.auth.now_datetime", return_value=t_expired):
+			v_lock_after_exp = verify_portal_login_otp(
+				req_lock["challenge_id"],
+				"000002",
+				raw_phone=locked_phone,
+				client_ip="198.51.100.93",
+				set_response_cookie=False,
+			)
+		self.assertEqual(v_lock_after_exp["error_code"], "LOCKED_OUT")

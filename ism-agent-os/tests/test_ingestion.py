@@ -249,6 +249,16 @@ class TestTeslaManualParser(unittest.TestCase):
 			"Model X Mar 2021 - May 2025",
 		)
 
+	def test_ingest_from_url_returns_failure_without_importing_blank_package(self) -> None:
+		mock_client = MagicMock()
+		failure = {"success": False, "error": "Service manual fetch failed"}
+		mock_client.fetch_tesla_procedure.return_value = failure
+		parser = TeslaManualParser(client=mock_client)
+
+		res = parser.ingest_from_url("https://service.tesla.com/docs/Model3/ServiceManual/en-us/GUID-FAIL.html")
+		self.assertEqual(res, failure)
+		mock_client.import_tesla_procedure.assert_not_called()
+
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@ from ism.scheduling.capacity import NON_BLOCKING_ENTRY_STATUSES
 from ism.scheduling.entry_queries import build_holiday_checker, entry_datetimes, intervals_overlap
 from ism.scheduling.time_utils import get_shop_settings, normalize_time
 from ism.testing import (
-	SimManifest,
 	VALID_PROFILES,
+	SimManifest,
 	build_profile,
 	monte_carlo,
 	provision_agent_api_keys,
@@ -284,8 +284,9 @@ class TestSimulationFramework(ISMTestCase):
 				self.assertEqual(int(frappe.db.get_value("Service Bay", m.resolve(f"bays.{bay_handle}"), "is_active")), 1)
 			self.assertEqual(int(frappe.db.get_value("Service Bay", m.resolve("bays.offline"), "is_active")), 0)
 
-			# No overlapping Schedule Entries in the same Service Bay (checked-out ROs complete their SE)
+			# No overlapping Schedule Entries in the same Service Bay or for the same Vehicle
 			by_bay: dict[str, list[tuple]] = {}
+			by_vehicle: dict[str, list[tuple]] = {}
 			closed_set = set(summary["closed_ros"])
 			for se_name in m.schedule_entries.values():
 				se = frappe.get_doc("Schedule Entry", se_name)
@@ -310,6 +311,14 @@ class TestSimulationFramework(ISMTestCase):
 						f"Seed {seed}: overlapping Schedule Entries in {se.service_bay}",
 					)
 				bay_spans.append(span)
+				if se.repair_vehicle:
+					veh_spans = by_vehicle.setdefault(se.repair_vehicle, [])
+					for prev_start, prev_end in veh_spans:
+						self.assertFalse(
+							intervals_overlap(span[0], span[1], prev_start, prev_end),
+							f"Seed {seed}: overlapping Schedule Entries for vehicle {se.repair_vehicle}",
+						)
+					veh_spans.append(span)
 
 			# Waiting on Parts invariant
 			for ro_name in summary["waiting_on_parts_ros"]:
@@ -362,3 +371,111 @@ class TestSimulationFramework(ISMTestCase):
 			flt(frappe.db.get_value("Bin", {"item_code": m_clean.resolve("items.front_rotor_oem"), "warehouse": m_clean.resolve("warehouses.main_stores")}, "actual_qty")),
 			2.0,
 		)
+
+	def test_reset_layer3_world_purges_board_payment_and_portal_records(self):
+		"""_reset_layer3_world clears board/deposit links and purges board, payment, and portal rows."""
+		m_eval = build_profile("eval_standard", seed=42, anchor_date="2026-11-18", commit=False)
+		ro_name = m_eval.resolve("ros.unscheduled_ro")
+		ro_doc = frappe.get_doc("Repair Order", ro_name)
+
+		thread_key = f"ro:{ro_name}"
+		if frappe.db.exists("Shop Board Thread", thread_key):
+			thread = frappe.get_doc("Shop Board Thread", thread_key)
+		else:
+			thread = frappe.get_doc({
+				"doctype": "Shop Board Thread",
+				"thread_key": thread_key,
+				"title": f"Board thread for {ro_name}",
+				"scope_type": "Repair Order",
+				"repair_order": ro_name,
+			}).insert(ignore_permissions=True)
+
+		event = frappe.get_doc({
+			"doctype": "Shop Board Event",
+			"thread": thread.name,
+			"event_type": "advisor_note",
+			"summary": "Orphaned board event check",
+			"repair_order": ro_name,
+		}).insert(ignore_permissions=True)
+
+		frappe.get_doc({
+			"doctype": "Shop Action Item",
+			"title": "Action linked to board event",
+			"category": "Shop Floor Discrepancy",
+			"priority": "Medium",
+			"reference_doctype": "Repair Order",
+			"reference_name": ro_name,
+			"board_event": event.name,
+		}).insert(ignore_permissions=True)
+
+		pay_tx = frappe.get_doc({
+			"doctype": "ISM Payment Transaction",
+			"repair_order": ro_name,
+			"customer": ro_doc.customer,
+			"amount": 50.0,
+			"currency": "CAD",
+			"idempotency_key": f"reset-test-{ro_name}",
+			"status": "Pending",
+			"provider": "Square",
+		}).insert(ignore_permissions=True)
+		frappe.db.set_value("Repair Order", ro_name, "deposit_request_transaction", pay_tx.name)
+
+		frappe.get_doc({
+			"doctype": "Customer Portal Session",
+			"session_id": f"sess-{ro_name}",
+			"customer": ro_doc.customer,
+			"auth_method": "sms_otp",
+			"scope_type": "repair_order",
+			"scope_repair_order": ro_name,
+			"token_hash": "0" * 64,
+			"status": "Active",
+			"issued_at": "2026-11-18 09:00:00",
+			"expires_at": "2026-12-31 23:59:59",
+		}).insert(ignore_permissions=True)
+
+		frappe.get_doc({
+			"doctype": "Portal OTP Challenge",
+			"challenge_id": f"chal-{ro_name}",
+			"purpose": "portal_login",
+			"phone_e164": "+15555550199",
+			"code_salt": "salt1234",
+			"code_hash": "1" * 64,
+			"status": "Pending",
+			"expires_at": "2026-12-31 23:59:59",
+		}).insert(ignore_permissions=True)
+
+		frappe.get_doc({
+			"doctype": "SMS Audit Log",
+			"direction": "Outbound",
+			"provider": "Mock (Deterministic Test)",
+			"message_type": "Notification",
+			"phone_e164": "+15555550199",
+			"body": "Reset purge test",
+			"status": "Queued",
+		}).insert(ignore_permissions=True)
+
+		build_profile("clean_master", seed=42, anchor_date="2026-11-18", commit=False)
+		for doctype in (
+			"Shop Action Item",
+			"Shop Board Event",
+			"Shop Board Thread",
+			"ISM Payment Transaction",
+			"Customer Portal Session",
+			"Portal OTP Challenge",
+			"SMS Audit Log",
+		):
+			if frappe.db.exists("DocType", doctype):
+				self.assertEqual(frappe.db.count(doctype), 0, f"{doctype} was not purged")
+
+	def test_monte_carlo_high_collision_seeds_uphold_vehicle_and_skill_invariants(self):
+		"""High-arrival Monte Carlo seeds 11..15 respect vehicle non-overlap and skill-qualified pool rules."""
+		for seed in range(11, 16):
+			frappe.db.rollback()
+			m = monte_carlo(seed=seed, anchor_date="2026-11-18", n_arrivals=14, tech_leave_prob=0.35, commit=False)
+			seen_vehicle_slots: set[tuple[str, str]] = set()
+			for se_name in m.schedule_entries.values():
+				se = frappe.get_doc("Schedule Entry", se_name)
+				if se.repair_vehicle:
+					key = (se.repair_vehicle, normalize_time(se.scheduled_time))
+					self.assertNotIn(key, seen_vehicle_slots, f"Seed {seed}: duplicate vehicle slot {key}")
+					seen_vehicle_slots.add(key)

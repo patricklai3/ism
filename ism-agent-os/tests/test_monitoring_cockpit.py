@@ -417,6 +417,39 @@ class TestMonitoringTriageAndGauges(unittest.TestCase):
 		view_tech = build_cockpit_view(snap_tech)
 		self.assertEqual(view_tech["capacity"]["bottleneck"], "Tech-Bound")
 
+	def test_tz_aware_iso_timestamps_and_partial_break_settings_do_not_crash(self) -> None:
+		snap = _base_snapshot()
+		snap["data"]["server_now"] = "2026-11-17T10:00:00Z"
+		snap["data"]["settings"]["break_start"] = "invalid"
+		snap["data"]["settings"]["break_end"] = "12:30:00"
+		snap["data"]["action_items"] = [
+			{
+				"dedup_key": "K-TZ",
+				"status": "Open",
+				"source": "Manual",
+				"snoozed_until": "2026-11-17T12:00:00+00:00",
+			}
+		]
+		snap["data"]["active_repair_orders"] = [
+			{
+				"name": "RO-TZ",
+				"customer": "Cust TZ",
+				"vehicle": "Model 3",
+				"status": "Pending Authorization",
+				"approval_status": "Pending Approval",
+				"approval_sent_at": "2026-11-17T07:00:00Z",
+				"grand_total": 500.0,
+				"parts_summary": {},
+				"desk_url": "http://localhost:8000/app/repair-order/RO-TZ",
+			}
+		]
+
+		view = build_cockpit_view(snap)
+		self.assertEqual(view["date"], "2026-11-17")
+		self.assertIsNone(view["swimlane"]["break_band"])
+		self.assertGreaterEqual(view["capacity"]["free_bay_hours"], 8.0)
+		self.assertTrue(any(item.get("dedup_key") == "quote_cold:RO-TZ" for item in view["action_queue"]))
+
 
 class TestCockpitCLI(unittest.TestCase):
 	def test_cli_validation_for_monitoring_commands(self) -> None:

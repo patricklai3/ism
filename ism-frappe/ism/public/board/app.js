@@ -1073,12 +1073,13 @@ async function refreshThreadList(statusOverride = null) {
 }
 
 async function handleDismissActionCard({ action_item, event_name }) {
+	const targetThreadKey = state.activeThreadKey;
 	try {
 		const res = await updateBoardActionCard({
 			action_item,
 			action: "dismiss",
 		});
-		if (event_name) {
+		if (event_name && targetThreadKey === state.activeThreadKey) {
 			mergeEvents([
 				{
 					name: event_name,
@@ -1231,17 +1232,25 @@ function init() {
 			bay_id: state.activeThread ? state.activeThread.bay : null,
 			tech_id: boot.tech_id || null,
 		}),
-		onCaptureSent: (res) => {
+		onCaptureSent: (res, payload) => {
+			const targetThreadKey =
+				(payload && payload.thread_key) || (res && res.thread && res.thread.thread_key) || null;
 			if (res && res.thread) {
-				state.activeThread = res.thread;
 				upsertThreadSummary(res.thread);
-				renderAndonHeader();
+				if (targetThreadKey && targetThreadKey === state.activeThreadKey) {
+					state.activeThread = res.thread;
+					renderAndonHeader();
+				}
 			}
-			if (res && res.event) {
+			if (res && res.event && targetThreadKey && targetThreadKey === state.activeThreadKey) {
 				mergeEvents([res.event]);
 				renderTimeline({ scrollToBottom: true });
 			}
 			if (res && res.ai_enqueued) {
+				if (!targetThreadKey || targetThreadKey !== state.activeThreadKey) {
+					refreshActionFeed();
+					return;
+				}
 				const aiInfo = res.ai_enqueue_info || {};
 				const evStatus = res.event && res.event.ai_status ? res.event.ai_status : null;
 				const syncDone = Boolean(
@@ -1261,7 +1270,12 @@ function init() {
 				}
 				const prevCount = state.events.length;
 				syncThreadDelta().then(() => {
-					if (state.events.length > prevCount && evStatus !== "FAILED" && el.aiStatusBar) {
+					if (
+						targetThreadKey === state.activeThreadKey &&
+						state.events.length > prevCount &&
+						evStatus !== "FAILED" &&
+						el.aiStatusBar
+					) {
 						el.aiStatusBar.classList.add("is-hidden");
 					}
 					refreshActionFeed();

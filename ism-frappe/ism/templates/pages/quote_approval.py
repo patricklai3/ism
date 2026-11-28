@@ -7,7 +7,11 @@ import frappe
 from frappe import _
 
 from ism.api.approval import get_public_quote_approval
-from ism.portal.auth import exchange_ro_approval_token, get_public_portal_branding
+from ism.portal.auth import (
+	assert_portal_enabled,
+	exchange_ro_approval_token,
+	get_public_portal_branding,
+)
 from ism.utils.web_security import (
 	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
@@ -18,6 +22,7 @@ no_cache = 1
 
 
 def get_context(context):
+	assert_portal_enabled()
 	context.no_cache = 1
 	context.show_sidebar = False
 	context.full_width = True
@@ -26,17 +31,6 @@ def get_context(context):
 	raw_token = frappe.form_dict.get("token")
 	token = raw_token.strip() if isinstance(raw_token, str) else ""
 
-	try:
-		res = get_public_quote_approval(token)
-	except frappe.ValidationError as exc:
-		res = {"valid": False, "error": str(exc) or _("Invalid or missing approval token.")}
-	except Exception:
-		frappe.log_error(
-			title="Quote Approval Portal Load Error",
-			message=frappe.get_traceback(),
-		)
-		res = {"valid": False, "error": _("Unable to load repair estimate authorization at this time.")}
-
 	csrf_token = frappe.sessions.get_csrf_token()
 	branding = get_public_portal_branding()
 
@@ -44,14 +38,12 @@ def get_context(context):
 	active_ro: str | None = None
 	token_error: str | None = None
 
-	if res.get("valid") and token:
-		ro_info = res.get("repair_order") or {}
-		active_ro = ro_info.get("name") or None
+	if token:
 		try:
 			exchange = exchange_ro_approval_token(token, set_response_cookie=True)
 			if exchange.get("valid"):
 				authenticated = True
-				active_ro = exchange.get("repair_order") or active_ro
+				active_ro = exchange.get("repair_order") or None
 				if not getattr(frappe.flags, "in_test", False):
 					frappe.db.commit()
 			else:
@@ -65,7 +57,28 @@ def get_context(context):
 			)
 			token_error = _("Unable to start your portal session right now.")
 	else:
-		token_error = res.get("error") or _("This estimate link is invalid or has expired.")
+		token_error = _("Invalid or missing approval token.")
+
+	if authenticated:
+		try:
+			res = get_public_quote_approval(token)
+			if res.get("valid"):
+				ro_info = res.get("repair_order") or {}
+				active_ro = active_ro or ro_info.get("name") or None
+			else:
+				token_error = res.get("error") or _("This estimate link is invalid or has expired.")
+		except (frappe.ValidationError, frappe.TooManyRequestsError) as exc:
+			token_error = str(exc) or _("Invalid or missing approval token.")
+			res = {"valid": False, "error": token_error}
+		except Exception:
+			frappe.log_error(
+				title="Quote Approval Portal Load Error",
+				message=frappe.get_traceback(),
+			)
+			token_error = _("Unable to load repair estimate authorization at this time.")
+			res = {"valid": False, "error": token_error}
+	else:
+		res = {"valid": False, "error": token_error}
 
 	context.token = token
 	context.approval_data = res

@@ -608,19 +608,31 @@ def verify_sms_otp(
 				error_code="PHONE_MISMATCH",
 			)
 
-	row_names = list(
-		frappe.db.sql_list(
-			"""
-			SELECT name
-			FROM `tabPortal OTP Challenge`
-			WHERE challenge_id = %s
-			LIMIT 1
-			FOR UPDATE
-			""",
-			(clean_challenge_id,),
-		)
+	rows = frappe.db.sql(
+		"""
+		SELECT
+			name,
+			challenge_id,
+			status,
+			purpose,
+			phone_e164,
+			code_salt,
+			code_hash,
+			attempts,
+			max_attempts,
+			expires_at,
+			locked_until,
+			verified_at,
+			consumed_at
+		FROM `tabPortal OTP Challenge`
+		WHERE challenge_id = %s
+		LIMIT 1
+		FOR UPDATE
+		""",
+		(clean_challenge_id,),
+		as_dict=True,
 	)
-	if not row_names:
+	if not rows:
 		return OTPVerifyResult(
 			verified=False,
 			challenge_id=clean_challenge_id,
@@ -628,7 +640,7 @@ def verify_sms_otp(
 			error_code="NOT_FOUND",
 		)
 
-	doc = frappe.get_doc("Portal OTP Challenge", row_names[0])
+	doc = rows[0]
 
 	if doc.status != "Pending":
 		status_error_map = {
@@ -792,19 +804,31 @@ def consume_verified_otp_challenge(
 				error_code="PHONE_MISMATCH",
 			)
 
-	row_names = list(
-		frappe.db.sql_list(
-			"""
-			SELECT name
-			FROM `tabPortal OTP Challenge`
-			WHERE challenge_id = %s
-			LIMIT 1
-			FOR UPDATE
-			""",
-			(clean_challenge_id,),
-		)
+	rows = frappe.db.sql(
+		"""
+		SELECT
+			name,
+			challenge_id,
+			status,
+			purpose,
+			phone_e164,
+			code_salt,
+			code_hash,
+			attempts,
+			max_attempts,
+			expires_at,
+			locked_until,
+			verified_at,
+			consumed_at
+		FROM `tabPortal OTP Challenge`
+		WHERE challenge_id = %s
+		LIMIT 1
+		FOR UPDATE
+		""",
+		(clean_challenge_id,),
+		as_dict=True,
 	)
-	if not row_names:
+	if not rows:
 		return OTPVerifyResult(
 			verified=False,
 			challenge_id=clean_challenge_id,
@@ -812,7 +836,7 @@ def consume_verified_otp_challenge(
 			error_code="NOT_FOUND",
 		)
 
-	doc = frappe.get_doc("Portal OTP Challenge", row_names[0])
+	doc = rows[0]
 
 	if doc.status != "Verified":
 		return OTPVerifyResult(

@@ -21,6 +21,9 @@ const state = {
 let debounceTimer = null;
 let toastTimer = null;
 let fallbackTimer = null;
+let dashboardLoadSeq = 0;
+let pendingDashboardReload = false;
+let pendingDashboardSilent = true;
 
 function esc(value) {
   return String(value == null ? "" : value)
@@ -948,18 +951,30 @@ function renderAll(view) {
 }
 
 async function loadDashboard({ silent = false } = {}) {
-  if (state.loading) return;
+  const seq = ++dashboardLoadSeq;
+  const requestedDate = state.selectedDate || "";
+  if (state.loading) {
+    pendingDashboardReload = true;
+    if (!silent) pendingDashboardSilent = false;
+    return;
+  }
   state.loading = true;
+  pendingDashboardReload = false;
+  pendingDashboardSilent = true;
   const refreshBtn = document.getElementById("refreshBtn");
   if (refreshBtn && !silent) refreshBtn.disabled = true;
 
   try {
     const [dashboard] = await Promise.all([
       apiGet("ism.api.board.get_cockpit_dashboard", {
-        date: state.selectedDate || undefined,
+        date: requestedDate || undefined,
       }),
       fetchSuppressedActionItems(),
     ]);
+
+    if (seq !== dashboardLoadSeq || requestedDate !== (state.selectedDate || "")) {
+      return;
+    }
 
     if (!dashboard || dashboard.ok === false) {
       throw new Error(
@@ -971,10 +986,18 @@ async function loadDashboard({ silent = false } = {}) {
     state.lastFetchedAt = Date.now();
     renderAll(dashboard);
   } catch (err) {
-    showError(`Cockpit refresh error: ${err && err.message ? err.message : String(err)}`);
+    if (seq === dashboardLoadSeq && requestedDate === (state.selectedDate || "")) {
+      showError(`Cockpit refresh error: ${err && err.message ? err.message : String(err)}`);
+    }
   } finally {
     state.loading = false;
     if (refreshBtn) refreshBtn.disabled = false;
+    if (pendingDashboardReload || requestedDate !== (state.selectedDate || "")) {
+      const nextSilent = pendingDashboardReload ? pendingDashboardSilent : false;
+      pendingDashboardReload = false;
+      pendingDashboardSilent = true;
+      loadDashboard({ silent: nextSilent });
+    }
   }
 }
 

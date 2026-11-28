@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import random
-from typing import Any, Optional
+from typing import Any
 
 import frappe
 from frappe.utils import flt
@@ -16,6 +16,7 @@ from ism.api.scheduling import get_available_bays
 from ism.api.technician_availability import get_technician_pool_availability
 from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
 from ism.scheduling.capacity import get_required_tags_for_packages
+from ism.scheduling.skills import get_required_skills_for_packages
 from ism.testing.builder import SimContext, _normalize_anchor_date
 from ism.testing.catalog import PACKAGE_EQUIPMENT_TAGS
 from ism.testing.manifest import SimManifest
@@ -66,7 +67,7 @@ _SLOT_TIMES: tuple[str, ...] = (
 )
 
 
-def _required_tags_for_packages(packages: list[str], manifest: Optional[SimManifest] = None) -> list[str]:
+def _required_tags_for_packages(packages: list[str], manifest: SimManifest | None = None) -> list[str]:
 	if manifest is not None:
 		pkg_names = [manifest.packages[p] for p in packages if p in manifest.packages]
 		if pkg_names:
@@ -79,6 +80,16 @@ def _required_tags_for_packages(packages: list[str], manifest: Optional[SimManif
 			if tag not in tags:
 				tags.append(tag)
 	return tags
+
+
+def _required_skills_for_packages(
+	packages: list[str], manifest: SimManifest | None = None
+) -> list[tuple[str, int]]:
+	if manifest is not None:
+		pkg_names = [manifest.packages[p] for p in packages if p in manifest.packages]
+		if pkg_names:
+			return get_required_skills_for_packages(pkg_names)
+	return []
 
 
 def _snapshot_bay_states(manifest: SimManifest) -> dict[str, int]:
@@ -133,17 +144,24 @@ def _find_slot_and_conflict(
 	rng: random.Random,
 	techs_on_leave: list[str],
 	occupied_tech_slots: set[tuple[str, str]],
-) -> tuple[Optional[str], Optional[str], Optional[str], bool]:
-	"""Choose a valid bay/time slot on target_date and detect bay/tech conflicts."""
+	veh_handle: str | None = None,
+	occupied_vehicle_slots: set[tuple[str, str]] | None = None,
+) -> tuple[str | None, str | None, str | None, bool]:
+	"""Choose a valid bay/time slot on target_date and detect bay/tech/vehicle conflicts."""
 	req_tags = _required_tags_for_packages(packages, manifest=ctx.manifest)
+	req_skills = _required_skills_for_packages(packages, manifest=ctx.manifest)
 	candidate_slots = list(_SLOT_TIMES)
 	rng.shuffle(candidate_slots)
 
 	had_conflict = False
-	chosen_bay: Optional[str] = None
-	chosen_time: Optional[str] = None
+	chosen_bay: str | None = None
+	chosen_time: str | None = None
 
 	for idx, slot_time in enumerate(candidate_slots):
+		if veh_handle and occupied_vehicle_slots is not None and (veh_handle, slot_time) in occupied_vehicle_slots:
+			had_conflict = True
+			continue
+
 		avail_bays = get_available_bays(
 			date=target_date,
 			start_time=slot_time,
@@ -154,6 +172,7 @@ def _find_slot_and_conflict(
 			date=target_date,
 			start_time=slot_time,
 			duration_minutes=60,
+			required_skills=req_skills or None,
 		)
 		if avail_bays and pool.get("is_available"):
 			# Pick deterministically among currently free capable bays; note if first random slot was congested.
@@ -168,6 +187,9 @@ def _find_slot_and_conflict(
 
 	if not chosen_bay or not chosen_time:
 		return None, None, None, had_conflict
+
+	if veh_handle and occupied_vehicle_slots is not None:
+		occupied_vehicle_slots.add((veh_handle, chosen_time))
 
 	on_duty_handles = [t for t in _ACTIVE_TECH_HANDLES if t not in techs_on_leave]
 	free_handles = [t for t in on_duty_handles if (t, chosen_time) not in occupied_tech_slots]
@@ -269,7 +291,7 @@ def _checkout_ro(
 	ro.park_vehicle()
 	ro.reload()
 
-	remaining = flt(ro.outstanding_amount, 2)
+	remaining = flt(ro.get_checkout_preview().get("remaining_balance"), 2) if wants_split_tender else flt(ro.outstanding_amount, 2)
 	odo_out = int(odo_in) + 12
 
 	if wants_split_tender and remaining >= 2.0:
@@ -307,8 +329,8 @@ def _checkout_ro(
 def monte_carlo(
 	seed: int,
 	*,
-	anchor_date: Optional[str] = None,
-	n_arrivals: Optional[int] = None,
+	anchor_date: str | None = None,
+	n_arrivals: int | None = None,
 	walk_in_prob: float = 0.35,
 	stockout_prob: float = 0.25,
 	supplement_prob: float = 0.30,
@@ -357,6 +379,7 @@ def monte_carlo(
 	closed_ros: list[str] = []
 	walk_in_ros: list[str] = []
 	occupied_tech_slots: set[tuple[str, str]] = set()
+	occupied_vehicle_slots: set[tuple[str, str]] = set()
 
 	try:
 		for bay_handle in _ACTIVE_BAY_HANDLES:
@@ -468,6 +491,8 @@ def monte_carlo(
 				rng=rng,
 				techs_on_leave=techs_on_leave,
 				occupied_tech_slots=occupied_tech_slots,
+				veh_handle=veh_handle,
+				occupied_vehicle_slots=occupied_vehicle_slots,
 			)
 			if not bay_name or not slot_time or not tech_handle:
 				unscheduled_ros.append(ro.name)
@@ -569,7 +594,7 @@ def monte_carlo(
 
 def seed_monte_carlo(
 	seed: int = 1,
-	anchor_date: Optional[str] = None,
+	anchor_date: str | None = None,
 	commit: bool = True,
 	**params: Any,
 ) -> dict[str, Any]:

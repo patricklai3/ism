@@ -153,18 +153,31 @@ def _resolve_user_agent(user_agent: str | None) -> str | None:
 
 
 def _rollback_savepoint_safe(savepoint_name: str) -> None:
+	"""Roll back to savepoint without masking the originating exception if DB rolled back the tx."""
 	try:
 		frappe.db.rollback(save_point=savepoint_name)
-	except Exception:
-		pass
+	except Exception as exc:
+		frappe.logger("ism").warning(
+			"booking.savepoint_rollback_failed savepoint=%s error_type=%s error=%s",
+			savepoint_name,
+			type(exc).__name__,
+			exc,
+			exc_info=True,
+		)
 
 
 def _release_savepoint_safe(savepoint_name: str) -> None:
 	if hasattr(frappe.db, "release_savepoint"):
 		try:
 			frappe.db.release_savepoint(savepoint_name)
-		except Exception:
-			pass
+		except Exception as exc:
+			frappe.logger("ism").warning(
+				"booking.savepoint_release_failed savepoint=%s error_type=%s error=%s",
+				savepoint_name,
+				type(exc).__name__,
+				exc,
+				exc_info=True,
+			)
 
 
 @contextmanager

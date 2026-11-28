@@ -1105,4 +1105,129 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 				"Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 0}, update_modified=False
 			)
 
+	def test_ch907_update_inspection_item_blocks_released_and_invoiced_ros(self):
+		"""CH-907: tech.update_inspection_item rejects vehicle_released=1 and active submitted Sales Invoice ROs."""
+		from unittest.mock import patch
+
+		tech_user, tech_emp = self._create_user_with_roles("ch907_tech", ["ISM Technician"], link_employee=True)
+		mgr_user, _ = self._create_user_with_roles("ch907_mgr", ["ISM Manager"], link_employee=False)
+		customer = self.create_test_customer()
+		vehicle = self.create_test_vehicle(
+			customer=customer.name,
+			model_year=2024,
+			model="Model Y",
+			manufacturer="Tesla",
+			color="Blue",
+			license_plate=f"T9{frappe.generate_hash(length=4).upper()}",
+		)
+		ro = self.create_test_repair_order(
+			customer.name,
+			vehicle.name,
+			odometer_in=25000,
+			status="Authorized - In Progress",
+			approval_status="Approved",
+			services=[{"service_title": "CH-907 Inspection", "status": "Approved", "labor_hours": 1.0}],
+		)
+		ro.append("inspection_items", {"inspection_description": "Brake Pads", "status": "Pending"})
+		ro.save(ignore_permissions=True)
+		insp_id = ro.inspection_items[0].name
+		self.create_test_schedule_entry(
+			repair_order=ro.name, assigned_technician=tech_emp, status="Confirmed", entry_type="Repair"
+		)
+
+		try:
+			frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 1, update_modified=False)
+			frappe.set_user(tech_user)
+			with self.assertRaises(frappe.PermissionError):
+				tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+			frappe.set_user(mgr_user)
+			with self.assertRaises(frappe.ValidationError):
+				tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+
+			frappe.db.set_value(
+				"Repair Order",
+				ro.name,
+				{"vehicle_released": 0, "sales_invoice": "SINV-CH907-TECH"},
+				update_modified=False,
+			)
+			with (
+				patch("ism.permissions.frappe.db.get_value", wraps=frappe.db.get_value) as perm_gv,
+				patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1),
+			):
+				orig_gv = frappe.db.get_value
+
+				def _fake_si(doctype, filters=None, fieldname="name", *args, **kwargs):
+					if doctype == "Sales Invoice" and filters == "SINV-CH907-TECH" and fieldname == "docstatus":
+						return 1
+					return orig_gv(doctype, filters, fieldname, *args, **kwargs)
+
+				perm_gv.side_effect = _fake_si
+				frappe.set_user(tech_user)
+				with self.assertRaises(frappe.PermissionError):
+					tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+				frappe.set_user(mgr_user)
+				with self.assertRaises(frappe.ValidationError):
+					tech_api.update_inspection_item(ro.name, insp_id, "Pass")
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value(
+				"Repair Order",
+				ro.name,
+				{"status": "Authorized - In Progress", "vehicle_released": 0, "sales_invoice": None},
+				update_modified=False,
+			)
+
+	def test_ch629_inactive_schedule_entries_excluded_from_permissions_and_tech_api(self):
+		"""CH-629: Cancelled and No Show Schedule Entries are excluded from permission hooks and get_tech_schedule_entry."""
+		from ism.permissions import (
+			is_schedule_entry_assigned_to_user,
+			schedule_entry_has_permission,
+			schedule_entry_permission_query_conditions,
+		)
+
+		tech_user, tech_emp = self._create_user_with_roles("ch629_tech", ["ISM Technician"], link_employee=True)
+		mgr_user, _ = self._create_user_with_roles("ch629_mgr", ["ISM Manager"], link_employee=False)
+
+		active_se = self.create_test_schedule_entry(
+			repair_order=None, assigned_technician=tech_emp, status="Scheduled", entry_type="Diagnostic"
+		)
+		cancelled_se = self.create_test_schedule_entry(
+			repair_order=None, assigned_technician=tech_emp, status="Cancelled", entry_type="Diagnostic"
+		)
+		noshow_se = self.create_test_schedule_entry(
+			repair_order=None, assigned_technician=tech_emp, status="No Show", entry_type="Diagnostic"
+		)
+
+		cond = schedule_entry_permission_query_conditions(tech_user)
+		self.assertIn("Cancelled", cond)
+		self.assertIn("No Show", cond)
+
+		self.assertTrue(is_schedule_entry_assigned_to_user(active_se.name, tech_user))
+		self.assertFalse(is_schedule_entry_assigned_to_user(cancelled_se.name, tech_user))
+		self.assertFalse(is_schedule_entry_assigned_to_user(noshow_se.name, tech_user))
+		self.assertFalse(schedule_entry_has_permission(cancelled_se.name, "read", tech_user))
+		self.assertFalse(schedule_entry_has_permission(noshow_se.name, "read", tech_user))
+
+		try:
+			frappe.set_user(tech_user)
+			visible_names = set(frappe.get_list("Schedule Entry", pluck="name", limit_page_length=0))
+			self.assertIn(active_se.name, visible_names)
+			self.assertNotIn(cancelled_se.name, visible_names)
+			self.assertNotIn(noshow_se.name, visible_names)
+
+			self.assertTrue(tech_api.get_tech_schedule_entry(active_se.name)["ok"])
+			with self.assertRaises(frappe.PermissionError):
+				tech_api.get_tech_schedule_entry(cancelled_se.name)
+			with self.assertRaises(frappe.PermissionError):
+				tech_api.get_tech_schedule_entry(noshow_se.name)
+
+			frappe.set_user(mgr_user)
+			with self.assertRaises(frappe.PermissionError):
+				tech_api.get_tech_schedule_entry(cancelled_se.name)
+			with self.assertRaises(frappe.PermissionError):
+				tech_api.get_tech_schedule_entry(noshow_se.name)
+		finally:
+			frappe.set_user("Administrator")
+
+
 

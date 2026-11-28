@@ -633,3 +633,63 @@ class TestMonitoringCockpit(ISMTestCase):
 			check_parts_stock(bin_location="BIN-A1")
 		self.assertEqual(len(mock_stock.call_args.kwargs["items"]), 25)
 
+	def test_ch906_cockpit_snapshot_splits_active_and_dismissed_action_items(self):
+		"""CH-906: get_cockpit_snapshot queries active and dismissed Shop Action Items separately so dismissed rows cannot starve active alerts."""
+		from unittest.mock import patch
+
+		seen_action_queries = []
+
+		def _fake_get_list(doctype, *args, **kwargs):
+			if doctype == "Shop Action Item":
+				filters = kwargs.get("filters") or {}
+				seen_action_queries.append((filters, kwargs.get("limit_page_length")))
+				if filters.get("status") == ["in", ["Open", "In Progress"]]:
+					return [
+						{
+							"name": "ACT-OPEN-1",
+							"title": "Older Open Alert",
+							"status": "Open",
+							"dedup_key": None,
+							"snoozed_until": None,
+							"resolved_at": None,
+							"creation": "2026-11-01 09:00:00",
+							"modified": "2026-11-01 09:00:00",
+						}
+					]
+				if filters.get("status") == "Dismissed":
+					return [
+						{
+							"name": f"ACT-DISM-{i}",
+							"title": f"Dismissed Alert {i}",
+							"status": "Dismissed",
+							"dedup_key": f"rule:{i}",
+							"snoozed_until": None,
+							"resolved_at": None,
+							"creation": "2026-11-20 10:00:00",
+							"modified": "2026-11-20 10:00:00",
+						}
+						for i in range(200)
+					]
+			return []
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_list", side_effect=_fake_get_list),
+			patch("ism.api.agent_monitoring.frappe.get_all", return_value=[]),
+			patch("ism.api.agent_monitoring._compute_batch_parts_summaries", return_value={}),
+		):
+			snap = get_cockpit_snapshot(date="2026-11-20")
+
+		self.assertEqual(len(seen_action_queries), 2)
+		self.assertEqual(
+			seen_action_queries[0],
+			({"status": ["in", ["Open", "In Progress"]]}, 0),
+		)
+		self.assertEqual(
+			seen_action_queries[1],
+			({"status": "Dismissed", "dedup_key": ["is", "set"]}, 200),
+		)
+		action_names = [row["name"] for row in snap["data"]["action_items"]]
+		self.assertIn("ACT-OPEN-1", action_names)
+		self.assertEqual(len(action_names), 201)
+
+

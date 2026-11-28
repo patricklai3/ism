@@ -26,7 +26,7 @@ def _parse_dt(val: Any) -> Optional[datetime]:
 		except ValueError:
 			continue
 	try:
-		return datetime.fromisoformat(text)
+		return datetime.fromisoformat(text).replace(tzinfo=None)
 	except ValueError:
 		return None
 
@@ -191,7 +191,7 @@ def build_cockpit_view(
 		op_end = op_start + 9 * 60
 	break_s = _parse_clock_minutes(settings.get("break_start"), -1) if settings.get("break_start") else None
 	break_e = _parse_clock_minutes(settings.get("break_end"), -1) if settings.get("break_end") else None
-	if break_s is not None and break_e is not None and break_e <= break_s:
+	if break_s is None or break_e is None or break_s < 0 or break_e <= break_s:
 		break_s, break_e = None, None
 
 	bays = data.get("bays") if isinstance(data.get("bays"), list) else []

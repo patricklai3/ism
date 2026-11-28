@@ -107,8 +107,6 @@ _SCHEDULE_ENTRY_TYPE_METADATA = {
 
 _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("authorization_token_expiry_hours", 48),
-	("cost_tolerance_percentage", 10.0),
-	("cost_tolerance_flat_amount", 20.0),
 	(
 		"disclaimer_text",
 		(
@@ -166,6 +164,8 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 )
 
 _ISM_SETTINGS_NONE_DEFAULTS = (
+	("cost_tolerance_percentage", 10.0),
+	("cost_tolerance_flat_amount", 20.0),
 	("enable_technician_capacity", 1),
 	("buffer_padding_minutes", 0),
 	("sms_enforce_opt_out", 1),

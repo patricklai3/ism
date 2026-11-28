@@ -227,6 +227,7 @@ function initBookingApp() {
 
 	async function loadPackagesForVehicle() {
 		const state = store.getState();
+		if (state.loading.packages) return;
 		step1Attempted = true;
 		if (!state.vehicle.model) {
 			store.setError("Please select your vehicle model to continue.");
@@ -256,6 +257,8 @@ function initBookingApp() {
 
 	async function loadSlots({ append = false, preserveError = false } = {}) {
 		const state = store.getState();
+		const loadingKey = append ? "moreSlots" : "slots";
+		if (state.loading[loadingKey]) return;
 		if (state.selectedPackageIds.length === 0) {
 			store.setError("Please select at least one service to continue.");
 			return;
@@ -263,7 +266,6 @@ function initBookingApp() {
 		if (!preserveError) {
 			store.clearError();
 		}
-		const loadingKey = append ? "moreSlots" : "slots";
 		store.setLoading(loadingKey, true);
 		try {
 			const res = await fetchSlots({
@@ -330,6 +332,7 @@ function initBookingApp() {
 
 	async function handleSendOtp() {
 		const state = store.getState();
+		if (state.loading.otp) return;
 		if (!validateCustomerDetails(state)) return;
 		if (!state.selectedSlot) {
 			store.setError("Please choose a drop-off time first.");
@@ -361,6 +364,7 @@ function initBookingApp() {
 
 	async function handleConfirmBooking({ skipOtpCode = false, demoBypass = false } = {}) {
 		const state = store.getState();
+		if (state.loading.confirm) return;
 		if (!validateCustomerDetails(state)) return;
 		if (!state.selectedSlot) {
 			store.setError("Please choose a drop-off time first.");
@@ -468,6 +472,7 @@ function initBookingApp() {
 
 	async function handleSaveBookingPin() {
 		const state = store.getState();
+		if (state.pin && state.pin.submitting) return;
 		const bookingRef = state.confirmation && state.confirmation.booking_reference;
 		if (!bookingRef) return;
 		const pinValue = (state.pin && state.pin.code ? state.pin.code : "").trim();
@@ -489,6 +494,7 @@ function initBookingApp() {
 
 	async function handleOptOutBookingPin() {
 		const state = store.getState();
+		if (state.pin && state.pin.submitting) return;
 		const bookingRef = state.confirmation && state.confirmation.booking_reference;
 		if (!bookingRef) return;
 		store.setPinSubmitting(true);

@@ -9,6 +9,7 @@ import frappe
 from frappe import _
 
 from ism.portal.auth import (
+	assert_portal_enabled,
 	exchange_booking_token,
 	exchange_ro_approval_token,
 	get_active_portal_session,
@@ -33,6 +34,7 @@ def _clean_query_str(key: str) -> str:
 
 
 def get_context(context):
+	assert_portal_enabled()
 	context.no_cache = 1
 	context.show_sidebar = False
 	context.full_width = True
