@@ -14289,7 +14289,7 @@
       "line_hint": 69,
       "symbol": "get_portal_session_signing_secret",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14300,7 +14300,13 @@
       "evidence": "get_portal_session_signing_secret() (sessions.py:69-82) lazily generates portal_session_signing_secret without any DB lock and persists it via cfg.save(ignore_permissions=True) on the ISM Settings Single doc (L80-81), callable from Guest OTP (otp.py:127) and session flows (sessions.py:286). Concurrent cold-start requests both read blank, generate distinct secrets, and overwrite each other—invalidating previously issued OTP hashes/session cookies or failing with TimestampMismatchError. Additionally, full cfg.save() triggers all unrelated ISMSettings.validate() checks (ism_settings.py:34-42), so an unrelated settings validation error breaks portal auth/OTP.",
       "proposed_fix": "Serialize lazy secret initialization with a short MariaDB advisory lock (SELECT GET_LOCK) or row lock, re-check __Auth inside the lock, and write only portal_session_signing_secret via frappe.utils.password.set_encrypted_password() without triggering full ISMSettings.validate() under Guest context; also pre-seed the secret in ism.setup.after_install/after_migrate if blank.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-28T02:07:25Z",
+          "text": "Approved Option A (site-scoped MariaDB GET_LOCK + FOR UPDATE __Auth re-check + set_encrypted_password + guarded cold-start commit + seed.py stale-mask fix)"
+        }
+      ],
+      "updated_at": "2026-11-28T02:07:25Z"
     },
     {
       "id": "CH-471",
@@ -14955,7 +14961,7 @@
       "line_hint": 309,
       "symbol": "require_portal_session",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -14966,7 +14972,13 @@
       "evidence": "api/portal.py:11 states mutating endpoints rely on Frappe CSRF protection and public/portal/api.js:154-157 sends X-Frappe-CSRF-Token, but Frappe skips validate_csrf_token whenever frappe.session.user == 'Guest'—the normal principal for all portal customers authenticated via the ism_portal_session cookie (default SameSite=Lax in comms/sessions.py:152). None of the 10 mutating POST endpoints (submit_portal_payment, submit_portal_quote_approval, submit_pin_to_drive, opt_out_pin_to_drive, submit_tesla_phone_key, remove_tesla_phone_key, reschedule_appointment, email_invoice_copy, sign_out, exchange_portal_link) verify X-Frappe-CSRF-Token, Origin, or Sec-Fetch-Site server-side, leaving authenticated mutations exposed to same-site subdomain or non-Lax CSRF.",
       "proposed_fix": "Add a shared server-side CSRF/Origin guard in portal/auth.py invoked on all mutating POST endpoints in api/portal.py when an HTTP request is active: require Origin (or Referer fallback) to match the request host (or Sec-Fetch-Site == 'same-origin') and verify X-Frappe-CSRF-Token against frappe.sessions.get_csrf_token() while preserving direct in-process Python test calls when frappe.local.request is absent. [Verifier caveat: frappe.sessions.get_csrf_token() is not persisted server-side for Guest sessions in Frappe, so Guest CSRF validation must use an HMAC token bound to ism_portal_session alongside Origin/Sec-Fetch-Site checks.]",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-28T02:07:25Z",
+          "text": "Approved Option A (Origin + Sec-Fetch-Site + dedicated X-ISM-Portal-CSRF session-bound HMAC token across api/portal, portal/auth, visit_view, SSR boot, booking portal_handoff, and portal/book JS clients)"
+        }
+      ],
+      "updated_at": "2026-11-28T02:07:25Z"
     },
     {
       "id": "CH-493",
@@ -14989,7 +15001,7 @@
       "line_hint": 28,
       "symbol": "get_context",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-24T12:27:56Z",
@@ -15000,7 +15012,13 @@
       "evidence": "Frappe renders Jinja .html pages with autoescape=False (evidenced by www/book.html:124 outputting raw JSON without | safe and www/portal.html:14 needing | forceescape). Consequently: (1) templates/pages/quote_approval.html:20-34,45-49 interpolates customer/RO-sourced veh.color, veh.model, veh.license_plate, veh.vin, veh.display, and approval_data.error unescaped (Stored XSS), and www/board.html:44-45,55, www/tech.html:35-36,46, www/cockpit.html:27, www/portal.html:18,21, and www/book.html:9,18-23,38-44,56,104,113-120 interpolate user_full_name, error_message, token_error, and shop/booking strings unescaped; (2) www/board.py:171 and www/tech.py:185 serialize boot_data (including reflected ?ro= query input in www/tech.py:126-128 and RO/thread strings in www/board.py:159-160) into inline <script> via .replace('</', '<\\\\/') only, leaving '<!-- <script>' unescaped and enabling HTML5 script-data escaped-state breakout.",
       "proposed_fix": "Apply explicit '| e' (or '| forceescape') to all dynamic text and attribute interpolations across quote_approval.html, portal.html, book.html, board.html, tech.html, and cockpit.html; consolidate _safe_json_for_script (escaping '<', '>', '&', '</', '\\u2028', '\\u2029') into ism/utils/web_security.py and use it in board.py, tech.py, cockpit.py, and book.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_pages_and_ssr,ism.tests.test_booking_funnel_and_abuse",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-28T02:07:26Z",
+          "text": "Approved Option A (explicit | e across all 6 SSR templates, consolidated safe_json_for_script and sanitized tel/mailto hrefs in ism/utils/web_security.py, plus static SSR template escape guard test)"
+        }
+      ],
+      "updated_at": "2026-11-28T02:07:26Z"
     },
     {
       "id": "CH-494",
@@ -17501,7 +17519,7 @@
       "line_hint": 183,
       "symbol": "FrappeTransport.request_json",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-25T09:08:55Z",
@@ -17512,7 +17530,13 @@
       "evidence": "transport.py:161-175 and L183-207 retry once on attempt==0 for RemoteDisconnected/BadStatusLine/ConnectionResetError/BrokenPipeError regardless of HTTP method or whether the connection was reused from the keep-alive pool. Mutating Frappe RPCs (record_ro_deposit, checkout_repair_order, submit_procurement_orders, create_quote, rest_create_document) use POST; retrying after server commit + socket drop on a fresh connection risks duplicate writes. Marked safe_for_auto_fix=false because read-only Frappe RPCs also use POST /api/method/* and test_remote_disconnected_retries_once (test_client_and_cli.py:262) explicitly asserts non-pooled urlopen POST retry.",
       "proposed_fix": "Track (conn, reused) in _acquire_connection and pass an explicit idempotent/retryable hint from read-only callers (or restrict fresh-connection disconnect retries to GET/HEAD and explicitly marked read-only RPCs while keeping stale reused-socket retry caveats explicit).",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-28T02:07:26Z",
+          "text": "Approved Option A (strict idempotent-only disconnect retries in FrappeTransport.request_json, pre-send stale-socket EOF eviction, and explicit idempotent=True on all 25 read-only IsmAgentClient RPCs)"
+        }
+      ],
+      "updated_at": "2026-11-28T02:07:26Z"
     },
     {
       "id": "CH-583",
