@@ -34,6 +34,9 @@ PRE_DISPATCH_MARKER = "ISM Pre-Dispatch Summary"
 _SIDECAR_EVENT_RE = re.compile(
 	r"^(?:\s*<USER_REQUEST>\s*)?\[ISM-SIDECAR-EVENT\s+id=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
 )
+_SIDECAR_SYSTEM_EVENT_RE = re.compile(
+	r"\[Message\][^\n]*\bsender=system\b[^\n]*\bcontent=\[ISM-SIDECAR-EVENT\s+id=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
+)
 
 
 def allow() -> None:
@@ -203,15 +206,22 @@ def _is_turn_boundary(entry: dict[str, Any]) -> bool:
 
 
 def _is_verified_sidecar_turn(entries: list[dict[str, Any]]) -> bool:
-	"""Return True iff the latest USER_INPUT carries a valid, unexpired sidecar event nonce."""
+	"""Return True iff the latest turn boundary carries a valid, unexpired sidecar event nonce."""
 	for entry in reversed(entries):
-		if entry.get("type") != "USER_INPUT":
+		if not _is_turn_boundary(entry):
 			continue
 		content = entry.get("content") or ""
-		match = _SIDECAR_EVENT_RE.match(content)
-		if not match:
-			return False
-		return verify_event_nonce(match.group(1))
+		etype = entry.get("type")
+		if etype == "USER_INPUT":
+			match = _SIDECAR_EVENT_RE.match(content)
+			return bool(match and verify_event_nonce(match.group(1)))
+		if etype == "SYSTEM_MESSAGE":
+			sender_match = _AGENT_MSG_SENDER_RE.search(content)
+			if not sender_match or sender_match.group(1) != "system":
+				return False
+			match = _SIDECAR_SYSTEM_EVENT_RE.match(content, sender_match.start())
+			return bool(match and verify_event_nonce(match.group(1)))
+		return False
 	return False
 
 
