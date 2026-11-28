@@ -9,11 +9,13 @@ import json
 import logging
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -222,6 +224,108 @@ def _unwrap_doc(resp: Any) -> dict[str, Any]:
 	return dict(resp)
 
 
+_SHELL_META_CHARS = frozenset("|&><")
+
+
+def _unwrap_batch_wrapper(wrapper_path: Path) -> list[str] | None:
+	"""Unwrap a simple Windows ``.bat``/``.cmd`` passthrough wrapper ending in ``%*``.
+
+	Avoids routing multi-line prompts containing ``|``, ``>``, ``&`` through ``cmd.exe``.
+	"""
+	if wrapper_path.suffix.lower() not in (".bat", ".cmd") or not wrapper_path.is_file():
+		return None
+	try:
+		lines = wrapper_path.read_text(encoding="utf-8", errors="replace").splitlines()
+	except OSError:
+		return None
+
+	for raw_line in lines:
+		line = raw_line.strip()
+		if not line:
+			continue
+		lower = line.lower()
+		if (
+			lower.startswith("@echo")
+			or lower.startswith("echo ")
+			or lower == "echo"
+			or lower.startswith("rem ")
+			or lower == "rem"
+			or line.startswith("::")
+			or lower in ("setlocal", "endlocal")
+		):
+			continue
+		if line.startswith("@"):
+			line = line[1:].lstrip()
+		if line.lower().startswith("call "):
+			line = line[5:].lstrip()
+		if not re.search(r"(?:^|\s)%\*$", line):
+			continue
+		cmd_part = re.sub(r"(?:^|\s)%\*$", "", line).strip()
+		if not cmd_part or any(ch in cmd_part for ch in _SHELL_META_CHARS):
+			return None
+		try:
+			raw_tokens = shlex.split(cmd_part, posix=False)
+		except ValueError:
+			return None
+		if not raw_tokens:
+			return None
+
+		dp0 = str(wrapper_path.parent) + os.sep
+		tokens: list[str] = []
+		for idx, tok in enumerate(raw_tokens):
+			if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+				tok = tok[1:-1]
+			if idx == 0 and "%~dp0" in tok.lower():
+				tok = re.sub(r"%~dp0", lambda _m: dp0, tok, flags=re.IGNORECASE)
+			if "%" in tok:
+				return None
+			tokens.append(tok)
+		return tokens
+	return None
+
+
+def resolve_agentapi_command(agentapi_bin: str = "agentapi") -> list[str]:
+	"""Resolve ``agentapi`` command prefix safely without invoking ``cmd.exe`` on Windows."""
+	configured = (agentapi_bin or "agentapi").strip() or "agentapi"
+
+	# 1. Default "agentapi": prefer ANTIGRAVITY_AGENTAPI_EXE directly via CreateProcessW.
+	if configured == "agentapi":
+		env_exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE", "").strip()
+		if env_exe:
+			unwrapped = _unwrap_batch_wrapper(Path(env_exe))
+			if unwrapped:
+				return unwrapped
+			return [env_exe, "agentapi"]
+
+	# 2. Explicit file path to a .bat/.cmd wrapper.
+	configured_path = Path(configured)
+	if configured_path.suffix.lower() in (".bat", ".cmd") and configured_path.is_file():
+		unwrapped = _unwrap_batch_wrapper(configured_path)
+		if unwrapped:
+			return unwrapped
+		return [str(configured_path)]
+
+	# 3. Resolve on PATH via shutil.which (handles PATHEXT on Windows) and unwrap .bat/.cmd.
+	resolved = shutil.which(configured)
+	if resolved:
+		resolved_path = Path(resolved)
+		unwrapped = _unwrap_batch_wrapper(resolved_path)
+		if unwrapped:
+			return unwrapped
+		return [resolved]
+
+	# 4. Windows fallback to standard Antigravity user wrapper when not on PATH.
+	if configured == "agentapi" and os.name == "nt":
+		fallback_bat = Path.home() / ".gemini" / "antigravity" / "bin" / "agentapi.bat"
+		if fallback_bat.is_file():
+			unwrapped = _unwrap_batch_wrapper(fallback_bat)
+			if unwrapped:
+				return unwrapped
+			return [str(fallback_bat)]
+
+	return [configured]
+
+
 class AgentApiDispatcher:
 	"""Dispatches sidecar prompts to Antigravity via first-party ``agentapi`` CLI."""
 
@@ -236,7 +340,9 @@ class AgentApiDispatcher:
 		*,
 		events_dir: Path,
 		since_ts: float,
+		exclude_ids: Collection[str] = (),
 	) -> str | None:
+		excluded = {str(x).strip().lower() for x in exclude_ids if str(x).strip()}
 		for raw in (stdout, stderr):
 			text = (raw or "").strip()
 			if not text:
@@ -246,13 +352,14 @@ class AgentApiDispatcher:
 				if isinstance(parsed, dict):
 					for k in ("conversationId", "conversation_id", "id"):
 						val = str(parsed.get(k) or "").strip()
-						if val:
+						if val and val.lower() not in excluded:
 							return val
 			except json.JSONDecodeError:
 				pass
-			match = _UUID_RE.search(text)
-			if match:
-				return match.group(1)
+			for match in _UUID_RE.finditer(text):
+				candidate = match.group(1)
+				if candidate.lower() not in excluded:
+					return candidate
 
 		if events_dir.is_dir():
 			candidates: list[tuple[float, Path]] = []
@@ -275,11 +382,12 @@ class AgentApiDispatcher:
 						if isinstance(container, dict):
 							for k in ("conversationId", "conversation_id", "id"):
 								val = str(container.get(k) or "").strip()
-								if val:
+								if val and val.lower() not in excluded:
 									return val
-				match = _UUID_RE.search(content)
-				if match:
-					return match.group(1)
+				for match in _UUID_RE.finditer(content):
+					candidate = match.group(1)
+					if candidate.lower() not in excluded:
+						return candidate
 		return None
 
 	def dispatch(
@@ -288,20 +396,29 @@ class AgentApiDispatcher:
 		*,
 		conversation_id: str | None = None,
 		alias_keys: Sequence[str] = (),
+		exclude_ids: Sequence[str] = (),
 		dry_run: bool = False,
 	) -> tuple[bool, str | None]:
 		if dry_run:
 			LOGGER.info("[DRY-RUN] Target=%s\n%s", conversation_id or "NEW", prompt)
 			return (True, conversation_id)
 
+		cmd_prefix = resolve_agentapi_command(self.agentapi_bin)
+
 		if conversation_id:
-			proc = subprocess.run(
-				[self.agentapi_bin, "send-message", conversation_id, prompt],
-				capture_output=True,
-				text=True,
-				timeout=60,
-				check=False,
-			)
+			try:
+				proc = subprocess.run(
+					[*cmd_prefix, "send-message", conversation_id, prompt],
+					capture_output=True,
+					text=True,
+					encoding="utf-8",
+					errors="replace",
+					timeout=60,
+					check=False,
+				)
+			except (OSError, subprocess.SubprocessError) as exc:
+				LOGGER.error("agentapi send-message execution error for %s: %s", conversation_id, exc)
+				return (False, None)
 			if proc.returncode == 0:
 				if alias_keys:
 					bind_session(alias_keys, conversation_id, data_dir=self.data_dir)
@@ -314,13 +431,19 @@ class AgentApiDispatcher:
 			unbind_conversation(conversation_id, data_dir=self.data_dir)
 
 		started_at = time.time()
-		proc = subprocess.run(
-			[self.agentapi_bin, "new-conversation", prompt],
-			capture_output=True,
-			text=True,
-			timeout=60,
-			check=False,
-		)
+		try:
+			proc = subprocess.run(
+				[*cmd_prefix, "new-conversation", prompt],
+				capture_output=True,
+				text=True,
+				encoding="utf-8",
+				errors="replace",
+				timeout=60,
+				check=False,
+			)
+		except (OSError, subprocess.SubprocessError) as exc:
+			LOGGER.error("agentapi new-conversation execution error: %s", exc)
+			return (False, None)
 		if proc.returncode != 0:
 			LOGGER.error(
 				"agentapi new-conversation failed (rc=%s): %s",
@@ -329,11 +452,15 @@ class AgentApiDispatcher:
 			)
 			return (False, None)
 
+		all_excluded = list(exclude_ids)
+		if conversation_id:
+			all_excluded.append(conversation_id)
 		new_conv_id = self._extract_conversation_id(
 			proc.stdout or "",
 			proc.stderr or "",
 			events_dir=self.data_dir.parent / "events",
 			since_ts=started_at,
+			exclude_ids=all_excluded,
 		)
 		if new_conv_id and alias_keys:
 			bind_session(alias_keys, new_conv_id, data_dir=self.data_dir)
@@ -572,6 +699,7 @@ class IsmFrappeListener:
 				prompt,
 				conversation_id=bundle["conv_id"],
 				alias_keys=bundle["alias_keys"],
+				exclude_ids=(event_id,),
 				dry_run=self.config.dry_run,
 			)
 			if ok:
@@ -654,6 +782,7 @@ class IsmFrappeListener:
 				prompt,
 				conversation_id=conv_id,
 				alias_keys=[rebal_key],
+				exclude_ids=(event_id,),
 				dry_run=self.config.dry_run,
 			)
 			if ok:

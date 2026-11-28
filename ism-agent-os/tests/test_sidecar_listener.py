@@ -44,6 +44,7 @@ class _FakeDispatcher:
 		*,
 		conversation_id: str | None = None,
 		alias_keys=(),
+		exclude_ids=(),
 		dry_run: bool = False,
 	) -> tuple[bool, str | None]:
 		self.calls.append(
@@ -51,6 +52,7 @@ class _FakeDispatcher:
 				"prompt": prompt,
 				"conversation_id": conversation_id,
 				"alias_keys": list(alias_keys),
+				"exclude_ids": list(exclude_ids),
 				"dry_run": dry_run,
 			}
 		)
@@ -596,6 +598,177 @@ class TestCliHooksAndInstaller(unittest.TestCase):
 		self.assertIn("/api/method/ism.api.agent.get_time_calibration_inputs?", url2)
 		self.assertIn("lookback_days=90", url2)
 		self.assertIn("include_summary=1", url2)
+
+
+class TestAgentApiDispatcher(unittest.TestCase):
+	def test_antigravity_agentapi_exe_direct_invocation(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			fake_exe = str(Path(tmp) / "Antigravity App" / "language_server.exe")
+			env = {"ISM_SIDECAR_DATA_DIR": tmp, "ANTIGRAVITY_AGENTAPI_EXE": fake_exe}
+			with (
+				patch.dict(os.environ, env, clear=False),
+				patch.object(
+					listener_mod.subprocess,
+					"run",
+					side_effect=[
+						argparse.Namespace(
+							returncode=0,
+							stdout='{"conversationId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}',
+							stderr="",
+						),
+						argparse.Namespace(returncode=0, stdout="ok", stderr=""),
+					],
+				) as run_mock,
+			):
+				disp = listener_mod.AgentApiDispatcher(data_dir=Path(tmp))
+				ok1, conv_id = disp.dispatch("line1\nline2 | a > b & c", alias_keys=["SE:SE-1"])
+				ok2, conv_id2 = disp.dispatch("follow-up\nwith | pipe", conversation_id=conv_id)
+
+			self.assertTrue(ok1)
+			self.assertEqual(conv_id, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+			self.assertTrue(ok2)
+			self.assertEqual(conv_id2, conv_id)
+
+			first_cmd = run_mock.call_args_list[0].args[0]
+			first_kwargs = run_mock.call_args_list[0].kwargs
+			self.assertEqual(first_cmd, [fake_exe, "agentapi", "new-conversation", "line1\nline2 | a > b & c"])
+			self.assertFalse(first_kwargs.get("shell", False))
+
+			second_cmd = run_mock.call_args_list[1].args[0]
+			self.assertEqual(
+				second_cmd,
+				[fake_exe, "agentapi", "send-message", conv_id, "follow-up\nwith | pipe"],
+			)
+
+	def test_windows_bat_wrapper_unwrapping_and_custom_bin(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			tmp_path = Path(tmp)
+			exe_dir = tmp_path / "Program Files" / "Antigravity"
+			exe_dir.mkdir(parents=True)
+			exe_path = exe_dir / "language_server.exe"
+			exe_path.write_text("", encoding="utf-8")
+
+			bat_path = tmp_path / "agentapi.bat"
+			bat_path.write_text(f'@echo off\n"{exe_path}" agentapi %*\n', encoding="utf-8")
+
+			multiline_prompt = (
+				"[ISM-SIDECAR-EVENT id=11111111-1111-4111-8111-111111111111 kind=action_items count=1]\n"
+				"- ACT-1 [High | Quote & Approval | source=Agent] Spread: 10% -> 2%\n"
+				"Next steps: `job-status --action hold|park`"
+			)
+
+			# 1. Default agentapi with ANTIGRAVITY_AGENTAPI_EXE unset -> resolves via shutil.which & unwraps .bat.
+			with (
+				patch.dict(os.environ, {"ISM_SIDECAR_DATA_DIR": tmp, "ANTIGRAVITY_AGENTAPI_EXE": ""}, clear=False),
+				patch.object(listener_mod.shutil, "which", return_value=str(bat_path)),
+				patch.object(
+					listener_mod.subprocess,
+					"run",
+					return_value=argparse.Namespace(
+						returncode=0,
+						stdout='{"conversationId": "22222222-2222-4222-8222-222222222222"}',
+						stderr="",
+					),
+				) as run_mock,
+			):
+				disp = listener_mod.AgentApiDispatcher(data_dir=tmp_path)
+				ok, conv = disp.dispatch(
+					multiline_prompt,
+					exclude_ids=("11111111-1111-4111-8111-111111111111",),
+				)
+
+			self.assertTrue(ok)
+			self.assertEqual(conv, "22222222-2222-4222-8222-222222222222")
+			called_cmd = run_mock.call_args.args[0]
+			self.assertEqual(called_cmd, [str(exe_path), "agentapi", "new-conversation", multiline_prompt])
+			self.assertFalse(run_mock.call_args.kwargs.get("shell", False))
+
+			# 2. Explicit custom ISM_AGENTAPI_BIN takes precedence over ANTIGRAVITY_AGENTAPI_EXE and still unwraps .bat.
+			custom_exe = tmp_path / "custom_agentapi.exe"
+			custom_bat = tmp_path / "custom.bat"
+			custom_bat.write_text(f'@echo off\n"{custom_exe}" agentapi %*\n', encoding="utf-8")
+			with patch.dict(
+				os.environ,
+				{"ANTIGRAVITY_AGENTAPI_EXE": str(exe_path)},
+				clear=False,
+			):
+				self.assertEqual(
+					listener_mod.resolve_agentapi_command(str(custom_bat)),
+					[str(custom_exe), "agentapi"],
+				)
+
+			# 3. Windows fallback ~/.gemini/antigravity/bin/agentapi.bat when PATH lookup misses.
+			fallback_bat = tmp_path / ".gemini" / "antigravity" / "bin" / "agentapi.bat"
+			fallback_bat.parent.mkdir(parents=True)
+			fallback_bat.write_text(f'@echo off\n"{exe_path}" agentapi %*\n', encoding="utf-8")
+			with (
+				patch.dict(os.environ, {"ANTIGRAVITY_AGENTAPI_EXE": ""}, clear=False),
+				patch.object(listener_mod.shutil, "which", return_value=None),
+				patch.object(listener_mod.os, "name", "nt"),
+				patch.object(listener_mod.Path, "home", return_value=tmp_path),
+			):
+				self.assertEqual(
+					listener_mod.resolve_agentapi_command("agentapi"),
+					[str(exe_path), "agentapi"],
+				)
+
+	def test_extract_conversation_id_ignores_echoed_event_id(self) -> None:
+		event_uuid = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+		conv_uuid = "cccccccc-4444-4555-8666-dddddddddddd"
+
+		with tempfile.TemporaryDirectory() as tmp:
+			tmp_path = Path(tmp)
+			data_dir = tmp_path / "data"
+			events_dir = tmp_path / "events"
+			data_dir.mkdir()
+			events_dir.mkdir()
+			disp = listener_mod.AgentApiDispatcher(data_dir=data_dir)
+
+			# 1. Echoed event_id precedes real conversation UUID in non-JSON output -> picks real conv_uuid.
+			extracted = disp._extract_conversation_id(
+				f"Prompt: [ISM-SIDECAR-EVENT id={event_uuid} kind=action_items]\nStarted {conv_uuid}",
+				"",
+				events_dir=events_dir,
+				since_ts=0.0,
+				exclude_ids=(event_uuid,),
+			)
+			self.assertEqual(extracted, conv_uuid)
+
+			# 2. Only echoed event_id in stdout/stderr and no events -> returns None (never binds event_id).
+			with (
+				patch.dict(os.environ, {"ISM_SIDECAR_DATA_DIR": str(data_dir)}, clear=False),
+				patch.object(
+					listener_mod.subprocess,
+					"run",
+					return_value=argparse.Namespace(
+						returncode=0,
+						stdout=f"Queued prompt [ISM-SIDECAR-EVENT id={event_uuid}]",
+						stderr=f"trace={event_uuid}",
+					),
+				),
+			):
+				ok, returned_conv = disp.dispatch(
+					f"[ISM-SIDECAR-EVENT id={event_uuid} kind=action_items] test",
+					alias_keys=["RO:RO-ECHO"],
+					exclude_ids=(event_uuid,),
+				)
+			self.assertTrue(ok)
+			self.assertIsNone(returned_conv)
+			self.assertIsNone(sidecar_state.resolve_session(["RO:RO-ECHO"], data_dir=data_dir))
+
+			# 3. Only echoed event_id in stdout, real conv_uuid in events/*.json -> falls through to events_dir.
+			(events_dir / "evt.json").write_text(
+				json.dumps({"id": event_uuid, "payload": {"conversationId": conv_uuid}}),
+				encoding="utf-8",
+			)
+			extracted_from_events = disp._extract_conversation_id(
+				f"Echoed {event_uuid}",
+				"",
+				events_dir=events_dir,
+				since_ts=0.0,
+				exclude_ids=(event_uuid,),
+			)
+			self.assertEqual(extracted_from_events, conv_uuid)
 
 
 if __name__ == "__main__":
