@@ -35,7 +35,7 @@ def run_diagnostics(config: IsmConfig, full_e2e: bool = False) -> bool:
 
 def _check_rest_auth(client: IsmAgentClient) -> bool:
 	try:
-		user = client.call_method("frappe.auth.get_logged_user")
+		user = client.call_method("frappe.auth.get_logged_user", retryable=True)
 		print(f"[2/4] Frappe REST API OK (user={user})")
 		return True
 	except IsmApiError as exc:

@@ -6,6 +6,7 @@ import http.client
 import json
 import logging
 import re
+import select
 import threading
 import urllib.error
 import urllib.parse
@@ -18,6 +19,7 @@ _DEFAULT_URLOPEN = urllib.request.urlopen
 _LOGGER = logging.getLogger(__name__)
 _MAX_POOL_PER_HOST = 8
 _METHOD_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+_SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 class IsmApiError(Exception):
@@ -45,7 +47,7 @@ class FrappeTransport:
 		for conn in conns:
 			_close_connection_quietly(conn, "transport pool shutdown")
 
-	def _acquire_connection(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
+	def _acquire_connection(self, scheme: str, host: str, port: int) -> tuple[http.client.HTTPConnection, bool]:
 		key = (scheme, host, port)
 		while True:
 			with self._pool_lock:
@@ -60,10 +62,13 @@ class FrappeTransport:
 				except OSError:
 					_close_connection_quietly(conn, "stale pooled connection acquisition")
 					continue
-			return conn
+				if _is_pooled_socket_stale(conn):
+					_close_connection_quietly(conn, "stale EOF pooled connection acquisition")
+					continue
+			return conn, True
 		if scheme == "https":
-			return http.client.HTTPSConnection(host, port, timeout=self.config.timeout)
-		return http.client.HTTPConnection(host, port, timeout=self.config.timeout)
+			return http.client.HTTPSConnection(host, port, timeout=self.config.timeout), False
+		return http.client.HTTPConnection(host, port, timeout=self.config.timeout), False
 
 	def _release_connection(
 		self,
@@ -84,7 +89,14 @@ class FrappeTransport:
 				return
 		_close_connection_quietly(conn, "full connection pool eviction")
 
-	def call_rest_method(self, method: str, args: dict[str, Any], *, http_method: str = "POST") -> Any:
+	def call_rest_method(
+		self,
+		method: str,
+		args: dict[str, Any],
+		*,
+		http_method: str = "POST",
+		retryable: bool | None = None,
+	) -> Any:
 		"""Invoke a whitelisted Frappe method over POST or GET /api/method/{method}."""
 		if not isinstance(method, str) or not _METHOD_NAME_RE.fullmatch(method) or ".." in method:
 			raise IsmApiError(f"Invalid REST method path: {method!r}", status_code=400)
@@ -102,9 +114,9 @@ class FrappeTransport:
 					query[k] = str(v)
 			qs = urllib.parse.urlencode(query)
 			url = f"{self.config.base_url}/api/method/{method}" + (f"?{qs}" if qs else "")
-			res = self.request_json(url, "GET")
+			res = self.request_json(url, "GET", retryable=True if retryable is None else retryable)
 		else:
-			res = self.request_json(f"{self.config.base_url}/api/method/{method}", "POST", args)
+			res = self.request_json(f"{self.config.base_url}/api/method/{method}", "POST", args, retryable=retryable)
 		if isinstance(res, dict) and "message" in res:
 			return res["message"]
 		return res
@@ -148,8 +160,15 @@ class FrappeTransport:
 		res = self.request_json(url, "PUT", data)
 		return res.get("data", res)
 
-	def request_json(self, url: str, http_method: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-		"""Send an authenticated JSON request with keep-alive retry on stale connections."""
+	def request_json(
+		self,
+		url: str,
+		http_method: str,
+		body: dict[str, Any] | None = None,
+		*,
+		retryable: bool | None = None,
+	) -> dict[str, Any]:
+		"""Send an authenticated JSON request with safe keep-alive disconnect retry."""
 		safe_url = _sanitize_url_for_log(url)
 		try:
 			parsed = urllib.parse.urlsplit(url)
@@ -176,17 +195,20 @@ class FrappeTransport:
 			headers["X-Frappe-Site-Name"] = self.config.site
 
 		data = json.dumps(body).encode("utf-8") if body is not None else None
+		verb = http_method.upper()
+		is_retryable = verb in _SAFE_HTTP_METHODS if retryable is None else bool(retryable)
 		use_pool = urllib.request.urlopen is _DEFAULT_URLOPEN
 
 		if not use_pool:
 			req = urllib.request.Request(url, data=data, headers=headers, method=http_method)
-			for attempt in range(2):
+			max_attempts = 2 if is_retryable else 1
+			for attempt in range(max_attempts):
 				try:
 					with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
 						status = getattr(resp, "status", 200) or 200
 						return _decode_json_body(resp.read(), status, safe_url)
 				except http.client.RemoteDisconnected as exc:
-					if attempt == 0:
+					if attempt + 1 < max_attempts:
 						continue
 					raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
 				except urllib.error.HTTPError as exc:
@@ -203,9 +225,9 @@ class FrappeTransport:
 			path = f"{path}?{parsed.query}"
 
 		for attempt in range(2):
-			conn: Optional[http.client.HTTPConnection] = None
+			conn: http.client.HTTPConnection | None = None
 			try:
-				conn = self._acquire_connection(scheme, host, port)
+				conn, _reused = self._acquire_connection(scheme, host, port)
 				conn.request(http_method, path, body=data, headers=headers)
 				resp = conn.getresponse()
 				raw_bytes = resp.read()
@@ -221,7 +243,9 @@ class FrappeTransport:
 			except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
 				if conn is not None:
 					self._release_connection(scheme, host, port, conn, reusable=False)
-				if attempt == 0:
+				# Option A: never retry non-idempotent POST/PUT on disconnect (fresh or reused),
+				# since the server may have already committed the mutation before dropping.
+				if attempt == 0 and is_retryable:
 					continue
 				raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
 			except IsmApiError:
@@ -231,6 +255,24 @@ class FrappeTransport:
 					self._release_connection(scheme, host, port, conn, reusable=False)
 				raise IsmApiError(f"Connection failed to {safe_url}: {exc}", status_code=503) from exc
 		return {}
+
+
+def _is_pooled_socket_stale(conn: http.client.HTTPConnection) -> bool:
+	"""Return True if an idle pooled socket is already readable/EOF or errored."""
+	sock = getattr(conn, "sock", None)
+	if sock is None:
+		return False
+	fileno = getattr(sock, "fileno", None)
+	if not callable(fileno):
+		return False
+	try:
+		fd = fileno()
+		if not isinstance(fd, int) or fd < 0:
+			return False
+		readable, _, errored = select.select([sock], [], [sock], 0)
+		return bool(readable or errored)
+	except (OSError, ValueError):
+		return True
 
 
 def _close_connection_quietly(conn: http.client.HTTPConnection, context: str) -> None:

@@ -15,6 +15,7 @@ from tools import cli
 from tools.cli_validation import READ_ONLY_COMMANDS, WRITE_COMMAND_META
 from tools.technician_assignment import (
 	TechnicianAssignmentConfig,
+	_detect_leave_conflicts,
 	compute_fairness_ledger,
 	compute_skill_scarcity_weights,
 	load_technician_assignment_config,
@@ -601,6 +602,167 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 			self.assertEqual(len(kwargs["assignments"]), 1)
 			self.assertEqual(kwargs["assignments"][0]["schedule_entry"], "SE-2")
 			self.assertEqual(kwargs["assignments"][0]["to_tech"], "TECH-B")
+
+	def test_detect_leave_conflicts_ignores_unrelated_leave_shift_overruns(self) -> None:
+		shop_hours = _default_shop_hours()
+		# TECH-A works 08:00-16:00 on Tuesday (2026-12-08)
+		tech_a = _make_tech(
+			"TECH-A",
+			weekly_schedule={
+				"Tuesday": {
+					"is_working_day": 1,
+					"shift_start": "08:00:00",
+					"shift_end": "16:00:00",
+					"break_start": "12:00:00",
+					"break_end": "12:30:00",
+				}
+			},
+		)
+		profiles = {"TECH-A": tech_a}
+
+		# Case 1: TECH-A has an unrelated leave on Monday (2026-12-07) and a shift overrun on Tuesday (15:30-17:00)
+		overrun_entry = {
+			"name": "SE-OVERRUN",
+			"assigned_technician": "TECH-A",
+			"scheduled_date": "2026-12-08",
+			"scheduled_time": "15:30:00",
+			"estimated_duration": 90,
+			"status": "Scheduled",
+		}
+		leaves_other_day = {
+			"TECH-A": [
+				{
+					"name": "LV-MON",
+					"employee": "TECH-A",
+					"from_date": "2026-12-07",
+					"to_date": "2026-12-07",
+					"half_day": 0,
+				}
+			]
+		}
+		self.assertEqual(_detect_leave_conflicts([overrun_entry], profiles, leaves_other_day, shop_hours), {})
+
+		# Case 2: TECH-A has a Morning half-day leave on Tuesday; afternoon overrun is still not a leave conflict,
+		# while a morning entry (09:00-10:00) AND a full-day entry (09:00-16:30) that both overlaps the morning leave
+		# and overruns raw shift end (16:00) ARE genuine leave conflicts.
+		morning_entry = {
+			"name": "SE-MORNING",
+			"assigned_technician": "TECH-A",
+			"scheduled_date": "2026-12-08",
+			"scheduled_time": "09:00:00",
+			"estimated_duration": 60,
+			"status": "Scheduled",
+		}
+		both_entry = {
+			"name": "SE-BOTH",
+			"assigned_technician": "TECH-A",
+			"scheduled_date": "2026-12-08",
+			"scheduled_time": "09:00:00",
+			"estimated_duration": 420,
+			"status": "Scheduled",
+		}
+		leaves_same_day_am = {
+			"TECH-A": [
+				{
+					"name": "LV-TUE-AM",
+					"employee": "TECH-A",
+					"from_date": "2026-12-08",
+					"to_date": "2026-12-08",
+					"half_day": 1,
+					"half_day_date": "2026-12-08",
+					"ism_half_day_period": "Morning",
+				}
+			]
+		}
+		conflicts = _detect_leave_conflicts([overrun_entry, morning_entry, both_entry], profiles, leaves_same_day_am, shop_hours)
+		self.assertNotIn("SE-OVERRUN", conflicts)
+		for name in ("SE-MORNING", "SE-BOTH"):
+			self.assertIn(name, conflicts)
+			self.assertEqual(conflicts[name]["leave_names"], ["LV-TUE-AM"])
+			self.assertEqual(conflicts[name]["conflict_dates"], ["2026-12-08"])
+
+	def test_rebalance_time_sorting_holiday_multiday_carryover_and_negative_frt(self) -> None:
+		# 1. Holiday matching uses canonical ISO date even if dataset.date includes a timestamp
+		holiday_dataset = {
+			"date": "2026-12-10 00:00:00",
+			"shop_hours": _default_shop_hours(holidays=["2026-12-10"]),
+			"technicians": [_make_tech("TECH-A")],
+			"leaves": [],
+			"window_entries": [],
+		}
+		hol_ledger = compute_fairness_ledger(holiday_dataset, TechnicianAssignmentConfig(fairness_window_days=3))
+		self.assertEqual(hol_ledger["TECH-A"]["target_day_shift_minutes"], 0)
+
+		# 2. Multi-day carryover without completion_date (started Dec 9 for 600m = 510m Dec 9 + 90m Dec 10)
+		carryover_dataset = {
+			"date": "2026-12-10",
+			"shop_hours": _default_shop_hours(),
+			"technicians": [_make_tech("TECH-A")],
+			"leaves": [],
+			"window_entries": [
+				{
+					"name": "SE-MULTI",
+					"assigned_technician": "TECH-A",
+					"scheduled_date": "2026-12-09",
+					"scheduled_time": "08:00:00",
+					"estimated_duration": 600,
+					"completion_date": None,
+					"status": "In Progress",
+					"is_comeback": 0,
+					"frt_hours": 10.0,
+				}
+			],
+		}
+		carry_ledger = compute_fairness_ledger(carryover_dataset, TechnicianAssignmentConfig(fairness_window_days=3))
+		self.assertEqual(carry_ledger["TECH-A"]["target_day_scheduled_minutes"], 90)
+
+		# 3. Chronological time sorting ("9:00:00" before "10:00:00") + negative frt_hours fallback consistency
+		rebal_dataset = {
+			"date": "2026-12-10",
+			"shop_hours": _default_shop_hours(),
+			"skills": [{"name": "Brakes", "scarcity_weight": 1.0}],
+			"technicians": [
+				_make_tech("TECH-A", tier=1, skills={"Brakes": (2, "Standard")}),
+				_make_tech("TECH-B", tier=1, skills={"Brakes": (2, "Standard")}),
+			],
+			"leaves": [],
+			"window_entries": [
+				{
+					"name": "SE-10AM",
+					"scheduled_date": "2026-12-10",
+					"scheduled_time": "10:00:00",
+					"estimated_duration": 120,
+					"completion_date": "2026-12-10",
+					"status": "Scheduled",
+					"assigned_technician": "TECH-A",
+					"assignment_locked": 0,
+					"required_skills": [["Brakes", 2]],
+					"frt_hours": -2.0,
+				},
+				{
+					"name": "SE-9AM",
+					"scheduled_date": "2026-12-10",
+					"scheduled_time": "9:00:00",
+					"estimated_duration": 120,
+					"completion_date": "2026-12-10",
+					"status": "Scheduled",
+					"assigned_technician": "TECH-A",
+					"assignment_locked": 0,
+					"required_skills": [["Brakes", 2]],
+					"frt_hours": 2.0,
+				},
+			],
+			"ro_context": {},
+		}
+		report = run_rebalance_analysis(rebal_dataset, config=TechnicianAssignmentConfig())
+		self.assertTrue(report["success"])
+		# Both entries have 2.0h FRT (negative -2.0 falls back to 120m / 60 = 2.0h), split evenly across TECH-A and TECH-B.
+		self.assertAlmostEqual(report["fairness_ledger_before"]["TECH-A"]["assigned_frt_hours"], 4.0, places=2)
+		self.assertAlmostEqual(report["fairness_ledger_after"]["TECH-A"]["assigned_frt_hours"], 2.0, places=2)
+		self.assertAlmostEqual(report["fairness_ledger_after"]["TECH-B"]["assigned_frt_hours"], 2.0, places=2)
+		# SE-9AM is processed first (chronologically before 10:00:00) and stays on TECH-A; SE-10AM moves to TECH-B.
+		self.assertEqual([c["schedule_entry"] for c in report["changes"]], ["SE-10AM"])
+		self.assertEqual(report["changes"][0]["to_tech"], "TECH-B")
 
 
 if __name__ == "__main__":

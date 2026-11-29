@@ -10,6 +10,31 @@ from .transport import FrappeTransport, IsmApiError  # noqa: F401
 
 __all__ = ["IsmAgentClient", "IsmApiError"]
 _GET_AGENT_ENDPOINTS = frozenset({"get_rebalance_inputs", "get_time_calibration_inputs"})
+_READ_ONLY_AGENT_ENDPOINTS = frozenset(
+	{
+		"check_parts_stock",
+		"decode_vehicle_vin",
+		"estimate_duration",
+		"fetch_tesla_manual",
+		"find_available_slots",
+		"get_check_in_inspection",
+		"get_cockpit_snapshot",
+		"get_component_alternates",
+		"get_deferred_services",
+		"get_inspection_template",
+		"get_pnl_digest_inputs",
+		"get_rebalance_inputs",
+		"get_shop_floor_status",
+		"get_tech_overview",
+		"get_time_calibration_inputs",
+		"get_unscheduled_services",
+		"get_vehicle_intelligence",
+		"list_bin_locations",
+		"list_inspection_templates",
+		"list_shop_action_items",
+		"search_vehicles",
+	}
+)
 
 
 class IsmAgentClient:
@@ -40,7 +65,8 @@ class IsmAgentClient:
 		if include_summary:
 			args["include_summary"] = True
 		http_method = "GET" if endpoint in _GET_AGENT_ENDPOINTS else "POST"
-		return self.call_method(f"ism.api.agent.{endpoint}", args, http_method=http_method)
+		retryable = True if endpoint in _READ_ONLY_AGENT_ENDPOINTS else None
+		return self.call_method(f"ism.api.agent.{endpoint}", args, http_method=http_method, retryable=retryable)
 
 	# --- Curated ISM Agent Facade Methods ---
 
@@ -422,6 +448,7 @@ class IsmAgentClient:
 		return self.call_method(
 			"ism.api.tesla.get_vehicle_generation_catalog",
 			_drop_none({"model": model}),
+			retryable=True,
 		)
 
 	def get_shop_floor_status(self, date: Optional[str] = None, include_summary: bool = False) -> dict[str, Any]:
@@ -1166,10 +1193,12 @@ class IsmAgentClient:
 	def _call_board(
 		self,
 		endpoint: str,
+		*,
+		retryable: bool | None = None,
 		**kwargs: Any,
 	) -> dict[str, Any]:
 		"""Invoke an ism.api.board endpoint, stripping None values."""
-		return self.call_method(f"ism.api.board.{endpoint}", _drop_none(kwargs))
+		return self.call_method(f"ism.api.board.{endpoint}", _drop_none(kwargs), retryable=retryable)
 
 	# --- Shop Board OS Methods ---
 
@@ -1184,6 +1213,7 @@ class IsmAgentClient:
 		"""Fetch Shop Board action card context bundle for one or more action items or a Repair Order."""
 		return self._call_board(
 			"get_action_cards_context",
+			retryable=True,
 			action_items=action_items,
 			repair_order=repair_order,
 			status=status,
@@ -1201,6 +1231,7 @@ class IsmAgentClient:
 		"""List active Repair Order Shop Board threads filtered by status, assignment, or search query."""
 		return self._call_board(
 			"list_board_threads",
+			retryable=True,
 			status=status,
 			assigned_only=bool(assigned_only),
 			query=query,
@@ -1217,6 +1248,7 @@ class IsmAgentClient:
 		"""Fetch an active Repair Order Shop Board thread header, events, and action cards."""
 		return self._call_board(
 			"get_board_thread",
+			retryable=True,
 			thread_key=thread_key,
 			repair_order=repair_order,
 			limit=limit,
@@ -1249,6 +1281,7 @@ class IsmAgentClient:
 					effective_metadata = {**parsed, "skip_ai": True}
 		return self._call_board(
 			"post_board_capture",
+			retryable=bool(idempotency_key),
 			thread_key=thread_key,
 			repair_order=repair_order,
 			text=text,
@@ -1325,9 +1358,10 @@ class IsmAgentClient:
 		args: Optional[dict[str, Any]] = None,
 		*,
 		http_method: str = "POST",
+		retryable: bool | None = None,
 	) -> Any:
 		"""Execute a whitelisted Frappe method over direct REST."""
-		return self._tx.call_rest_method(method, args or {}, http_method=http_method)
+		return self._tx.call_rest_method(method, args or {}, http_method=http_method, retryable=retryable)
 
 	def list_documents(
 		self,
