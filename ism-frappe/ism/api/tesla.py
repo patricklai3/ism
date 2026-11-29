@@ -39,6 +39,7 @@ _ALLOWED_TESLA_HOSTS = ("service.tesla.com", "service.teslamotors.com")
 _VALID_CONFLICT_POLICIES = ("skip", "overwrite", "add", "error")
 _LEGACY_CONFLICT_ALIASES = {"update": "overwrite", "overwrite": "overwrite", "add": "add", "skip": "skip", "error": "error"}
 _MAX_TESLA_HTML_BYTES = 5 * 1024 * 1024
+_IMMUTABLE_RO_STATUSES = frozenset({"Billed / Paid", "Closed / Released", "Cancelled"})
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 
@@ -122,6 +123,21 @@ def import_tesla_procedure(
 
 	ro = frappe.get_doc("Repair Order", repair_order)
 	ro.check_permission("write")
+
+	if (
+		cint(ro.docstatus) == 2
+		or ro.status in _IMMUTABLE_RO_STATUSES
+		or (
+			ro.sales_invoice
+			and cint(frappe.db.get_value("Sales Invoice", ro.sales_invoice, "docstatus")) == 1
+		)
+	):
+		frappe.throw(
+			frappe._(
+				"Cannot import procedures onto Repair Order '{0}' because it is closed, cancelled, or billed."
+			).format(ro.name),
+			frappe.ValidationError,
+		)
 
 	conflict_policy = _resolve_conflict_policy(on_conflict, duplicate_action)
 	is_forced = _coerce_bool(force) or _coerce_bool(allow_generation_mismatch)

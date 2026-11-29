@@ -401,3 +401,40 @@ class TestPaymentsDepositRequests(ISMTestCase):
 		self.assertEqual(rows[0]["name"], tx.name)
 		self.assertEqual(flt(rows[0]["amount"]), 88.25)
 		self.assertEqual(rows[0]["card_last4"], "1111")
+
+	def test_ch1043_deposit_mutations_use_for_update_and_reads_do_not(self):
+		"""CH-1043: create/cancel deposit requests pass for_update=True; get_ro_payment_state stays non-locking."""
+		ro = self._create_ro()
+		seen: list[tuple[str, str | None, bool]] = []
+
+		def _spy_blocking(ro_name: str, payment_intent: str | None = None, *, for_update: bool = False):
+			seen.append((ro_name, payment_intent, for_update))
+			return None
+
+		with patch("ism.payments.erpnext_bridge._find_blocking_payment_tx", side_effect=_spy_blocking):
+			create_deposit_request(ro.name, 50.0)
+			cancel_deposit_request(ro.name, reason="lock check")
+
+		# create_deposit_request calls _has_in_flight_tx(for_update=True), then returns get_ro_payment_state (for_update=False)
+		# cancel_deposit_request calls _has_in_flight_tx(for_update=True), then returns get_ro_payment_state (for_update=False)
+		self.assertEqual(
+			seen,
+			[
+				(ro.name, INTENT_MANUAL_DEPOSIT, True),
+				(ro.name, None, False),
+				(ro.name, INTENT_MANUAL_DEPOSIT, True),
+				(ro.name, None, False),
+			],
+		)
+
+		# MariaDB 3572 lock contention blocks create_deposit_request
+		with patch.object(
+			frappe.db,
+			"sql",
+			side_effect=[
+				[{"name": ro.name, "status": ro.status, "customer": ro.customer, "company": ro.company, "currency": SQUARE_CURRENCY, "sales_invoice": None, "grand_total": 0.0, "paid_amount": 0.0}],
+				Exception(3572, "NOWAIT lock contention"),
+			],
+		):
+			with self.assertRaises(frappe.ValidationError):
+				create_deposit_request(ro.name, 50.0)

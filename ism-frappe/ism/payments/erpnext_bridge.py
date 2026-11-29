@@ -125,8 +125,58 @@ def _release_savepoint_safe(savepoint_name: str) -> None:
 			pass
 
 
-def _find_blocking_payment_tx(ro_name: str, payment_intent: str | None = None) -> str | None:
+def _is_lock_nowait_error(exc: Exception) -> bool:
+	args = getattr(exc, "args", ())
+	if args and args[0] == 3572:
+		return True
+	cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+	if cause is not None and cause is not exc:
+		cause_args = getattr(cause, "args", ())
+		if cause_args and cause_args[0] == 3572:
+			return True
+	return False
+
+
+def _find_blocking_payment_tx(
+	ro_name: str,
+	payment_intent: str | None = None,
+	*,
+	for_update: bool = False,
+) -> str | None:
 	"""Return name of an in-flight or unresolved settled Reconciliation Error tx blocking new charges."""
+	if for_update:
+		try:
+			rows = frappe.db.sql(
+				"""
+				SELECT name, payment_intent, status, square_payment_id, payment_entry, erpnext_sync_status
+				FROM `tabISM Payment Transaction`
+				WHERE repair_order = %s
+				FOR UPDATE NOWAIT
+				""",
+				(ro_name,),
+				as_dict=True,
+			)
+		except Exception as exc:
+			if _is_lock_nowait_error(exc):
+				return "in-progress"
+			raise
+		reconciliation_match: str | None = None
+		for row in rows:
+			if payment_intent and row.get("payment_intent") != payment_intent:
+				continue
+			status = row.get("status")
+			if status in IN_FLIGHT_TX_STATUSES:
+				return row["name"]
+			if (
+				reconciliation_match is None
+				and status == TX_STATUS_RECONCILIATION_ERROR
+				and _clean_str(row.get("square_payment_id"))
+				and not _clean_str(row.get("payment_entry"))
+				and row.get("erpnext_sync_status") == _SYNC_STATUS_MANUAL_REVIEW
+			):
+				reconciliation_match = row["name"]
+		return reconciliation_match
+
 	base: dict[str, Any] = {"repair_order": ro_name}
 	if payment_intent:
 		base["payment_intent"] = payment_intent
@@ -512,8 +562,12 @@ def _load_locked_tx_doc(tx_name: str, locked_row: dict[str, Any] | None = None):
 			_("ISM Payment Transaction {0} not found.").format(tx_name),
 			frappe.DoesNotExistError,
 		)
-	tx = frappe.get_doc("ISM Payment Transaction", tx_name)
-	tx.update(row)
+	try:
+		tx = frappe.get_doc("ISM Payment Transaction", tx_name)
+		tx.update(row)
+	except frappe.DoesNotExistError:
+		tx = frappe.get_doc({"doctype": "ISM Payment Transaction", **row})
+		tx.set("__islocal", 0)
 	tx._original_modified = row.get("modified")
 	tx._doc_before_save = None
 	return tx
@@ -618,7 +672,7 @@ def execute_tokenized_payment(
 	# Step 1a: Idempotency check first (preserves canonical lock order: tx -> RO -> SI)
 	existing_rows = frappe.db.sql(
 		"""
-		SELECT name, repair_order, payment_intent
+		SELECT *
 		FROM `tabISM Payment Transaction`
 		WHERE idempotency_key = %s
 		FOR UPDATE
@@ -633,7 +687,7 @@ def execute_tokenized_payment(
 				_("Idempotency key has already been used for a different Repair Order or payment intent."),
 				frappe.ValidationError,
 			)
-		existing_tx = frappe.get_doc("ISM Payment Transaction", existing["name"])
+		existing_tx = _load_locked_tx_doc(existing["name"], locked_row=existing)
 		return _build_charge_result(existing_tx, idempotent_replay=True)
 
 	# Step 1b: Lock Repair Order (and Sales Invoice if Invoice Balance)
@@ -715,7 +769,7 @@ def execute_tokenized_payment(
 		)
 
 	# Reject concurrent or unreconciled settled duplicate charge attempt for same (repair_order, payment_intent)
-	blocking_tx = _find_blocking_payment_tx(ro_name, intent)
+	blocking_tx = _find_blocking_payment_tx(ro_name, intent, for_update=True)
 	if blocking_tx:
 		frappe.throw(
 			_(
@@ -754,14 +808,20 @@ def execute_tokenized_payment(
 		tx.insert(ignore_permissions=True)
 	except (frappe.UniqueValidationError, frappe.DuplicateEntryError):
 		frappe.db.rollback()
-		winner_name = frappe.db.get_value(
-			"ISM Payment Transaction",
-			{"idempotency_key": idem_key},
-			"name",
+		winner_rows = frappe.db.sql(
+			"""
+			SELECT *
+			FROM `tabISM Payment Transaction`
+			WHERE idempotency_key = %s
+			FOR UPDATE
+			""",
+			(idem_key,),
+			as_dict=True,
 		)
-		if not winner_name:
+		if not winner_rows:
 			raise
-		winner = frappe.get_doc("ISM Payment Transaction", winner_name)
+		winner_row = winner_rows[0]
+		winner = _load_locked_tx_doc(winner_row["name"], locked_row=winner_row)
 		if winner.repair_order != ro_name or winner.payment_intent != intent:
 			frappe.throw(
 				_("Idempotency key has already been used for a different Repair Order or payment intent."),
@@ -833,6 +893,32 @@ def execute_tokenized_payment(
 			tx_doc.save(ignore_permissions=True)
 			frappe.db.commit()  # nosemgrep
 			frappe.throw(clean_err, frappe.ValidationError)
+
+		tx_doc = _load_locked_tx_doc(tx.name)
+		if not (
+			tx_doc.payment_entry
+			or tx_doc.square_payment_id
+			or tx_doc.status in _TERMINAL_TX_STATUSES
+		):
+			status_before = tx_doc.status
+			err_msg = _sanitize_error_message(f"Unexpected Square charge error: {exc}")
+			if isinstance(exc, frappe.ValidationError):
+				tx_doc.status = TX_STATUS_FAILED
+				tx_doc.square_status = "FAILED"
+				event_type = "payment.failed"
+			else:
+				tx_doc.status = TX_STATUS_PENDING
+				event_type = "payment.unexpected_error"
+			tx_doc.error_message = err_msg
+			tx_doc.append_audit_entry(
+				source="sync_api",
+				event_type=event_type,
+				summary=err_msg,
+				status_before=status_before,
+				status_after=tx_doc.status,
+			)
+			tx_doc.save(ignore_permissions=True)
+			frappe.db.commit()  # nosemgrep
 		raise
 
 	# Step 3: Row-locked reconciliation and immediate ERPNext Bank Account posting
@@ -1686,13 +1772,33 @@ def process_square_webhook_event(event: WebhookEventNormalized) -> dict[str, Any
 
 	tx_name: str | None = None
 	if sq_payment_id:
-		tx_name = frappe.db.get_value(
-			"ISM Payment Transaction",
-			{"square_payment_id": sq_payment_id},
-			"name",
+		rows = frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabISM Payment Transaction`
+			WHERE square_payment_id = %s
+			LIMIT 1
+			FOR UPDATE
+			""",
+			(sq_payment_id,),
+			as_dict=True,
 		)
-	if not tx_name and reference_id and frappe.db.exists("ISM Payment Transaction", reference_id):
-		tx_name = reference_id
+		if rows:
+			tx_name = rows[0]["name"]
+	if not tx_name and reference_id:
+		rows = frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabISM Payment Transaction`
+			WHERE name = %s
+			LIMIT 1
+			FOR UPDATE
+			""",
+			(reference_id,),
+			as_dict=True,
+		)
+		if rows:
+			tx_name = rows[0]["name"]
 
 	if not tx_name:
 		return {

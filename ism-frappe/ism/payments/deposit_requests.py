@@ -72,10 +72,15 @@ def _lock_repair_order(ro_name: str) -> dict[str, Any]:
 	return rows[0]
 
 
-def _has_in_flight_tx(ro_name: str, payment_intent: str | None = None) -> bool:
+def _has_in_flight_tx(
+	ro_name: str,
+	payment_intent: str | None = None,
+	*,
+	for_update: bool = False,
+) -> bool:
 	from ism.payments.erpnext_bridge import _find_blocking_payment_tx
 
-	return bool(_find_blocking_payment_tx(ro_name, payment_intent))
+	return bool(_find_blocking_payment_tx(ro_name, payment_intent, for_update=for_update))
 
 
 def _is_online_payments_enabled(company: str | None) -> bool:
@@ -170,7 +175,7 @@ def create_deposit_request(
 				frappe.ValidationError,
 			)
 
-	if _has_in_flight_tx(ro_name, payment_intent=INTENT_MANUAL_DEPOSIT):
+	if _has_in_flight_tx(ro_name, payment_intent=INTENT_MANUAL_DEPOSIT, for_update=True):
 		frappe.throw(
 			_("An online deposit payment is already in progress for this Repair Order."),
 			frappe.ValidationError,
@@ -224,7 +229,7 @@ def cancel_deposit_request(
 			frappe.ValidationError,
 		)
 
-	if _has_in_flight_tx(ro_name, payment_intent=INTENT_MANUAL_DEPOSIT):
+	if _has_in_flight_tx(ro_name, payment_intent=INTENT_MANUAL_DEPOSIT, for_update=True):
 		frappe.throw(
 			_("Cannot cancel deposit request while an online deposit payment is in progress."),
 			frappe.ValidationError,
