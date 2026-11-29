@@ -729,13 +729,21 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 		return list(dict.fromkeys(keys))
 
 	data = res.get("data") if isinstance(res.get("data"), dict) else res
-	containers: list[dict[str, Any]] = [c for c in (res, data) if isinstance(c, dict)]
-	for nested_key in ("quote", "appointment", "repair_order", "schedule_entry"):
+	containers: list[tuple[str | None, dict[str, Any]]] = [
+		(None, c) for c in (res, data) if isinstance(c, dict)
+	]
+	_nested_entity_prefix = {
+		"quote": "RO",
+		"appointment": "SE",
+		"repair_order": "RO",
+		"schedule_entry": "SE",
+	}
+	for nested_key, entity_prefix in _nested_entity_prefix.items():
 		nested = data.get(nested_key) if isinstance(data, dict) else None
 		if isinstance(nested, dict):
-			containers.append(nested)
+			containers.append((entity_prefix, nested))
 
-	for obj in containers:
+	for entity_prefix, obj in containers:
 		_add("SE", obj.get("schedule_entry"))
 		_add("SE", obj.get("origin_schedule_entry"))
 		if isinstance(obj.get("repair_order"), str):
@@ -743,9 +751,15 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 		name_val = obj.get("name")
 		if isinstance(name_val, str) and name_val.strip():
 			cleaned_name = name_val.strip()
-			if cleaned_name.startswith("SE-") or cmd in ("book", "reschedule"):
+			if cleaned_name.startswith("SE-"):
 				_add("SE", cleaned_name)
-			elif cleaned_name.startswith("RO-") or cmd in (
+			elif cleaned_name.startswith("RO-"):
+				_add("RO", cleaned_name)
+			elif entity_prefix is not None:
+				_add(entity_prefix, cleaned_name)
+			elif cmd in ("book", "reschedule"):
+				_add("SE", cleaned_name)
+			elif cmd in (
 				"quote",
 				"intake-slots",
 				"create-ro-from-entry",

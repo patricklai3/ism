@@ -2147,6 +2147,62 @@ class BinLocationClientAndCliTests(unittest.TestCase):
 		self.assertEqual(mock_client.receive_purchase_order.call_args.kwargs["bin_allocations"], {"P1": "A2-03"})
 		self.assertEqual(mock_client.create_purchase_invoice.call_args.kwargs["bin_location"], "A2-03")
 
+	def test_split_filter_expr_colon_values_and_allowlist(self) -> None:
+		from tools.cli_parsing import _split_filter_expr
+
+		# Colon-containing values (times, timestamps, URLs) must not split on ':'
+		self.assertEqual(_split_filter_expr("scheduled_start=10:00:00"), ["scheduled_start", "=", "10:00:00"])
+		self.assertEqual(
+			_split_filter_expr("modified=2026-11-17 09:30:00"),
+			["modified", "=", "2026-11-17 09:30:00"],
+		)
+		self.assertEqual(
+			_split_filter_expr("url=https://example.com:8443/path"),
+			["url", "=", "https://example.com:8443/path"],
+		)
+		# Valid Frappe operators (case-insensitive) still split as explicit operators
+		self.assertEqual(_split_filter_expr("service_bay=like:%Bay%"), ["service_bay", "like", "%Bay%"])
+		self.assertEqual(_split_filter_expr("status=not in:Cancelled,Closed"), ["status", "not in", "Cancelled,Closed"])
+		self.assertEqual(_split_filter_expr("name=LIKE:%Bay%"), ["name", "like", "%Bay%"])
+
+	def test_collect_job_keys_nested_entity_prefixes(self) -> None:
+		from tools.cli_commands import _collect_job_keys
+
+		# Nested repair_order/quote on book/reschedule must keep RO prefix
+		book_res = {
+			"data": {
+				"appointment": {"name": "SE-001"},
+				"repair_order": {"name": "RO-2026-001"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("book", argparse.Namespace(), book_res),
+			["SE:SE-001", "RO:RO-2026-001"],
+		)
+
+		reschedule_custom_ro = {
+			"data": {
+				"schedule_entry": {"name": "SE-002"},
+				"repair_order": {"name": "CUSTOM-RO-1"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("reschedule", argparse.Namespace(), reschedule_custom_ro),
+			["RO:CUSTOM-RO-1", "SE:SE-002"],
+		)
+
+		# Nested appointment/schedule_entry without SE- prefix on quote must keep SE prefix
+		quote_nested_appt = {
+			"data": {
+				"quote": {"name": "RO-2026-002"},
+				"appointment": {"name": "APPT-001"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("quote", argparse.Namespace(), quote_nested_appt),
+			["RO:RO-2026-002", "SE:APPT-001"],
+		)
+
 
 if __name__ == "__main__":
 	unittest.main()
