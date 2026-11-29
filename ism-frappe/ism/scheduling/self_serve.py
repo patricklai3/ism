@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, get_datetime, getdate, now_datetime
+from frappe.utils import add_days, cint, getdate, now_datetime
 
 from ism.scheduling.arrival_policy import (
 	format_customer_appointment_display,
@@ -29,13 +29,23 @@ from ism.scheduling.capacity import (
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
 	entry_datetimes,
-	fetch_leaves_by_employee,
-	find_conflicting_vehicle_entries,
 	intervals_overlap,
 	span_datetimes,
 )
 from ism.scheduling.self_serve_helpers import (
+	_build_action_item_content,
+	_can_safely_restart_read_transaction,
+	_check_vehicle_availability_under_lock,
+	_count_max_unassigned_overlaps,
 	_get_entry_field,
+	_is_snapshot_isolation_conflict,
+	_is_specific_tech_available_under_lock,
+	_release_savepoint_safe,
+	_resolve_now,
+	_rollback_savepoint_safe,
+	_serialize_required_skills,
+	_throw_self_serve_error,
+	_validate_target_slot,
 	get_required_skills_for_entry,
 	get_required_tags_for_entry,
 	get_self_serve_policy,
@@ -49,16 +59,7 @@ from ism.scheduling.self_serve_intake import (
 	_normalize_phone_fallback as _normalize_phone_fallback,
 	normalize_provisional_intake,
 )
-from ism.scheduling.shifts import (
-	apply_leave_to_shift_window,
-	get_technician_shift_window,
-	is_interval_within_shift,
-)
-from ism.scheduling.skills import (
-	is_technician_qualified,
-	load_active_technician_profiles,
-	normalize_skill_requirements,
-)
+from ism.scheduling.skills import normalize_skill_requirements
 from ism.scheduling.time_utils import (
 	calculate_working_span,
 	effective_end_time,
@@ -66,7 +67,6 @@ from ism.scheduling.time_utils import (
 	get_shop_settings,
 	normalize_date,
 	normalize_time,
-	to_timedelta,
 )
 from ism.utils.demo_mode import is_demo_mode
 
@@ -90,30 +90,6 @@ VALID_BOOKING_SOURCES: Tuple[str, ...] = (
 )
 
 _MAX_SELF_SERVE_SEARCH_DAYS = 60
-
-
-def _throw_self_serve_error(
-	message: str,
-	reason_code: str,
-	exc_cls=frappe.ValidationError,
-) -> None:
-	try:
-		frappe.throw(message, exc_cls)
-	except exc_cls as exc:
-		exc.reason_code = reason_code
-		raise
-
-
-def _resolve_now(now_dt: Optional[Union[datetime, str]]) -> datetime:
-	if now_dt is None:
-		dt = now_datetime()
-	elif isinstance(now_dt, datetime):
-		dt = now_dt
-	else:
-		dt = get_datetime(now_dt)
-	if dt.tzinfo is not None:
-		return dt.replace(tzinfo=None)
-	return dt
 
 
 def evaluate_reschedule_eligibility(
@@ -412,92 +388,6 @@ def find_self_serve_slots(
 	}
 
 
-def _validate_target_slot(
-	target_date: Union[str, date, datetime],
-	customer_arrival_time: str,
-	duration_minutes: int,
-	*,
-	settings: Dict[str, Any],
-	now_val: datetime,
-	require_same_day: bool = True,
-) -> Tuple[str, str, Callable[[Union[str, date, datetime]], bool]]:
-	"""Validate customer-supplied target_date + customer_arrival_time and return (iso_date, internal_start, holiday_fn)."""
-	iso_date = normalize_date(target_date)
-	if not iso_date:
-		_throw_self_serve_error(_("A valid appointment date is required."), "invalid_date")
-
-	offset_minutes = int(settings.get("customer_arrival_offset_minutes", 15))
-	internal_start_time = to_internal_slot_start(customer_arrival_time, offset_minutes=offset_minutes)
-	arrival_dt = to_customer_arrival_datetime(iso_date, internal_start_time, offset_minutes=offset_minutes)
-
-	target_dt = date.fromisoformat(iso_date)
-	today_date = now_val.date()
-	horizon_days = max(1, int(settings.get("self_serve_horizon_days", 30)))
-	max_date = today_date + timedelta(days=horizon_days)
-	if target_dt < today_date or target_dt > max_date:
-		_throw_self_serve_error(
-			_("Selected appointment date is outside the available booking window."),
-			"outside_horizon",
-		)
-
-	min_lead_minutes = max(0, int(settings.get("self_serve_min_lead_time_minutes", 120)))
-	earliest_arrival_dt = now_val + timedelta(minutes=min_lead_minutes)
-	if arrival_dt < earliest_arrival_dt:
-		_throw_self_serve_error(
-			_("Selected appointment time does not meet the minimum advance notice requirement."),
-			"lead_time_not_met",
-		)
-
-	holiday_fn = build_holiday_checker(settings.get("holiday_list"), add_days(target_dt, -30))
-	if holiday_fn(target_dt):
-		_throw_self_serve_error(
-			_("The shop is closed on the selected date."),
-			"shop_holiday",
-		)
-
-	op_start: timedelta = settings["operating_hours_start"]
-	op_end: timedelta = settings["operating_hours_end"]
-	bs_td: Optional[timedelta] = settings["break_start"]
-	be_td: Optional[timedelta] = settings["break_end"]
-	interval: int = int(settings.get("default_slot_interval") or 30)
-
-	if op_start >= op_end or interval <= 0:
-		_throw_self_serve_error(
-			_("Online scheduling is unavailable for the selected date."),
-			"outside_operating_hours",
-		)
-
-	start_td = to_timedelta(internal_start_time)
-	if start_td < op_start or start_td >= op_end:
-		_throw_self_serve_error(
-			_("Selected appointment time is outside shop operating hours."),
-			"outside_operating_hours",
-		)
-
-	delta_seconds = int((start_td - op_start).total_seconds())
-	if delta_seconds < 0 or delta_seconds % (interval * 60) != 0:
-		_throw_self_serve_error(
-			_("Selected appointment time is not an available appointment slot."),
-			"invalid_slot_time",
-		)
-
-	if bs_td is not None and be_td is not None and bs_td <= start_td < be_td:
-		_throw_self_serve_error(
-			_("Selected appointment time is unavailable during the midday shop break."),
-			"break_window",
-		)
-
-	if require_same_day:
-		eff_end = effective_end_time(start_td, duration_minutes, bs_td, be_td)
-		if eff_end > op_end:
-			_throw_self_serve_error(
-				_("Selected appointment time does not leave enough time within shop hours to complete this service."),
-				"exceeds_operating_hours",
-			)
-
-	return iso_date, internal_start_time, holiday_fn
-
-
 def _lock_schedule_entry(schedule_entry: str) -> Dict[str, Any]:
 	"""Acquire FOR UPDATE row lock and return full current-read column snapshot of Schedule Entry."""
 	rows = frappe.db.sql(
@@ -671,100 +561,6 @@ def _select_available_bay_under_lock(
 		_("No appointment capacity is available for the selected date and time."),
 		"capacity_conflict",
 	)
-
-
-def _serialize_required_skills(reqs: Sequence[Tuple[str, int]]) -> Optional[str]:
-	if not reqs:
-		return None
-	return json.dumps([[skill, int(diff)] for skill, diff in reqs])
-
-
-def _is_specific_tech_available_under_lock(
-	emp_id: str,
-	span: Dict[str, Any],
-	*,
-	settings: Dict[str, Any],
-	required_skills: Sequence[Tuple[str, int]],
-	current_blocking: Sequence[Dict[str, Any]],
-	active_techs: Sequence[str],
-	enable_tech: bool,
-	holiday_fn: Optional[Callable[[Union[str, date, datetime]], bool]] = None,
-) -> bool:
-	"""Return True iff emp_id is active, skill-qualified, on-shift after AM/PM leave, and overlap-free."""
-	if enable_tech and emp_id not in active_techs:
-		return False
-	emp_status = frappe.db.get_value("Employee", emp_id, "status")
-	if emp_status != "Active":
-		return False
-
-	profile = load_active_technician_profiles([emp_id]).get(emp_id)
-	if required_skills and (not profile or not is_technician_qualified(profile, required_skills)):
-		return False
-
-	seg_dates = [s["date"] for s in span["segments"]] or [span["start_date"]]
-	leaves_by_emp = fetch_leaves_by_employee([emp_id], min(seg_dates), max(seg_dates))
-	emp_leaves = leaves_by_emp.get(emp_id, ())
-	for prop_seg in span["segments"]:
-		seg_date = str(prop_seg["date"])
-		raw_shift = get_technician_shift_window(profile, seg_date, settings=settings)
-		eff_shift = apply_leave_to_shift_window(raw_shift, emp_leaves, seg_date)
-		if not is_interval_within_shift(
-			to_timedelta(prop_seg["start_time"]),
-			to_timedelta(prop_seg["end_time"]),
-			eff_shift,
-		):
-			return False
-
-	prop_start_dt, prop_end_dt = span_datetimes(span)
-	for ent in current_blocking:
-		if (ent.get("assigned_technician") or "").strip() != emp_id:
-			continue
-		ex_start_dt, ex_end_dt = entry_datetimes(ent, is_holiday_fn=holiday_fn)
-		if intervals_overlap(prop_start_dt, prop_end_dt, ex_start_dt, ex_end_dt):
-			return False
-	return True
-
-
-def _count_max_unassigned_overlaps(
-	span: Dict[str, Any],
-	current_blocking: Sequence[Dict[str, Any]],
-	holiday_fn: Optional[Callable[[Union[str, date, datetime]], bool]] = None,
-) -> int:
-	"""Count max concurrent unassigned blocking entries overlapping any working segment of span."""
-	unassigned_segs_by_date: Dict[str, List[Tuple[timedelta, timedelta, str]]] = {}
-	for ent in current_blocking:
-		if (ent.get("assigned_technician") or "").strip():
-			continue
-		e_span = calculate_working_span(
-			ent.get("scheduled_date"),
-			ent.get("scheduled_time"),
-			ent.get("estimated_duration") or 0,
-			is_holiday_fn=holiday_fn,
-		)
-		e_name = str(ent.get("name") or "")
-		for s in e_span["segments"]:
-			unassigned_segs_by_date.setdefault(str(s["date"]), []).append((
-				to_timedelta(s["start_time"]),
-				to_timedelta(s["end_time"]),
-				e_name,
-			))
-
-	if not unassigned_segs_by_date:
-		return 0
-
-	max_overlap = 0
-	for prop_seg in span["segments"]:
-		seg_date = str(prop_seg["date"])
-		seg_start = to_timedelta(prop_seg["start_time"])
-		seg_end = to_timedelta(prop_seg["end_time"])
-		names = {
-			e_name
-			for ex_s, ex_e, e_name in unassigned_segs_by_date.get(seg_date, ())
-			if intervals_overlap(seg_start, seg_end, ex_s, ex_e)
-		}
-		if len(names) > max_overlap:
-			max_overlap = len(names)
-	return max_overlap
 
 
 def _assign_technician_under_lock(
@@ -945,93 +741,6 @@ def _check_technician_capacity_under_lock(
 		holiday_fn=holiday_fn,
 	)
 	return res.get("assigned_technician")
-
-
-def _check_vehicle_availability_under_lock(
-	target_entry: Any,
-	iso_date: str,
-	internal_start_time: str,
-	duration_minutes: int,
-	*,
-	exclude_entry: Optional[str] = None,
-	holiday_fn: Optional[Callable[[Union[str, date, datetime]], bool]] = None,
-) -> None:
-	"""Enforce no overlapping active appointment for the same vehicle or phone under active locks."""
-	conflicts = find_conflicting_vehicle_entries(
-		target_entry=target_entry,
-		scheduled_date=iso_date,
-		scheduled_time=internal_start_time,
-		duration_minutes=duration_minutes,
-		exclude_entry=exclude_entry,
-		is_holiday_fn=holiday_fn,
-		use_current_read=True,
-	)
-	if not conflicts:
-		return
-	match_kind = conflicts[0].get("_conflict_match_kind") or "vehicle"
-	if match_kind == "phone":
-		msg = _(
-			"You have reached the maximum number of overlapping appointments allowed for this phone number. "
-			"Please choose a different time."
-		)
-	else:
-		msg = _(
-			"This vehicle already has an overlapping appointment scheduled during the selected time. "
-			"Please choose a different time."
-		)
-	_throw_self_serve_error(msg, "vehicle_conflict")
-
-
-def _release_savepoint_safe(savepoint_name: str) -> None:
-	if hasattr(frappe.db, "release_savepoint"):
-		try:
-			frappe.db.release_savepoint(savepoint_name)
-		except Exception:
-			pass
-
-
-def _rollback_savepoint_safe(savepoint_name: str) -> None:
-	"""Roll back to savepoint without masking the originating exception if DB rolled back the tx."""
-	try:
-		frappe.db.rollback(save_point=savepoint_name)
-	except Exception:
-		pass
-
-
-def _is_snapshot_isolation_conflict(exc: Exception) -> bool:
-	"""Return True for MariaDB ER_CHECKREAD (1020) snapshot-isolation conflict on locking read."""
-	return isinstance(exc, frappe.QueryDeadlockError) and "1020" in str(exc)
-
-
-def _can_safely_restart_read_transaction() -> bool:
-	"""Return True iff the current DB transaction has zero writes, zero pending callbacks, and tx control enabled."""
-	db = getattr(frappe, "db", None)
-	if db is None:
-		return False
-	if getattr(db, "_disable_transaction_control", False):
-		return False
-
-	tx_writes = getattr(db, "transaction_writes", None)
-	if tx_writes is None or cint(tx_writes) != 0:
-		return False
-
-	for cb_attr in ("before_commit", "after_commit", "before_rollback", "after_rollback"):
-		cb = getattr(db, cb_attr, None)
-		if cb is None:
-			continue
-		try:
-			if len(cb) > 0:
-				return False
-		except TypeError:
-			funcs = getattr(cb, "_functions", None)
-			if funcs:
-				return False
-
-	for sp_attr in ("_savepoints", "savepoints"):
-		if getattr(db, sp_attr, None):
-			return False
-
-	return True
 
 
 def reschedule_self_serve_appointment(
@@ -1473,81 +1182,6 @@ def create_provisional_booking(
 		"vehicle_display": intake["provisional_vehicle_info"] or se.get_display_vehicle(),
 		"vehicle_info": intake["vehicle_info"],
 	}
-
-
-def _build_action_item_content(event_type: str, payload: Dict[str, Any]) -> Tuple[str, str, str]:
-	se_name = str(payload.get("schedule_entry") or "").strip()
-	customer_display = str(payload.get("customer_display") or "Customer").strip()
-	vehicle_display = str(payload.get("vehicle_display") or "").strip()
-	sched_date = str(payload.get("scheduled_date") or "").strip()
-	internal_start = str(payload.get("internal_start_time") or "").strip()
-	cust_arrival = str(payload.get("customer_arrival_time") or "").strip()
-	cust_display_dt = str(payload.get("customer_display_datetime") or "").strip()
-	bay = str(payload.get("service_bay") or "").strip()
-
-	custom_dedup = str(payload.get("dedup_key") or "").strip()
-
-	if event_type == "self_serve_booking_created":
-		dedup_key = custom_dedup or f"self_serve_booking:{se_name}"
-		title = f"New Self-Serve Booking: {customer_display} ({se_name})" if se_name else f"New Self-Serve Booking: {customer_display}"
-		lines = [
-			f"Schedule Entry: {se_name}",
-			f"Source: {payload.get('booking_source') or 'Website Self-Serve'}",
-			f"Customer: {customer_display}",
-		]
-		if payload.get("phone"):
-			lines.append(f"Phone: {payload['phone']}")
-		if payload.get("email"):
-			lines.append(f"Email: {payload['email']}")
-		if vehicle_display:
-			lines.append(f"Vehicle: {vehicle_display}")
-		if payload.get("waiter_preference"):
-			lines.append(f"Preference: {payload['waiter_preference']}")
-		lines.append(f"Customer Drop-Off: {cust_display_dt or f'{sched_date} {cust_arrival}'}")
-		lines.append(f"Internal Bay Start: {sched_date} {internal_start}")
-		if bay:
-			lines.append(f"Assigned Bay: {bay}")
-		packages = payload.get("packages")
-		if isinstance(packages, list) and packages:
-			lines.append("Services: " + ", ".join(str(p) for p in packages))
-		return title[:140], "\n".join(lines), dedup_key
-
-	if event_type == "self_serve_appointment_rescheduled":
-		rc = payload.get("reschedule_count", "")
-		dedup_key = custom_dedup or f"self_serve_reschedule:{se_name}:{rc}"
-		title = f"Appointment Rescheduled: {customer_display} ({se_name})" if se_name else f"Appointment Rescheduled: {customer_display}"
-		prev_date = str(payload.get("previous_scheduled_date") or "").strip()
-		prev_internal = str(payload.get("previous_internal_start_time") or "").strip()
-		prev_cust = str(
-			payload.get("previous_customer_display_datetime")
-			or f"{prev_date} {payload.get('previous_customer_arrival_time') or ''}".strip()
-		)
-		lines = [
-			f"Schedule Entry: {se_name}",
-			f"Customer: {customer_display}",
-		]
-		if vehicle_display:
-			lines.append(f"Vehicle: {vehicle_display}")
-		lines.append(f"Previous Customer Drop-Off: {prev_cust}")
-		lines.append(f"Previous Internal Bay Start: {prev_date} {prev_internal}")
-		lines.append(f"New Customer Drop-Off: {cust_display_dt or f'{sched_date} {cust_arrival}'}")
-		lines.append(f"New Internal Bay Start: {sched_date} {internal_start}")
-		if bay:
-			lines.append(f"Assigned Bay: {bay}")
-		lines.append(f"Reschedule Count: {rc}")
-		if payload.get("reason"):
-			lines.append(f"Customer Reason: {payload['reason']}")
-		return title[:140], "\n".join(lines), dedup_key
-
-	dedup_key = custom_dedup or f"scheduling_event:{event_type}:{se_name}"
-	title = f"Scheduling Event ({event_type}): {se_name or customer_display}"
-	lines = [
-		f"Event: {event_type}",
-		f"Schedule Entry: {se_name}",
-		f"Customer Drop-Off: {cust_display_dt or f'{sched_date} {cust_arrival}'}",
-		f"Internal Bay Start: {sched_date} {internal_start}",
-	]
-	return title[:140], "\n".join(lines), dedup_key
 
 
 def emit_scheduling_domain_event(
