@@ -401,3 +401,53 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro4.discount_amount = -5.0
 			with self.assertRaises(frappe.ValidationError):
 				ro4.validate()
+
+	def test_calculate_totals_recomputes_payment_status_and_preserves_refunded(self):
+		"""CH-1006: calculate_totals keeps payment_status in sync on supplement/decline while preserving Refunded."""
+		disabled_settings = SimpleNamespace(shop_supplies_percentage=0.0, shop_supplies_cap=0.0)
+		with patch("ism.ism.doctype.repair_order.pricing.frappe.get_single", return_value=disabled_settings):
+			ro = self._create_ro(
+				services=[
+					{
+						"service_title": "Initial Service",
+						"status": "Approved",
+						"labor_hours": 2.0,
+						"labor_rate": 100.0,
+					}
+				],
+				approval_status="Approved",
+			)
+			ro.paid_amount = 200.0
+			ro.insert(ignore_permissions=True)
+			self.track(ro)
+
+			self.assertEqual(flt(ro.grand_total), 200.0)
+			self.assertEqual(flt(ro.outstanding_amount), 0.0)
+			self.assertEqual(ro.payment_status, "Paid")
+
+			# Deposit-then-supplement: adding a $150 service must move Paid -> Partially Paid
+			ro.append(
+				"services",
+				{
+					"service_title": "Supplemental Service",
+					"status": "Approved",
+					"labor_hours": 1.5,
+					"labor_rate": 100.0,
+				},
+			)
+			ro.save(ignore_permissions=True)
+			self.assertEqual(flt(ro.grand_total), 350.0)
+			self.assertEqual(flt(ro.outstanding_amount), 150.0)
+			self.assertEqual(ro.payment_status, "Partially Paid")
+
+			# Deposit-then-decline: declining the supplement must move Partially Paid -> Paid
+			ro.services[1].status = "Declined"
+			ro.save(ignore_permissions=True)
+			self.assertEqual(flt(ro.grand_total), 200.0)
+			self.assertEqual(flt(ro.outstanding_amount), 0.0)
+			self.assertEqual(ro.payment_status, "Paid")
+
+			# Explicit Refunded status must be preserved across calculate_totals
+			ro.payment_status = "Refunded"
+			ro.validate()
+			self.assertEqual(ro.payment_status, "Refunded")

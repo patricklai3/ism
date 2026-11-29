@@ -21,11 +21,13 @@ except ImportError:
 
 try:
 	from ism.api.estimation_service import (
+		_prefetch_items_meta,
 		get_estimate,
 		get_total_estimate,
 		estimate_repair_order,
 	)
 except ImportError:
+	_prefetch_items_meta = None
 	get_estimate = None
 	get_total_estimate = None
 	estimate_repair_order = None
@@ -522,3 +524,23 @@ class TestEstimationMath(ISMTestCase):
 		res = estimate_repair_order(ro.name)
 		# Tires sigma is 0.15 -> ceil(exp(ln(60) + 0.15 * 0.8416212)) = 69 (not default sigma 0.30 -> 78)
 		self.assertEqual(res["total_minutes"], 69)
+
+	def test_prefetch_items_meta_returns_more_than_20_items(self):
+		"""CH-656: _prefetch_items_meta must not truncate at Frappe's 20-row default page length."""
+		self._require_service()
+		codes = []
+		for i in range(22):
+			code = f"SIM_PREFETCH_{i:02d}"
+			self.create_test_item(
+				code,
+				item_name=f"Prefetch Item {i:02d}",
+				item_group="Brake",
+				custom_frt=0.5,
+				standard_rate=25.0,
+			)
+			codes.append(code)
+
+		meta = _prefetch_items_meta(codes)
+		self.assertEqual(len(meta), 22)
+		for code in codes:
+			self.assertIn(code, meta)

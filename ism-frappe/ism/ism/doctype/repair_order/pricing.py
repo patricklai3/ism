@@ -372,8 +372,30 @@ def calculate_service_totals(ro) -> None:
 	ro.total_billed_hours = total_billed_hours
 
 
+def _compute_payment_status(
+	paid_amount: float,
+	target_total: float,
+	has_invoice: bool = False,
+) -> str:
+	"""Derive consistent Repair Order payment_status from paid and target totals."""
+	paid = flt(paid_amount, 2)
+	total = flt(target_total, 2)
+	if has_invoice:
+		outstanding = max(0.0, flt(total - paid, 2))
+		if outstanding <= 0:
+			return "Paid"
+		if paid > 0:
+			return "Partially Paid"
+		return "Unpaid"
+	if paid <= 0:
+		return "Unpaid"
+	if total > 0 and paid >= total:
+		return "Paid"
+	return "Partially Paid"
+
+
 def calculate_totals(ro) -> None:
-	"""Calculate strictly pre-tax Repair Order totals and outstanding balance."""
+	"""Calculate strictly pre-tax Repair Order totals, outstanding balance, and payment status."""
 	has_approved = any(s.status == "Approved" for s in ro.services)
 	if has_approved:
 		services_subtotal = sum(flt(s.total_amount) for s in ro.services if s.status == "Approved")
@@ -406,6 +428,7 @@ def calculate_totals(ro) -> None:
 	ro.grand_total = net
 
 	target_total = net
+	has_submitted_si = False
 	si_name = getattr(ro, "sales_invoice", None)
 	if si_name:
 		si_meta = frappe.db.get_value(
@@ -416,8 +439,16 @@ def calculate_totals(ro) -> None:
 		)
 		if si_meta and cint(si_meta.get("docstatus")) == 1:
 			target_total = flt(si_meta.get("grand_total"), 2)
+			has_submitted_si = True
 
-	ro.outstanding_amount = max(0.0, flt(target_total - flt(ro.paid_amount), 2))
+	paid_amount = flt(getattr(ro, "paid_amount", 0), 2)
+	ro.outstanding_amount = max(0.0, flt(target_total - paid_amount, 2))
+	if getattr(ro, "payment_status", None) != "Refunded":
+		ro.payment_status = _compute_payment_status(
+			paid_amount,
+			target_total,
+			has_invoice=has_submitted_si,
+		)
 
 
 def _has_prior_authorization(ro) -> bool:

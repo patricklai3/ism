@@ -301,7 +301,7 @@ def _prefetch_items_meta(item_codes: List[str]) -> Dict[str, Dict[str, Any]]:
 	if frappe.db.has_column("Item", "custom_frt"):
 		fields.append("custom_frt")
 
-	rows = frappe.get_list("Item", filters={"name": ["in", unique_codes]}, fields=fields)
+	rows = frappe.get_list("Item", filters={"name": ["in", unique_codes]}, fields=fields, limit_page_length=0)
 	return {r["name"]: r for r in rows}
 
 

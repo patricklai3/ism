@@ -61,6 +61,7 @@ def list_inspection_templates(include_inactive: bool | int | str = False) -> dic
 		filters=filters,
 		fields=["name", "template_name", "is_active", "description"],
 		order_by="template_name asc",
+		limit_page_length=0,
 	)
 
 	item_counts: dict[str, int] = {}

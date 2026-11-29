@@ -19,7 +19,7 @@ from ism.api.parts_stock import (
 	get_items_bin_stock_batch,
 )
 from ism.ism.doctype.repair_order.fulfillment import complete_linked_schedule_entries
-from ism.ism.doctype.repair_order.pricing import _is_customer_supplied_part
+from ism.ism.doctype.repair_order.pricing import _compute_payment_status, _is_customer_supplied_part
 from ism.utils.demo_mode import is_demo_mode
 
 _REOPEN_FROM_STATUSES = ("Billed / Paid", "Closed / Released")
@@ -406,28 +406,6 @@ def _persist_ro_payment_fields(
 			setattr(ro_doc, key, value)
 		if update_modified and ro_name and frappe.db.exists("Repair Order", ro_name):
 			ro_doc.modified = frappe.db.get_value("Repair Order", ro_name, "modified")
-
-
-def _compute_payment_status(
-	paid_amount: float,
-	target_total: float,
-	has_invoice: bool = False,
-) -> str:
-	"""Derive consistent Repair Order payment_status from paid and target totals."""
-	paid = flt(paid_amount, 2)
-	total = flt(target_total, 2)
-	if has_invoice:
-		outstanding = max(0.0, flt(total - paid, 2))
-		if outstanding <= 0:
-			return "Paid"
-		if paid > 0:
-			return "Partially Paid"
-		return "Unpaid"
-	if paid <= 0:
-		return "Unpaid"
-	if total > 0 and paid >= total:
-		return "Paid"
-	return "Partially Paid"
 
 
 def _recompute_ro_payment_state(

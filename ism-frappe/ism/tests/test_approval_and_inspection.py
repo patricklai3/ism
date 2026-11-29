@@ -1172,3 +1172,24 @@ class TestApprovalAndInspection(ISMTestCase):
 			pluck="name",
 		)
 		self.assertEqual(attached_files, [])
+
+	def test_list_inspection_templates_returns_more_than_20_templates(self):
+		"""CH-665: list_inspection_templates must not truncate at Frappe's 20-row default page length."""
+		created_names = set()
+		for i in range(22):
+			tpl_name = f"{TEST_PREFIX}BulkTpl_{i:02d}"
+			if frappe.db.exists("Inspection Template", tpl_name):
+				frappe.delete_doc("Inspection Template", tpl_name, force=True, ignore_permissions=True)
+			tpl = frappe.get_doc({
+				"doctype": "Inspection Template",
+				"template_name": tpl_name,
+				"is_active": 1,
+				"items": [{"inspection_description": f"Check item {i:02d}", "category": "Exterior"}],
+			}).insert(ignore_permissions=True)
+			self.track(tpl)
+			created_names.add(tpl.name)
+
+		listed = list_inspection_templates()
+		returned_names = {t["name"] for t in listed["templates"]}
+		self.assertTrue(created_names.issubset(returned_names))
+		self.assertGreaterEqual(listed["count"], 22)
