@@ -575,6 +575,28 @@ class TestCliHooksAndInstaller(unittest.TestCase):
 			self.assertTrue(status["manifest_exists"])
 			self.assertFalse(status["config_entry"]["enabled"])
 
+	def test_install_sidecar_does_not_write_manifest_on_validation_or_malformed_config_error(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			cfg_dir = Path(tmp)
+			manifest_path = cfg_dir / "sidecars" / install_sidecar.SIDECAR_ID / "sidecar.json"
+
+			# Missing project_id on first enable raises ValueError without writing sidecar.json
+			with self.assertRaises(ValueError):
+				install_sidecar.install_sidecar(config_dir=cfg_dir, project_id=None, enable=True)
+			self.assertFalse(manifest_path.exists())
+
+			# Malformed JSON in config.json raises JSONDecodeError without writing sidecar.json
+			(cfg_dir / "config.json").write_text("{not-valid-json", encoding="utf-8")
+			with self.assertRaises(json.JSONDecodeError):
+				install_sidecar.install_sidecar(config_dir=cfg_dir, project_id="proj-uuid-123", enable=True)
+			self.assertFalse(manifest_path.exists())
+
+			# Non-object JSON in config.json raises TypeError without writing sidecar.json
+			(cfg_dir / "config.json").write_text("[]", encoding="utf-8")
+			with self.assertRaises(TypeError):
+				install_sidecar.install_sidecar(config_dir=cfg_dir, project_id="proj-uuid-123", enable=True)
+			self.assertFalse(manifest_path.exists())
+
 	def test_get_only_agent_endpoints_use_http_get_with_query_params(self) -> None:
 		from tools.client import IsmAgentClient
 		from tools.config import IsmConfig

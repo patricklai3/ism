@@ -92,13 +92,6 @@ def install_sidecar(
 	manifest_path = sidecar_dir / "sidecar.json"
 	config_path = config_dir / "config.json"
 
-	manifest = build_sidecar_manifest(
-		agent_os_root=root,
-		env_file=resolved_env,
-		python_exe=python_exe,
-	)
-	_write_json_atomic(manifest_path, manifest)
-
 	config = _read_json_dict(config_path)
 	sidecars = config.get("sidecars")
 	if not isinstance(sidecars, dict):
@@ -116,6 +109,13 @@ def install_sidecar(
 	entry["schemaVersion"] = 1
 	sidecars[SIDECAR_ID] = entry
 	config["sidecars"] = sidecars
+
+	manifest = build_sidecar_manifest(
+		agent_os_root=root,
+		env_file=resolved_env,
+		python_exe=python_exe,
+	)
+	_write_json_atomic(manifest_path, manifest)
 	_write_json_atomic(config_path, config)
 	return manifest_path, config_path
 
