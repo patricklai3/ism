@@ -447,6 +447,27 @@ def process_board_event(
 	clean_name = event_name.strip()
 
 	with _as_system_user():
+		locked_rows = frappe.db.sql(
+			"""
+			SELECT `ai_status`, `thread`
+			FROM `tabShop Board Event`
+			WHERE `name` = %s
+			FOR UPDATE
+			""",
+			(clean_name,),
+			as_dict=True,
+		)
+		if locked_rows:
+			locked_status = locked_rows[0].get("ai_status") or ""
+			if locked_status in ("PROCESSING", "COMPLETED"):
+				return {
+					"event_name": clean_name,
+					"thread_key": locked_rows[0].get("thread"),
+					"ai_status": locked_status,
+					"skipped": True,
+					"reason": f"Board event is already {locked_status}.",
+				}
+
 		event_doc = frappe.get_doc("Shop Board Event", clean_name)
 		thread_doc = frappe.get_doc("Shop Board Thread", event_doc.thread)
 		ro_name = event_doc.repair_order or thread_doc.repair_order
@@ -471,6 +492,9 @@ def process_board_event(
 			ai_status="PROCESSING",
 			ai_error=None,
 		)
+		if not getattr(frappe.flags, "in_test", False):
+			# Release FOR UPDATE claim lock before external LLM HTTP I/O
+			frappe.db.commit()  # nosemgrep
 
 		try:
 			context = gather_ro_comms_context(thread_doc, event_doc)

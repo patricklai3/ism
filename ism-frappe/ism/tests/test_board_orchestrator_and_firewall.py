@@ -494,3 +494,129 @@ class TestBoardOrchestratorAndFirewall(ISMTestCase):
 		self.assertEqual(ev.ai_status, "FAILED")
 		self.assertTrue(bool(ev.ai_error))
 		self.assertNotIn("sk-secret-token-99999", ev.ai_error or "")
+
+	def test_process_board_event_atomic_claim_guard_and_commit_before_llm(self):
+		"""CH-1018: Atomic FOR UPDATE claim short-circuits PROCESSING/COMPLETED and commits before LLM I/O."""
+		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
+		thread_key = ro_thread_key(ro.name)
+		ev = self._insert_capture_event(thread_key, body_text="Check alternator voltage drop")
+		self._track_ro_board_artifacts(ro.name)
+
+		for blocked_status in ("PROCESSING", "COMPLETED"):
+			ev.db_set({"ai_status": blocked_status, "ai_error": ""}, update_modified=False)
+			mock_provider = MagicMock()
+			with (
+				patch("ism.board.orchestrator.get_ai_provider", return_value=mock_provider),
+				patch("ism.board.orchestrator.gather_ro_comms_context") as mock_ctx,
+			):
+				res = process_board_event(ev.name)
+			self.assertTrue(res.get("skipped"))
+			self.assertEqual(res.get("ai_status"), blocked_status)
+			mock_ctx.assert_not_called()
+			mock_provider.analyze_capture.assert_not_called()
+
+		# Verify lock -> get_doc -> commit -> analyze_capture ordering when not in_test
+		ev.db_set({"ai_status": "QUEUED", "ai_error": ""}, update_modified=False)
+		call_order: list[str] = []
+		real_sql = frappe.db.sql
+		real_get_doc = frappe.get_doc
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if (
+				isinstance(query, str)
+				and "tabShop Board Event" in query
+				and "FOR UPDATE" in query.upper()
+				and "AI_STATUS" in query.upper()
+			):
+				call_order.append("for_update")
+			return real_sql(query, values, *args, **kwargs)
+
+		def _spy_get_doc(doctype=None, name=None, *args, **kwargs):
+			if doctype == "Shop Board Event" and name == ev.name and "get_event_doc" not in call_order:
+				call_order.append("get_event_doc")
+			return real_get_doc(doctype, name, *args, **kwargs)
+
+		def _fake_commit():
+			call_order.append("commit")
+
+		def _fake_analyze(**kwargs):
+			call_order.append("analyze_capture")
+			return {"transcript": "", "action_items": [], "followup_question": ""}
+
+		provider = MagicMock()
+		provider.analyze_capture.side_effect = _fake_analyze
+
+		orig_in_test = getattr(frappe.flags, "in_test", False)
+		try:
+			frappe.flags.in_test = False
+			with (
+				patch.object(frappe.db, "sql", side_effect=_spy_sql),
+				patch.object(frappe, "get_doc", side_effect=_spy_get_doc),
+				patch.object(frappe.db, "commit", side_effect=_fake_commit),
+				patch("ism.board.orchestrator.get_ai_provider", return_value=provider),
+			):
+				res = process_board_event(
+					ev.name,
+					result_dispatcher=lambda _doc, _res: {"outcome": "NO_OP"},
+				)
+		finally:
+			frappe.flags.in_test = orig_in_test
+
+		self.assertEqual(res.get("ai_status"), "COMPLETED")
+		self.assertEqual(call_order, ["for_update", "get_event_doc", "commit", "analyze_capture"])
+
+	def test_extract_media_refs_reads_media_attachments_across_input_types(self):
+		"""CH-935: _extract_media_refs reads media_attachments from Event name, Document, and dict."""
+		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
+		thread_key = ro_thread_key(ro.name)
+		ref_primary = {
+			"file_ref": "m_1111222233334444",
+			"filename": "rotor.jpg",
+			"content_type": "image/jpeg",
+			"backend": "Frappe Private File",
+		}
+		ref_legacy = {
+			"file_ref": "m_9999888877776666",
+			"filename": "legacy.jpg",
+			"content_type": "image/jpeg",
+			"backend": "Frappe Private File",
+		}
+		ev = self._insert_capture_event(
+			thread_key,
+			body_text="Brake rotor inspection photo",
+			media_attachments=[ref_primary],
+		)
+		self._track_ro_board_artifacts(ro.name)
+
+		# 1. Event name lookup reads media_attachments from DB
+		by_name = media_storage._extract_media_refs(ev.name)
+		self.assertEqual(len(by_name), 1)
+		self.assertEqual(by_name[0]["file_ref"], ref_primary["file_ref"])
+
+		resolved = media_storage.resolve_event_media_ref(
+			ev.name,
+			ref_primary["file_ref"],
+			user="Administrator",
+			roles=("System Manager",),
+		)
+		self.assertEqual(resolved["file_ref"], ref_primary["file_ref"])
+
+		with self.assertRaises(frappe.PermissionError):
+			media_storage._extract_media_refs("SBE-DOES-NOT-EXIST-99999")
+
+		# 2. Document object prefers media_attachments over media_refs_json
+		by_doc = media_storage._extract_media_refs(ev)
+		self.assertEqual(len(by_doc), 1)
+		self.assertEqual(by_doc[0]["file_ref"], ref_primary["file_ref"])
+
+		# 3. Dict prefers media_attachments over legacy media_refs_json / media_refs
+		by_dict_pref = media_storage._extract_media_refs(
+			{
+				"media_attachments": json.dumps([ref_primary]),
+				"media_refs_json": json.dumps([ref_legacy]),
+			}
+		)
+		self.assertEqual(by_dict_pref[0]["file_ref"], ref_primary["file_ref"])
+
+		by_dict_fallback = media_storage._extract_media_refs({"media_refs_json": json.dumps([ref_legacy])})
+		self.assertEqual(by_dict_fallback[0]["file_ref"], ref_legacy["file_ref"])
