@@ -181,9 +181,15 @@ class TestCrossTrackSeams(ISMTestCase):
 		return email
 
 	def _attach_portal_request(self, cookie_value: str | None = None) -> _RecordingCookieManager:
+		from ism.portal.auth import generate_portal_csrf_token
+
 		cm = _RecordingCookieManager()
 		frappe.local.cookie_manager = cm
-		headers = {"User-Agent": "ISM-CrossTrack-Test/1.0"}
+		headers = {
+			"User-Agent": "ISM-CrossTrack-Test/1.0",
+			"Origin": "https://portal.example.test",
+			"X-Frappe-CSRF-Token": generate_portal_csrf_token(),
+		}
 		if cookie_value:
 			headers["Cookie"] = f"{DEFAULT_PORTAL_COOKIE_NAME}={cookie_value}"
 		builder = EnvironBuilder(

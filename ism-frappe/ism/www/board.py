@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from urllib.parse import quote, unquote
 
 import frappe
@@ -15,6 +14,7 @@ from ism.api import board as board_api
 from ism.board.contracts import parse_ro_from_thread_key
 from ism.board.gateways import resolve_actor_role
 from ism.board.projections import resolve_thread_key
+from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import apply_page_security_headers, compute_asset_version
 
 no_cache = 1
@@ -168,4 +168,4 @@ def get_context(context):
 	context.user_full_name = user_full_name
 	context.tech_id = tech_id
 	context.csrf_token = csrf_token
-	context.boot_json = json.dumps(boot_data, default=str).replace("</", "<\\/")
+	context.boot_json = safe_json_for_script(boot_data)

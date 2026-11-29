@@ -58,7 +58,7 @@ from ism.portal import (
 	render_sales_invoice_pdf,
 	submit_ro_pin,
 )
-from ism.portal.auth import clear_portal_auth_rate_limits
+from ism.portal.auth import clear_portal_auth_rate_limits, generate_portal_csrf_token
 from ism.setup_tasks.seed import ensure_square_bank_account_and_mop
 from ism.tests.base import ISMTestCase, retry_on_deadlock
 
@@ -208,9 +208,14 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		frappe.local.request = SimpleNamespace(
 			cookies=cookies,
 			remote_addr=ip,
-			headers={"User-Agent": "ISM-Portal-Wave3A-Test/1.0"},
+			headers={
+				"User-Agent": "ISM-Portal-Wave3A-Test/1.0",
+				"Origin": "https://portal.example.test",
+				"X-Frappe-CSRF-Token": generate_portal_csrf_token(),
+			},
 			scheme="https",
 			host="portal.example.test",
+			method="POST",
 			path="/api/method/ism.api.portal",
 			environ={},
 		)

@@ -154,11 +154,17 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		return response.headers.getlist("Set-Cookie")
 
 	def _attach_request_cookie(self, cookie_value: str | None) -> None:
+		from ism.portal.auth import generate_portal_csrf_token
+
 		cookies = {DEFAULT_PORTAL_COOKIE_NAME: cookie_value} if cookie_value else {}
 		frappe.local.request = SimpleNamespace(
 			cookies=cookies,
 			remote_addr="198.51.100.42",
-			headers={"User-Agent": "ISM-Portal-Test/1.0"},
+			headers={
+				"User-Agent": "ISM-Portal-Test/1.0",
+				"Origin": "https://portal.example.com",
+				"X-Frappe-CSRF-Token": generate_portal_csrf_token(),
+			},
 			scheme="https",
 			host="portal.example.com",
 		)
@@ -1024,3 +1030,94 @@ class TestPortalAuthAndSessions(ISMTestCase):
 				set_response_cookie=False,
 			)
 		self.assertEqual(v_lock_after_exp["error_code"], "LOCKED_OUT")
+
+	def test_portal_mutating_endpoints_enforce_origin_and_hmac_csrf_guard(self):
+		"""CH-492: Guest mutating POST endpoints require same-origin (with scheme) + HMAC CSRF token."""
+		from ism.api.portal import opt_out_pin_to_drive, sign_out
+		from ism.comms.sessions import issue_portal_session, rotate_portal_session
+		from ism.portal.auth import generate_portal_csrf_token, verify_portal_csrf_token
+		from ism.www import book as book_page
+		from ism.www import portal as portal_page
+
+		customer = self.create_test_customer(mobile_no="+14165550171")
+		ro = self.create_test_repair_order(customer=customer.name, vehicle=self.create_test_vehicle(customer=customer.name).name)
+		cm_a = self._attach_cookie_manager()
+		session_a = issue_portal_session(auth_method="magic_link", scope_type="repair_order", repair_order=ro.name, customer=customer.name, set_response_cookie=True)
+		session_b = issue_portal_session(auth_method="magic_link", scope_type="repair_order", repair_order=ro.name, customer=customer.name, set_response_cookie=False)
+		self.track("Customer Portal Session", session_a.session_id)
+		self.track("Customer Portal Session", session_b.session_id)
+		cookie_a = self._flush_set_cookie_headers(cm_a)[0].split(";", 1)[0].split("=", 1)[1]
+		sess_a_csrf, sess_b_csrf, boot_csrf = generate_portal_csrf_token(session_a), generate_portal_csrf_token(session_b), generate_portal_csrf_token()
+		self.assertTrue(verify_portal_csrf_token(sess_a_csrf, session=session_a))
+		self.assertFalse(verify_portal_csrf_token(sess_b_csrf, session=session_a))
+		self.assertTrue(verify_portal_csrf_token(boot_csrf, session=session_a))
+
+		def _set_req(headers: dict[str, str], cookie: str | None = cookie_a):
+			frappe.local.request = SimpleNamespace(cookies={DEFAULT_PORTAL_COOKIE_NAME: cookie} if cookie else {}, remote_addr="198.51.100.42", headers=headers, scheme="https", host="portal.example.com", method="POST")
+
+		frappe.set_user("Guest")
+		for hdrs in (
+			{"X-Frappe-CSRF-Token": sess_a_csrf},
+			{"Origin": "https://evil.example", "X-Frappe-CSRF-Token": sess_a_csrf},
+			{"Origin": "http://portal.example.com", "X-Frappe-CSRF-Token": sess_a_csrf},
+			{"Sec-Fetch-Site": "cross-site", "X-Frappe-CSRF-Token": sess_a_csrf},
+			{"Sec-Fetch-Site": "same-site", "Origin": "https://portal.example.com", "X-Frappe-CSRF-Token": sess_a_csrf},
+			{"Origin": "https://portal.example.com"},
+			{"Origin": "https://portal.example.com", "X-Frappe-CSRF-Token": "forged-token"},
+			{"Origin": "https://portal.example.com", "X-Frappe-CSRF-Token": sess_b_csrf},
+		):
+			_set_req(hdrs)
+			with self.assertRaises(frappe.CSRFTokenError):
+				opt_out_pin_to_drive(repair_order=ro.name)
+
+		for ok_hdrs in ({"Origin": "https://portal.example.com", "X-Frappe-CSRF-Token": sess_a_csrf}, {"Sec-Fetch-Site": "same-origin", "X-Frappe-CSRF-Token": boot_csrf}):
+			_set_req(ok_hdrs)
+			self.assertTrue(opt_out_pin_to_drive(repair_order=ro.name)["success"])
+
+		_set_req({"Origin": "https://portal.example.com", "X-Frappe-CSRF-Token": sess_a_csrf}, cookie=None)
+		self.assertTrue(sign_out()["signed_out"])
+		upgraded = rotate_portal_session(cookie_value=cookie_a, customer=customer.name, scope_type="customer", set_response_cookie=False)
+		self.track("Customer Portal Session", upgraded.session_id)
+		self.assertTrue(verify_portal_csrf_token(sess_a_csrf, session=upgraded))
+
+		_set_req({"Origin": "https://portal.example.com"}, cookie=cookie_a)
+		for page_mod in (portal_page, book_page):
+			ctx = frappe._dict()
+			page_mod.get_context(ctx)
+			self.assertTrue(verify_portal_csrf_token(ctx.csrf_token))
+
+		frappe.local.request = None
+		with patch("ism.api.portal.require_portal_session", return_value=upgraded):
+			self.assertTrue(opt_out_pin_to_drive(repair_order=ro.name)["success"])
+
+	def test_ssr_templates_and_safe_json_for_script_escape_xss_payloads(self):
+		"""CH-493: Consolidated safe_json_for_script and SSR templates escape XSS payloads."""
+		import json
+		from pathlib import Path
+
+		from jinja2 import Environment
+
+		from ism.portal.security import safe_json_for_script
+
+		xss = '</script><img src=x onerror="alert(1)">&\'test\'\u2028\u2029'
+		encoded = safe_json_for_script({"payload": xss})
+		for forbidden in ("</script>", "<", ">", "&", "\u2028", "\u2029"):
+			self.assertNotIn(forbidden, encoded)
+		self.assertEqual(json.loads(encoded)["payload"], xss)
+
+		env, app_dir = Environment(autoescape=False), Path(frappe.get_app_path("ism"))
+		env.globals["_"] = lambda text: text
+		sh = {"title": xss, "asset_version": "abc12345", "user_full_name": xss, "actor_role": xss}
+		portal_ctx = {"csrf_token": xss, "asset_version": "abc12345", "branding": frappe._dict(company_name=xss), "portal_boot": frappe._dict(token_error=xss), "portal_boot_json": encoded, "approval_data": frappe._dict(valid=True, already_submitted=False, company=frappe._dict(company_name=xss), repair_order=frappe._dict(name=xss), vehicle=frappe._dict(model_year=xss, color=xss, model=xss, license_plate=xss, vin=xss, display=xss))}
+		for tpl_path, ctx in (
+			(app_dir / "www" / "board.html", {**sh, "authorized": False, "error_message": xss, "can_access_cockpit": False, "boot_json": encoded}),
+			(app_dir / "www" / "tech.html", {**sh, "authorized": False, "error_message": xss, "can_manage": False, "can_access_cockpit": False, "boot_json": encoded}),
+			(app_dir / "www" / "cockpit.html", {**sh, "user_role_label": xss, "cockpit_boot_json": encoded}),
+			(app_dir / "www" / "book.html", {**sh, "csrf_token": xss, "boot_config_json": encoded, "boot_config": frappe._dict(enabled=True, demo_mode=False, intro=xss, honeypot_field=xss, shop=frappe._dict(name=xss, phone=xss, email=xss))}),
+			(app_dir / "www" / "portal.html", portal_ctx),
+			(app_dir / "templates" / "pages" / "quote_approval.html", portal_ctx),
+		):
+			body = tpl_path.read_text(encoding="utf-8").replace('{% extends "templates/web.html" %}', "")
+			rendered = env.from_string(body).render(**ctx)
+			self.assertNotIn("<img src=x", rendered)
+			self.assertNotIn("</script><img", rendered)

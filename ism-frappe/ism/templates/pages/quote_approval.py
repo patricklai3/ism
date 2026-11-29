@@ -10,8 +10,10 @@ from ism.api.approval import get_public_quote_approval
 from ism.portal.auth import (
 	assert_portal_enabled,
 	exchange_ro_approval_token,
+	generate_portal_csrf_token,
 	get_public_portal_branding,
 )
+from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import (
 	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
@@ -31,10 +33,10 @@ def get_context(context):
 	raw_token = frappe.form_dict.get("token")
 	token = raw_token.strip() if isinstance(raw_token, str) else ""
 
-	csrf_token = frappe.sessions.get_csrf_token()
 	branding = get_public_portal_branding()
 
 	authenticated = False
+	active_session = None
 	active_ro: str | None = None
 	token_error: str | None = None
 
@@ -43,6 +45,7 @@ def get_context(context):
 			exchange = exchange_ro_approval_token(token, set_response_cookie=True)
 			if exchange.get("valid"):
 				authenticated = True
+				active_session = exchange.get("session")
 				active_ro = exchange.get("repair_order") or None
 				if not getattr(frappe.flags, "in_test", False):
 					frappe.db.commit()
@@ -80,6 +83,12 @@ def get_context(context):
 	else:
 		res = {"valid": False, "error": token_error}
 
+	csrf_token = (
+		generate_portal_csrf_token(active_session)
+		if frappe.session.user == "Guest"
+		else frappe.sessions.get_csrf_token()
+	)
+
 	context.token = token
 	context.approval_data = res
 	context.csrf_token = csrf_token
@@ -95,4 +104,5 @@ def get_context(context):
 		"csrf_token": csrf_token,
 		"entry_route": "quote_approval",
 	}
+	context.portal_boot_json = safe_json_for_script(context.portal_boot)
 	context.title = _("Repair Estimate Authorization")
