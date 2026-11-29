@@ -587,9 +587,10 @@ def build_cockpit_view(
 
 		# Rule 7: Checkout & Release Completed Work
 		if ro_status == "Work Completed":
-			outstanding = float(ro.get("outstanding_amount") or 0.0)
+			raw_out = ro.get("outstanding_amount")
+			balance = float(raw_out) if raw_out is not None else float(ro.get("grand_total") or 0.0)
 			released = int(ro.get("vehicle_released") or 0)
-			if outstanding > 0.01 or not released:
+			if balance > 0.01 or not released:
 				unbilled_wip_ros.append(ro)
 				age_min = _minutes_between(ro.get("modified"), ref_now)
 				derived_items.append({
@@ -599,9 +600,7 @@ def build_cockpit_view(
 					"rule": "checkout_ready",
 					"priority": "Medium",
 					"title": f"Checkout & Release — {ro_name}",
-					"subtitle": (
-						f"{customer} · {vehicle} · Balance {_format_cad(outstanding or ro.get('grand_total'))}"
-					),
+					"subtitle": f"{customer} · {vehicle} · Balance {_format_cad(balance)}",
 					"age_minutes": age_min,
 					"age_display": _format_age(age_min),
 					"reference_doctype": "Repair Order",
@@ -1016,7 +1015,12 @@ def build_cockpit_view(
 	spill_grade = "Critical" if spill_count >= 2 else ("Watch" if spill_count == 1 else "Healthy")
 
 	wip_count = len(unbilled_wip_ros)
-	wip_total = sum(float(r.get("outstanding_amount") or r.get("grand_total") or 0.0) for r in unbilled_wip_ros)
+	wip_total = sum(
+		float(r.get("outstanding_amount"))
+		if r.get("outstanding_amount") is not None
+		else float(r.get("grand_total") or 0.0)
+		for r in unbilled_wip_ros
+	)
 	wip_grade = "Watch" if wip_count > 0 else "Healthy"
 
 	pnl_snap = health_snapshots.get("pnl_health")

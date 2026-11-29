@@ -1263,7 +1263,7 @@ def reveal_ro_pin(repair_order: str) -> dict[str, Any]:
 @frappe.whitelist()
 def reveal_ro_phone_key(repair_order: str) -> dict[str, Any]:
 	"""Advisor/Manager-only Tesla Phone Key reveal delegating to ism.portal.phone_key_vault."""
-	resolve_actor_role()
+	assert_can_manage_board_actions()
 	clean_ro = require_str(repair_order, "repair_order")
 	assert_can_access_ro(clean_ro, user=frappe.session.user)
 
