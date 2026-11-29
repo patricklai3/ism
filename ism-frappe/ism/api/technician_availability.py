@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 import frappe
 from frappe.utils import add_days, cint, getdate
 
+from ism.permissions import get_employee_for_user, is_technician_scoped_user
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
 	fetch_blocking_entries,
@@ -49,13 +50,30 @@ def _load_inactive_profile_ids(employee_ids: List[str]) -> set[str]:
 	return {str(emp) for emp in rows if emp}
 
 
-@frappe.whitelist(methods=["GET", "POST"])
-def get_active_technicians(date: Optional[Union[str, date, datetime]] = None) -> List[Dict[str, Any]]:
-	"""
-	Returns active employees matching ISM Settings -> technician_designation.
-	If date is provided, includes leave status from approved Leave Applications.
-	"""
+def _ensure_non_technician_schedule_read(message: str | None = None) -> None:
+	"""Enforce Schedule Entry read permission and block technician-scoped users on shop-wide endpoints."""
 	frappe.has_permission("Schedule Entry", "read", throw=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			message or frappe._("Technicians do not have permission to access shop-wide technician availability."),
+			frappe.PermissionError,
+		)
+
+
+def _ensure_technician_self_or_staff_read(employee: str | None) -> None:
+	"""Enforce Schedule Entry read permission and self-only isolation for technician-scoped users."""
+	frappe.has_permission("Schedule Entry", "read", throw=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		caller_emp = get_employee_for_user()
+		if not caller_emp or not isinstance(employee, str) or employee != caller_emp:
+			frappe.throw(
+				frappe._("Technicians may only access their own schedule availability and queue."),
+				frappe.PermissionError,
+			)
+
+
+def _get_active_technicians(date: str | date | datetime | None = None) -> list[dict[str, Any]]:
+	"""Internal unguarded helper returning active technicians and optional leave status."""
 	settings = get_shop_settings()
 	designation = settings.get("technician_designation") or "Technician"
 
@@ -93,6 +111,16 @@ def get_active_technicians(date: Optional[Union[str, date, datetime]] = None) ->
 		})
 
 	return results
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_active_technicians(date: str | date | datetime | None = None) -> list[dict[str, Any]]:
+	"""
+	Returns active employees matching ISM Settings -> technician_designation.
+	If date is provided, includes leave status from approved Leave Applications.
+	"""
+	_ensure_non_technician_schedule_read()
+	return _get_active_technicians(date=date)
 
 
 def check_employee_leave(
@@ -138,8 +166,7 @@ def check_employee_leave(
 	return {"on_leave": False, "half_day": False, "half_day_period": None}
 
 
-@frappe.whitelist(methods=["GET", "POST"])
-def get_technician_pool_availability(
+def _get_technician_pool_availability(
 	date: Union[str, date, datetime],
 	start_time: Union[str, time, timedelta],
 	duration_minutes: Union[int, float],
@@ -147,13 +174,7 @@ def get_technician_pool_availability(
 	required_skills: Optional[Any] = None,
 	use_current_read: bool = False,
 ) -> Dict[str, Any]:
-	"""
-	Pool-level capacity gating function.
-	Checks total, on-duty, occupied (assigned + unassigned), and available technicians
-	across all working segments, enforcing per-tech weekly shifts, AM/PM half-day leaves,
-	and optional skill+difficulty requirements.
-	"""
-	frappe.has_permission("Schedule Entry", "read", throw=True)
+	"""Internal unguarded helper for pool-level technician capacity gating."""
 	if exclude_entry is not None and not isinstance(exclude_entry, str):
 		frappe.throw(frappe._("Invalid exclude_entry identifier."), frappe.ValidationError)
 	settings = get_shop_settings()
@@ -171,7 +192,7 @@ def get_technician_pool_availability(
 	req_skills = normalize_skill_requirements(required_skills)
 	target_date = normalize_date(date) or str(date)
 	norm_start = normalize_time(start_time) or start_time
-	technicians = get_active_technicians(date=target_date)
+	technicians = _get_active_technicians(date=target_date)
 	total_techs = len(technicians)
 	if total_techs == 0:
 		return {
@@ -333,20 +354,41 @@ def get_technician_pool_availability(
 
 
 @frappe.whitelist(methods=["GET", "POST"])
-def check_technician_availability(
-	employee: str,
+def get_technician_pool_availability(
 	date: Union[str, date, datetime],
 	start_time: Union[str, time, timedelta],
 	duration_minutes: Union[int, float],
 	exclude_entry: Optional[str] = None,
 	required_skills: Optional[Any] = None,
+	use_current_read: bool = False,
 ) -> Dict[str, Any]:
 	"""
-	Checks availability of a specific technician for a given date/time window.
-	Enforces active profile, optional skill qualification, per-tech weekly shift,
-	AM/PM half-day leave, and assigned entry overlaps across active working segments.
+	Pool-level capacity gating function.
+	Checks total, on-duty, occupied (assigned + unassigned), and available technicians
+	across all working segments, enforcing per-tech weekly shifts, AM/PM half-day leaves,
+	and optional skill+difficulty requirements.
 	"""
-	frappe.has_permission("Schedule Entry", "read", throw=True)
+	_ensure_non_technician_schedule_read()
+	return _get_technician_pool_availability(
+		date=date,
+		start_time=start_time,
+		duration_minutes=duration_minutes,
+		exclude_entry=exclude_entry,
+		required_skills=required_skills,
+		use_current_read=use_current_read,
+	)
+
+
+def _check_technician_availability(
+	employee: str,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+	use_current_read: bool = False,
+) -> dict[str, Any]:
+	"""Internal unguarded helper checking availability of a specific technician."""
 	if not employee or not isinstance(employee, str) or not date:
 		return {
 			"is_available": False,
@@ -499,6 +541,7 @@ def check_technician_availability(
 			"service_bay",
 			"repair_order",
 		],
+		use_current_read=bool(cint(use_current_read)),
 	)
 
 	conflicts = []
@@ -551,6 +594,31 @@ def check_technician_availability(
 		"half_day": False,
 		"conflicts": [],
 	}
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def check_technician_availability(
+	employee: str,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+) -> dict[str, Any]:
+	"""
+	Checks availability of a specific technician for a given date/time window.
+	Enforces active profile, optional skill qualification, per-tech weekly shift,
+	AM/PM half-day leave, and assigned entry overlaps across active working segments.
+	"""
+	_ensure_technician_self_or_staff_read(employee)
+	return _check_technician_availability(
+		employee=employee,
+		date=date,
+		start_time=start_time,
+		duration_minutes=duration_minutes,
+		exclude_entry=exclude_entry,
+		required_skills=required_skills,
+	)
 
 
 def _build_queue_from_entries(
@@ -644,7 +712,7 @@ def get_technician_queue(employee: str, date: Union[str, date, datetime]) -> Dic
 	Returns personal work queue for a technician on a specific date.
 	Calculates gaps between entries and utilization percentage.
 	"""
-	frappe.has_permission("Schedule Entry", "read", throw=True)
+	_ensure_technician_self_or_staff_read(employee)
 	if not employee or not isinstance(employee, str):
 		frappe.throw(frappe._("Valid technician identifier is required."), frappe.ValidationError)
 	settings = get_shop_settings()
@@ -683,7 +751,7 @@ def get_daily_technician_overview(date: Union[str, date, datetime]) -> Dict[str,
 	"""
 	Shop-wide technician dashboard data for managers and overview reporting.
 	"""
-	frappe.has_permission("Schedule Entry", "read", throw=True)
+	_ensure_non_technician_schedule_read()
 	frappe.has_permission("Service Bay", "read", throw=True)
 	settings = get_shop_settings()
 	op_start = settings["operating_hours_start"]
@@ -698,7 +766,7 @@ def get_daily_technician_overview(date: Union[str, date, datetime]) -> Dict[str,
 		operating_minutes -= int((be_td - bs_td).total_seconds() // 60)
 	operating_minutes = max(1, operating_minutes)
 
-	active_techs = get_active_technicians(date=target_date)
+	active_techs = _get_active_technicians(date=target_date)
 	holiday_fn = build_holiday_checker(
 		settings.get("holiday_list"),
 		add_days(getdate(target_date), -30),

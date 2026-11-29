@@ -217,7 +217,7 @@ class TestScheduleEntry(ISMTestCase):
 		self.assertFalse(check_bay_availability(bay_name, frappe.utils.today(), "09:00:00", 60))
 
 		with patch("frappe.msgprint") as mock_msgprint, patch(
-			"ism.api.technician_availability.check_technician_availability",
+			"ism.api.technician_availability._check_technician_availability",
 			return_value={"is_available": False, "on_leave": True, "conflicts": []},
 		):
 			se.flags.ignore_links = True
