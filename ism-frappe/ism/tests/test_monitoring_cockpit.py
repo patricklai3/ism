@@ -692,4 +692,97 @@ class TestMonitoringCockpit(ISMTestCase):
 		self.assertIn("ACT-OPEN-1", action_names)
 		self.assertEqual(len(action_names), 201)
 
+	def test_ch491_fifo_excludes_non_fifo_statuses_and_respects_draft_or_non_stock_invoices(self):
+		"""CH-491: Closed/Released & Cancelled ROs are excluded from FIFO, while Draft or update_stock=0 SIs still reserve FIFO stock."""
+		from unittest.mock import patch
+
+		from ism.api.agent_monitoring import _compute_batch_parts_summaries
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype == "Repair Order":
+				return [
+					{"name": "RO-ACTIVE-DRAFT-SI", "company": self.manifest.company, "creation": "2026-11-20 09:00:00", "sales_invoice": "SINV-DRAFT"},
+					{"name": "RO-ACTIVE-NOSTOCK-SI", "company": self.manifest.company, "creation": "2026-11-20 09:05:00", "sales_invoice": "SINV-NOSTOCK"},
+					{"name": "RO-ACTIVE-LATE", "company": self.manifest.company, "creation": "2026-11-20 09:10:00", "sales_invoice": None},
+				]
+			if doctype == "Sales Invoice":
+				# Only docstatus=1 AND update_stock=1 counts as stock-issued; neither SINV-DRAFT nor SINV-NOSTOCK qualifies
+				return []
+			if doctype == "Item":
+				return [{"name": "PART-CH491", "item_name": "CH491 Part"}]
+			return []
+
+		active_ros = [
+			{"name": "RO-ACTIVE-DRAFT-SI", "company": self.manifest.company, "approval_status": "Approved"},
+			{"name": "RO-ACTIVE-NOSTOCK-SI", "company": self.manifest.company, "approval_status": "Approved"},
+			{"name": "RO-ACTIVE-LATE", "company": self.manifest.company, "approval_status": "Approved"},
+		]
+		ro_required_parts = {
+			"RO-ACTIVE-DRAFT-SI": {"PART-CH491": 1.0},
+			"RO-ACTIVE-NOSTOCK-SI": {"PART-CH491": 1.0},
+			"RO-ACTIVE-LATE": {"PART-CH491": 1.0},
+		}
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_all", side_effect=_fake_get_all) as mock_get_all,
+			patch("ism.api.agent_monitoring._resolve_default_warehouse", return_value="WH-CH491"),
+			patch("ism.api.agent_monitoring._get_items_stock_qty_map", return_value={"PART-CH491": 2.0}),
+		):
+			summaries = _compute_batch_parts_summaries(active_ros, ro_required_parts)
+
+		ro_query_filters = mock_get_all.call_args_list[0].kwargs["filters"]
+		self.assertEqual(
+			set(ro_query_filters["status"][1]),
+			{"Billed / Paid", "Closed / Released", "Cancelled"},
+		)
+		self.assertFalse(summaries["RO-ACTIVE-DRAFT-SI"]["has_stock_deficit"])
+		self.assertFalse(summaries["RO-ACTIVE-NOSTOCK-SI"]["has_stock_deficit"])
+		self.assertTrue(summaries["RO-ACTIVE-LATE"]["has_stock_deficit"])
+
+	def test_ch491_pnl_digest_excludes_expense_period_closing_and_cancelled_gl_entries(self):
+		"""CH-491: get_pnl_digest_inputs excludes Period Closing Voucher on Expense accounts and is_cancelled=1 GL entries."""
+		if not frappe.db.exists("DocType", "GL Entry"):
+			self.skipTest("GL Entry DocType not installed")
+
+		company = frappe.defaults.get_defaults().get("company") or frappe.db.get_value("Company", {}, "name")
+		income_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Income", "is_group": 0}, "name")
+		expense_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Expense", "is_group": 0}, "name")
+		self.assertTrue(income_acc and expense_acc)
+
+		# Use a dedicated past date so only these test GL rows exist in the window
+		isolated_day = "2020-01-15"
+		inserted_names = []
+		try:
+			specs = [
+				(income_acc, 500.0, 0.0, "Period Closing Voucher", "No", 0),
+				(expense_acc, 300.0, 0.0, "Period Closing Voucher", "No", 0),
+				(income_acc, 400.0, 0.0, "Sales Invoice", "No", 1),
+				(expense_acc, 0.0, 250.0, "Purchase Invoice", "Yes", 0),
+			]
+			for idx, (acc, cr, dr, vtype, is_open, is_canc) in enumerate(specs):
+				gle = frappe.get_doc({
+					"doctype": "GL Entry",
+					"company": company,
+					"posting_date": isolated_day,
+					"account": acc,
+					"credit": cr,
+					"debit": dr,
+					"voucher_type": vtype,
+					"voucher_no": f"TEST-CH491-GL-{idx}",
+					"is_opening": is_open,
+					"is_cancelled": is_canc,
+				})
+				gle.db_insert()
+				inserted_names.append(gle.name)
+
+			res = get_pnl_digest_inputs(from_date=isolated_day, to_date=isolated_day, company=company)["data"]
+			self.assertFalse(res["gl_available"])
+			self.assertIsNone(res["gl_income"])
+			self.assertIsNone(res["gl_expense"])
+			self.assertIsNone(res["gl_net_profit"])
+		finally:
+			if inserted_names:
+				frappe.db.delete("GL Entry", {"name": ["in", inserted_names]})
+
+
 
