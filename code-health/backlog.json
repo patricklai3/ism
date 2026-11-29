@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "next_id": 1023,
+  "next_id": 1064,
   "items": [
     {
       "id": "CH-001",
@@ -2521,7 +2521,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -2530,7 +2530,13 @@
       "evidence": "ism-frappe/ism/scheduling/entry_queries.py:435-596 defines `extract_vehicle_identity` spanning 162 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:18Z",
+          "text": "Cross-verified wontfix (run-006): extract_vehicle_identity (entry_queries.py:510-671, 162 LOC) is a flat cohesive identity normalizer with low branching complexity."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:18Z"
     },
     {
       "id": "CH-087",
@@ -2647,11 +2653,11 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "large",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
-      "resolved_run": null,
-      "commit": "3eb6f81",
+      "resolved_run": "run-006",
+      "commit": "232ec87",
       "branch": null,
       "evidence": "ism-frappe/ism/scheduling/self_serve.py has 1702 lines (critical threshold > 1500).",
       "proposed_fix": "Plan a scoped 1-file modularization extracting pure helpers while preserving all public re-exports.",
@@ -2662,7 +2668,7 @@
           "text": "Incremental POLICY.md §4.A Option B split landed in 3eb6f81 (718 diff LOC <= 800; self_serve.py 1,981 -> 1,660 LOC via self_serve_intake.py + self_serve_helpers.py); follow-up wave to drop below 1,500 LOC."
         }
       ],
-      "updated_at": "2026-11-27T18:26:42Z"
+      "updated_at": "2026-11-29T19:34:47Z"
     },
     {
       "id": "CH-091",
@@ -3202,7 +3208,13 @@
       "evidence": "ism-frappe/ism/api/scheduling.py has 1541 lines (critical threshold > 1500).",
       "proposed_fix": "Plan a scoped 1-file modularization extracting pure helpers while preserving all public re-exports.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:18Z",
+          "text": "Cross-verified escalate (run-006): scheduling.py is 2,081 LOC; clean next-run POLICY.md §4 facade-preserving split into ism/scheduling/{identifiers,conflict_feedback,allocation,ro_checkin}.py."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:18Z"
     },
     {
       "id": "CH-109",
@@ -3364,7 +3376,13 @@
       "evidence": "ism-frappe/ism/api/scheduling.py:927-1257 defines `allocate_schedule_entry` spanning 331 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:19Z",
+          "text": "Cross-verified escalate (run-006): allocate_schedule_entry is 561 LOC (scheduling.py:1209-1769); co-decompose with CH-108 and CH-1019."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:19Z"
     },
     {
       "id": "CH-115",
@@ -10958,7 +10976,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -10967,7 +10985,13 @@
       "evidence": "ism-frappe/ism/api/agent_procurement.py:673-813 defines `submit_procurement_orders` spanning 141 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_mcp_protocol,ism.tests.test_auth_and_roles,ism.tests.test_tech_execution_and_isolation,ism.tests.test_monitoring_cockpit",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:00:00Z",
+          "text": "Cross-verified wontfix (run-006): submit_procurement_orders is 143 LOC linear single-transaction orchestration in agent_procurement.py:692-834; splitting fragments transaction boundary without readability gain."
+        }
+      ],
+      "updated_at": "2026-11-29T19:00:00Z"
     },
     {
       "id": "CH-363",
@@ -12293,7 +12317,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -12302,7 +12326,13 @@
       "evidence": "ism-frappe/ism/scripts/verify_mcp_agent.py:100 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:40Z",
+          "text": "Cross-verified wontfix (run-006): standalone manual CLI script verify_mcp_agent.py:96-101 optional discovery cache warmup."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:40Z"
     },
     {
       "id": "CH-406",
@@ -13187,7 +13217,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -13196,7 +13226,13 @@
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:498 passes `ignore_permissions=True` inside `seed_schedule_entry_types`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:41Z",
+          "text": "Cross-verified wontfix (run-006): expected ignore_permissions=True in non-whitelisted seed_schedule_entry_types (semantic overwrite tracked in CH-990)."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:41Z"
     },
     {
       "id": "CH-434",
@@ -13919,7 +13955,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -13928,7 +13964,13 @@
       "evidence": "ism-agent-os/scripts/eval_nl_loop.py:92-656 defines `_scenario_templates` spanning 565 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -p \"test_s*.py\" -v",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:34:49Z",
+          "text": "Cross-verified wontfix (run-006): _scenario_templates (eval_nl_loop.py:94-658, 565 LOC) is a pure declarative NLScenario data table with zero branching logic (consistent with CH-464)."
+        }
+      ],
+      "updated_at": "2026-11-29T19:34:49Z"
     },
     {
       "id": "CH-459",
@@ -13974,7 +14016,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -13983,7 +14025,13 @@
       "evidence": "ism-agent-os/scripts/eval_nl_loop.py:776-1338 defines `verify_scenario_db` spanning 563 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -p \"test_s*.py\" -v",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:34:49Z",
+          "text": "Cross-verified wontfix (run-006): stale/superseded by CH-989; verify_scenario_db is now 32 LOC after c8926ba extracted _collect_scenario_db_checks."
+        }
+      ],
+      "updated_at": "2026-11-29T19:34:49Z"
     },
     {
       "id": "CH-461",
@@ -14291,11 +14339,11 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "492d905",
       "branch": null,
       "evidence": "get_portal_session_signing_secret() (sessions.py:69-82) lazily generates portal_session_signing_secret without any DB lock and persists it via cfg.save(ignore_permissions=True) on the ISM Settings Single doc (L80-81), callable from Guest OTP (otp.py:127) and session flows (sessions.py:286). Concurrent cold-start requests both read blank, generate distinct secrets, and overwrite each other—invalidating previously issued OTP hashes/session cookies or failing with TimestampMismatchError. Additionally, full cfg.save() triggers all unrelated ISMSettings.validate() checks (ism_settings.py:34-42), so an unrelated settings validation error breaks portal auth/OTP.",
       "proposed_fix": "Serialize lazy secret initialization with a short MariaDB advisory lock (SELECT GET_LOCK) or row lock, re-check __Auth inside the lock, and write only portal_session_signing_secret via frappe.utils.password.set_encrypted_password() without triggering full ISMSettings.validate() under Guest context; also pre-seed the secret in ism.setup.after_install/after_migrate if blank.",
@@ -14306,7 +14354,7 @@
           "text": "Approved Option A (site-scoped MariaDB GET_LOCK + FOR UPDATE __Auth re-check + set_encrypted_password + guarded cold-start commit + seed.py stale-mask fix)"
         }
       ],
-      "updated_at": "2026-11-28T02:07:25Z"
+      "updated_at": "2026-11-29T18:59:58Z"
     },
     {
       "id": "CH-471",
@@ -14509,16 +14557,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "a738e72",
       "branch": null,
       "evidence": "import_tesla_procedure() (api/tesla.py:118-236) loads the Repair Order, skips any lifecycle or invoice lock check, mutates ro.services in _apply_operations_to_ro(), and saves with ro.flags.ignore_validate_update_after_submit = True (L235-236). Neither import_tesla_procedure() nor RepairOrder.validate() blocks adding or overwriting services on a Billed / Paid, Closed / Released, Cancelled, or already-invoiced RO, allowing RO grand_total to diverge from the submitted ERPNext Sales Invoice.",
       "proposed_fix": "Reject import_tesla_procedure() before _upsert_service_package() with frappe.ValidationError when ro.docstatus == 2, ro.status in ('Billed / Paid', 'Closed / Released', 'Cancelled'), or a submitted Sales Invoice is linked to ro.sales_invoice.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:48Z"
     },
     {
       "id": "CH-478",
@@ -14935,16 +14984,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "d6160d8",
       "branch": null,
       "evidence": "test_whitelisted_permissions_and_type_confusion_guards (test_agent_facade.py:L1265) only tests Guest rejection on ism.api.agent.*, while test_strict_technician_isolation_desk_api_pin_media_and_realtime (test_tech_execution_and_isolation.py:L159) only tests Desk, tech.py, and board.py—leaving technician calls to ism.api.agent.* completely untested. Similarly, test_monitoring_cockpit.py lacks coverage for Period Closing Voucher exclusion in get_pnl_digest_inputs and Billed / Paid FIFO exclusion in get_cockpit_snapshot, and tech.list_my_jobs lacks 500-row active-vs-completed ordering tests.",
       "proposed_fix": "Add ISM Technician negative tests across advisor/manager ism.api.agent.* endpoints in test_tech_execution_and_isolation.py, add active-vs-completed LIMIT ordering tests for tech.list_my_jobs, and add Period Closing Voucher and Billed / Paid FIFO exclusion tests to test_monitoring_cockpit.py. [Coordinator note: Keep safe_for_auto_fix=false until technician-role-isolation-bypass and the corresponding production bugs are fixed so regression tests do not fail against unfixed production code per POLICY.md §3.5.]",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_tech_execution_and_isolation,ism.tests.test_monitoring_cockpit",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:39Z"
     },
     {
       "id": "CH-492",
@@ -14963,11 +15013,11 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "78ec7f0",
       "branch": null,
       "evidence": "api/portal.py:11 states mutating endpoints rely on Frappe CSRF protection and public/portal/api.js:154-157 sends X-Frappe-CSRF-Token, but Frappe skips validate_csrf_token whenever frappe.session.user == 'Guest'—the normal principal for all portal customers authenticated via the ism_portal_session cookie (default SameSite=Lax in comms/sessions.py:152). None of the 10 mutating POST endpoints (submit_portal_payment, submit_portal_quote_approval, submit_pin_to_drive, opt_out_pin_to_drive, submit_tesla_phone_key, remove_tesla_phone_key, reschedule_appointment, email_invoice_copy, sign_out, exchange_portal_link) verify X-Frappe-CSRF-Token, Origin, or Sec-Fetch-Site server-side, leaving authenticated mutations exposed to same-site subdomain or non-Lax CSRF.",
       "proposed_fix": "Add a shared server-side CSRF/Origin guard in portal/auth.py invoked on all mutating POST endpoints in api/portal.py when an HTTP request is active: require Origin (or Referer fallback) to match the request host (or Sec-Fetch-Site == 'same-origin') and verify X-Frappe-CSRF-Token against frappe.sessions.get_csrf_token() while preserving direct in-process Python test calls when frappe.local.request is absent. [Verifier caveat: frappe.sessions.get_csrf_token() is not persisted server-side for Guest sessions in Frappe, so Guest CSRF validation must use an HMAC token bound to ism_portal_session alongside Origin/Sec-Fetch-Site checks.]",
@@ -14978,7 +15028,7 @@
           "text": "Approved Option A (Origin + Sec-Fetch-Site + dedicated X-ISM-Portal-CSRF session-bound HMAC token across api/portal, portal/auth, visit_view, SSR boot, booking portal_handoff, and portal/book JS clients)"
         }
       ],
-      "updated_at": "2026-11-28T02:07:25Z"
+      "updated_at": "2026-11-29T18:59:59Z"
     },
     {
       "id": "CH-493",
@@ -15003,11 +15053,11 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "78ec7f0",
       "branch": null,
       "evidence": "Frappe renders Jinja .html pages with autoescape=False (evidenced by www/book.html:124 outputting raw JSON without | safe and www/portal.html:14 needing | forceescape). Consequently: (1) templates/pages/quote_approval.html:20-34,45-49 interpolates customer/RO-sourced veh.color, veh.model, veh.license_plate, veh.vin, veh.display, and approval_data.error unescaped (Stored XSS), and www/board.html:44-45,55, www/tech.html:35-36,46, www/cockpit.html:27, www/portal.html:18,21, and www/book.html:9,18-23,38-44,56,104,113-120 interpolate user_full_name, error_message, token_error, and shop/booking strings unescaped; (2) www/board.py:171 and www/tech.py:185 serialize boot_data (including reflected ?ro= query input in www/tech.py:126-128 and RO/thread strings in www/board.py:159-160) into inline <script> via .replace('</', '<\\\\/') only, leaving '<!-- <script>' unescaped and enabling HTML5 script-data escaped-state breakout.",
       "proposed_fix": "Apply explicit '| e' (or '| forceescape') to all dynamic text and attribute interpolations across quote_approval.html, portal.html, book.html, board.html, tech.html, and cockpit.html; consolidate _safe_json_for_script (escaping '<', '>', '&', '</', '\\u2028', '\\u2029') into ism/utils/web_security.py and use it in board.py, tech.py, cockpit.py, and book.py.",
@@ -15018,7 +15068,7 @@
           "text": "Approved Option A (explicit | e across all 6 SSR templates, consolidated safe_json_for_script and sanitized tel/mailto hrefs in ism/utils/web_security.py, plus static SSR template escape guard test)"
         }
       ],
-      "updated_at": "2026-11-28T02:07:26Z"
+      "updated_at": "2026-11-29T19:00:00Z"
     },
     {
       "id": "CH-494",
@@ -15576,7 +15626,13 @@
       "evidence": "In estimate_repair_order (L681-703), when empirical=True, _compute_empirical_percentile_minutes (estimation_service.py:222-285) is called inside the `for s in services:` loop, issuing per-service frappe.qb join queries against `tabRepair Order Service` rather than batching by all service packages/titles.",
       "proposed_fix": "Prefetch empirical duration samples across all service_package and service_title keys in a single query before the loop and pass the prefetched map into _compute_empirical_percentile_minutes.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:18Z",
+          "text": "Wave 4 audit note (run-006): include bounded recency/row limit (ORDER BY ro.modified DESC LIMIT ...) when batch-prefetching empirical estimation history."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:18Z"
     },
     {
       "id": "CH-513",
@@ -17244,7 +17300,13 @@
       "evidence": "ism-frappe/ism/payments/erpnext_bridge.py has 1504 lines (critical threshold > 1500).",
       "proposed_fix": "Plan a scoped 1-file modularization extracting pure helpers while preserving all public re-exports.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:41Z",
+          "text": "Cross-verified Wave 2 (run-006): erpnext_bridge.py is 1,745 LOC and safe for POLICY.md §4 move-only split (~635 LOC across webhook_handlers.py + bridge_helpers.py) keeping _load_locked_tx_doc and resolve_square_accounting_config patch seams in erpnext_bridge.py."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:41Z"
     },
     {
       "id": "CH-573",
@@ -17409,7 +17471,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -17418,7 +17480,13 @@
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:417 calls `frappe.get_doc` inside a loop within `seed_technician_skills`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:40Z",
+          "text": "Cross-verified wontfix (run-006): false positive N+1 in seed_technician_skills (seed.py:405-415) — prefetches existing names in one get_all query."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:40Z"
     },
     {
       "id": "CH-579",
@@ -17436,7 +17504,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -17445,7 +17513,13 @@
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:424 passes `ignore_permissions=True` inside `seed_technician_skills`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:40Z",
+          "text": "Cross-verified wontfix (run-006): expected ignore_permissions=True in non-whitelisted install/migrate seeder seed_technician_skills."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:40Z"
     },
     {
       "id": "CH-580",
@@ -17521,11 +17595,11 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-25T09:08:55Z",
       "discovered_run": "run-003",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "07de89b",
       "branch": null,
       "evidence": "transport.py:161-175 and L183-207 retry once on attempt==0 for RemoteDisconnected/BadStatusLine/ConnectionResetError/BrokenPipeError regardless of HTTP method or whether the connection was reused from the keep-alive pool. Mutating Frappe RPCs (record_ro_deposit, checkout_repair_order, submit_procurement_orders, create_quote, rest_create_document) use POST; retrying after server commit + socket drop on a fresh connection risks duplicate writes. Marked safe_for_auto_fix=false because read-only Frappe RPCs also use POST /api/method/* and test_remote_disconnected_retries_once (test_client_and_cli.py:262) explicitly asserts non-pooled urlopen POST retry.",
       "proposed_fix": "Track (conn, reused) in _acquire_connection and pass an explicit idempotent/retryable hint from read-only callers (or restrict fresh-connection disconnect retries to GET/HEAD and explicitly marked read-only RPCs while keeping stale reused-socket retry caveats explicit).",
@@ -17536,7 +17610,7 @@
           "text": "Approved Option A (strict idempotent-only disconnect retries in FrappeTransport.request_json, pre-send stale-socket EOF eviction, and explicit idempotent=True on all 25 read-only IsmAgentClient RPCs)"
         }
       ],
-      "updated_at": "2026-11-28T02:07:26Z"
+      "updated_at": "2026-11-29T18:59:59Z"
     },
     {
       "id": "CH-583",
@@ -19643,16 +19717,17 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "111b423",
       "branch": null,
       "evidence": "ism-frappe/ism/api/estimation_service.py:304 calls `frappe.get_list` without `limit` / `limit_page_length` / `page_length` (Frappe defaults to 20 rows).",
       "proposed_fix": "Pass explicit `limit_page_length=0` (or bounded pagination) so results are not silently truncated at 20 rows.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:38Z"
     },
     {
       "id": "CH-657",
@@ -19886,16 +19961,17 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "111b423",
       "branch": null,
       "evidence": "ism-frappe/ism/api/inspection.py:57 calls `frappe.get_list` without `limit` / `limit_page_length` / `page_length` (Frappe defaults to 20 rows).",
       "proposed_fix": "Pass explicit `limit_page_length=0` (or bounded pagination) so results are not silently truncated at 20 rows.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:38Z"
     },
     {
       "id": "CH-666",
@@ -22409,16 +22485,22 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "ac167c4",
       "branch": null,
       "evidence": "ism-frappe/ism/booking/service.py:158 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:00:00Z",
+          "text": "Verified already fixed in ac167c4 with structured warning log and unit test."
+        }
+      ],
+      "updated_at": "2026-11-29T19:00:00Z"
     },
     {
       "id": "CH-759",
@@ -26248,7 +26330,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -26257,7 +26339,13 @@
       "evidence": "ism-frappe/ism/scripts/verify_mcp_agent.py:78 calls `frappe.db.commit()` inside `run`, breaking Frappe request transaction atomicity and test rollback isolation.",
       "proposed_fix": "Remove manual commit and rely on Frappe's request/job transaction lifecycle unless explicitly required (e.g., background worker/webhook); mark wontfix with rationale if intentional.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:40Z",
+          "text": "Cross-verified wontfix (run-006): standalone CLI script verify_mcp_agent.py:78 committing test user/keys before HTTP calls."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:40Z"
     },
     {
       "id": "CH-899",
@@ -26275,7 +26363,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -26284,7 +26372,13 @@
       "evidence": "ism-frappe/ism/setup_tasks/payments.py:19 passes `ignore_permissions=True` inside `setup_default_modes_of_payment`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:41Z",
+          "text": "Cross-verified wontfix (run-006): expected ignore_permissions=True in non-whitelisted setup_default_modes_of_payment."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:41Z"
     },
     {
       "id": "CH-900",
@@ -26939,16 +27033,22 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T12:50:30Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
+      "resolved_run": "run-006",
       "commit": null,
       "branch": null,
       "evidence": "Confirmed by w2-fixer-d and verifier-2 in run-004 Wave 2: test_monte_carlo_determinism_across_rollbacks and test_monte_carlo_invariant_safety_across_seeds_1_to_10 fail with ValidationError: Total split payments (592.0) must cover remaining invoice balance (668.96) because ism/testing/monte_carlo.py:523 splits pre-tax ro.grand_total instead of tax-inclusive remaining_due (after vanilla ERPNext tax migration).",
       "proposed_fix": "Use checkout preview / tax-inclusive remaining_due (instead of pre-tax ro.grand_total) when computing split payment amounts in ism-frappe/ism/testing/monte_carlo.py around L523 so test_simulation_framework passes cleanly.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:39Z",
+          "text": "Cross-verified already fixed in source at ism-frappe/ism/testing/monte_carlo.py:294."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:39Z"
     },
     {
       "id": "CH-924",
@@ -27273,16 +27373,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:06:55Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "5650e46",
       "branch": null,
       "evidence": "_extract_media_refs (media_storage.py:888-900) queries frappe.db.get_value('Shop Board Event', event_doc_or_name, 'media_refs_json') at L893 and reads getattr(event_doc_or_name, 'media_refs_json', None) at L899. shop_board_event.json defines the column as 'media_attachments' (no media_refs_json column exists), so passing an event name string raises a SQL Unknown column error and passing a ShopBoardEvent Document always returns [] and throws PermissionError.",
       "proposed_fix": "Read 'media_attachments' from Shop Board Event at L893, check media_attachments before media_refs_json/media_refs for dicts at L897, and check media_attachments before media_refs_json on Document objects at L899.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:58Z"
     },
     {
       "id": "CH-936",
@@ -27300,16 +27401,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:06:55Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "bed6432",
       "branch": null,
       "evidence": "dispatch_board_ai_result does a check-then-act lookup on Shop Board Event.idempotency_key (L249-270 for followup and L387-411 for action_card) then calls _insert_board_event() without catching (frappe.DuplicateEntryError, frappe.UniqueValidationError) (unlike board.py:880 and projections.py:557). Under concurrent processing of the same event, the unique constraint raises an unhandled DuplicateEntryError, causing process_board_event (orchestrator.py:516-526) to mark ai_status='FAILED'.",
       "proposed_fix": "Catch (frappe.DuplicateEntryError, frappe.UniqueValidationError) around _insert_board_event at L257 and L395, re-fetch the existing Shop Board Event by idempotency_key, and return it without re-publishing.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:17Z"
     },
     {
       "id": "CH-937",
@@ -27327,16 +27429,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:06:55Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "bed6432",
       "branch": null,
       "evidence": "reveal_ro_phone_key (board.py:1252-1282) is documented as 'Advisor/Manager-only Tesla Phone Key reveal', but calls resolve_actor_role() (L1255, which permits TECH) and assert_can_access_ro() (L1257, which permits assigned technicians) instead of assert_can_manage_board_actions(), relying solely on the soft-imported phone_key_vault helper to reject technicians.",
       "proposed_fix": "Replace resolve_actor_role() with assert_can_manage_board_actions() at board.py:1255 to enforce the Advisor/Manager-only contract at the API boundary.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:17Z"
     },
     {
       "id": "CH-938",
@@ -27355,16 +27458,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:08:34Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "581c2ee",
       "branch": null,
       "evidence": "schedule_entry.json grants ISM Technician read=1 (scoped to own entries via ism.permissions.schedule_entry_permission_query_conditions), while service_bay.json denies ISM Technician read. Five whitelisted endpoints check only DocType-level frappe.has_permission('Schedule Entry', 'read', throw=True) and query via frappe.qb/frappe.get_all (bypassing permission_query_conditions): (1) technician_availability.py:335-553 check_technician_availability accepts any employee and returns their leave status and conflicting Schedule Entries (name, customer, service_bay, repair_order, times); (2) technician_availability.py:641-678 get_technician_queue accepts any employee and leaks employee_name and on_leave via Employee/Leave Application lookups; (3) technician_availability.py:52-95 get_active_technicians and 141-332 get_technician_pool_availability leak all technicians' IDs, names, leave periods, and shop-wide occupancy; (4) scheduling.py:141-191 check_vehicle_availability omits include_bays=True and, when queried with provisional_phone/provisional_license_plate/provisional_vin_or_plate, probes all shop Schedule Entries via frappe.qb as a customer appointment oracle.",
       "proposed_fix": "Extract unguarded internal helpers (_get_active_technicians, _get_technician_pool_availability, _check_technician_availability) for ScheduleEntry.validate() and internal server callers (note: doc.insert(ignore_permissions=True) sets doc.flags.ignore_permissions, NOT frappe.flags.ignore_permissions); in @frappe.whitelist endpoints keep frappe.has_permission('Schedule Entry', 'read', throw=True) + reject is_technician_scoped_user() (unless frappe.flags.ignore_permissions) on get_active_technicians, get_technician_pool_availability, and check_vehicle_availability, and require employee == get_employee_for_user() when is_technician_scoped_user() on check_technician_availability and get_technician_queue. Do NOT gate on Service Bay read (ISM Service Advisor lacks Service Bay read) or require_manager_or_advisor (would reject Sales/Maintenance User).",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:39Z"
     },
     {
       "id": "CH-939",
@@ -27382,7 +27486,7 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T13:08:34Z",
       "discovered_run": "run-004",
       "resolved_run": null,
@@ -27391,7 +27495,13 @@
       "evidence": "rebalancer.py:545-597 pre-builds planned_tech_by_entry for all eligible_changes and writes each move immediately via frappe.db.set_value (L588, bypassing ScheduleEntry.validate()). At L568-569, when entry A checks overlap on target tech T2 and sees overlapping entry B (currently on T2) in planned_tech_by_entry with target T1 != T2, A skips checking B and immediately writes A -> T2. If B subsequently fails its own overlap check on T1 (e.g., against a next-day spill missed by preview_rebalance_day's single-day _fetch_rebalance_day_entries at L269, or another entry on T1), L579-581 pops B and skips writing it—leaving both A and B double-booked on T2 in the same time window.",
       "proposed_fix": "Resolve the valid subset of eligible_changes to a fixed point in memory BEFORE executing any frappe.db.set_value writes: iteratively remove any change whose target tech has an overlap with a non-moving entry or a surviving change until stable, then apply all surviving changes inside the savepoint. Also fetch blocking entries through max completion_date of unlocked entries in preview_rebalance_day.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:40Z",
+          "text": "Target ism-frappe/ism/scheduling/rebalancer.py deleted in 5b55364; successor bug in ism-frappe/ism/api/agent_assignment.py:830-876 seeded as new high-severity item."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:40Z"
     },
     {
       "id": "CH-940",
@@ -27410,16 +27520,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:08:34Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "581c2ee",
       "branch": null,
       "evidence": "When allocate_schedule_entry receives an explicit assigned_technician with allow_technician_overlap=0 (scheduling.py:1268-1283), is_manual_override is True so should_auto_assign (L1442) is False and _acquire_canonical_allocation_locks (L1459) is skipped. check_technician_availability runs unlocked at L1277 using snapshot-read fetch_blocking_entries (technician_availability.py:486, no use_current_read). Inside doc.insert()/save(), validate_bay_availability locks only the single bay, validate_technician_pool passes whenever any other technician in the pool is free, and validate_technician_assignment (schedule_entry.py:576-612) emits only a soft warning. Two concurrent requests assigning the same technician to two different bays at the same time both pass L1277 and both commit.",
       "proposed_fix": "Inside savepoint sp (scheduling.py:1455), when target_tech and scheduled_date and scheduled_time and not allow_overlap, acquire canonical locks in strict order (Schedule Entry -> Service Bay -> Employee, locking Employee even if enable_technician_capacity == 0; NEVER lock Employee before Service Bay or it deadlocks against ScheduleEntry.validate_bay_availability) and re-run _check_technician_availability(..., use_current_read=True) before doc.insert()/doc.save().",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:39Z"
     },
     {
       "id": "CH-941",
@@ -27767,7 +27878,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-27T17:22:41Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -27776,7 +27887,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/repair_order/authorization.py:47 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:18Z",
+          "text": "Cross-verified wontfix (run-006): duplicate of wontfix CH-001 (line shifted 45 -> 47 in _get_token_expiry_hours)."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:18Z"
     },
     {
       "id": "CH-954",
@@ -28888,16 +29005,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T17:35:53Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "d326341",
       "branch": null,
       "evidence": "Verified at agent_quotes.py:739-743, fulfillment.py:557-635, and repair_order.py:267: setting ro.odometer_out = require_int(..., min_val=0) and calling ro.park_vehicle() with no arg passes odometer_out=None into _parse_and_validate_odometer_out, skipping parsed_odo < odometer_in when odometer_out=0 (since _validate_odometer only checks cint(self.odometer_out) > 0) and skipping the temporary-park odometer audit comment at fulfillment.py:627.",
       "proposed_fix": "Parse optional odometer_out via require_int(odometer_out, 'Odometer Out', min_val=0) when non-blank and pass it directly via ro.park_vehicle(odometer_out=parsed_odo) in agent_quotes.py:739-743. Add a regression test in test_agent_facade.py for action='park' with odometer_out=0 when odometer_in > 0.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:17Z"
     },
     {
       "id": "CH-995",
@@ -28915,16 +29033,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T17:35:53Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "d326341",
       "branch": null,
       "evidence": "Verified at agent_procurement.py:405-430 (import_tesla_procedure) and L695-698 (submit_procurement_orders), plus delegated tesla.py and parts_procurement.py: neither checks assert_ro_not_terminal(ro), allowing procedures to be appended or POs created/submitted against Cancelled, Billed / Paid, Closed / Released, released, or invoiced ROs.",
       "proposed_fix": "Call assert_ro_not_terminal(ro, ...) in agent_procurement.import_tesla_procedure (L406) and submit_procurement_orders (L696) whenever repair_order is provided, and add regression tests in test_agent_facade.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:17Z"
     },
     {
       "id": "CH-996",
@@ -28942,16 +29061,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T17:35:53Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "d326341",
       "branch": null,
       "evidence": "Verified at agent_monitoring.py:375-431 vs agent_assignment.py:384-425: L411-413 filters strictly to scheduled_date == target_date, omitting both multi-day carry-over entries started before target_date and next_open_date entries already loaded in raw_entries (despite max_conflict_date including next_open_date at L416-419), and L430-431 silently swallows Exception without frappe.log_error.",
       "proposed_fix": "Include active multi-day carry-over entries spanning target_date (and next_open_date entries where applicable) when calling detect_leave_conflicts_for_entries, and log unexpected exceptions via frappe.log_error instead of bare except Exception: leave_conflicts = []. Add regression tests in test_monitoring_cockpit.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_monitoring_cockpit,ism.tests.test_technician_matrix_api",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:17Z"
     },
     {
       "id": "CH-997",
@@ -28997,16 +29117,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:01:57Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "07de89b",
       "branch": null,
       "evidence": "_detect_leave_conflicts only checks `if not emp_leaves: continue` (L1213), then flags any segment where `not is_interval_within_shift(..., eff_shift)` (L1228) even when no leave overlaps `seg_date` and `eff_shift == raw_shift`. Repro: tech with leave on 2026-05-08 and a 16:00-18:00 booking on 2026-05-04 (shift 08:00-17:00) emits a leave conflict on 2026-05-04 with `leave_names: []`, triggering false locked/unresolvable alerts and false 'Leave conflict recovery' reassignments.",
       "proposed_fix": "Filter `day_leaves` overlapping `seg_date` first (or check `eff_shift != raw_shift` and `is_interval_within_shift(..., raw_shift)` was True while `eff_shift` is False), and only record a leave conflict when at least one approved leave actually overlaps `seg_date` and invalidates the segment. Add unit test in test_technician_assignment.py.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -p test_technician_assignment.py",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:59Z"
     },
     {
       "id": "CH-999",
@@ -29024,16 +29145,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:01:57Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "07de89b",
       "branch": null,
       "evidence": "1) L1460 sorts unlocked entries by `str(e.get('scheduled_time') or '08:00:00')`; Frappe serializes Time/timedelta without zero-padding single-digit hours (`'8:00:00'`, `'9:30:00'`), so `'10:00:00' < '8:00:00'` breaks earliest-first packing and Waiter P80 sequencing. 2) L642 sets `comp_d = sched_d` when `completion_date` is omitted, skipping multi-day carryover minutes on `t_date` in `compute_fairness_ledger` even though `compute_entry_target_day_minutes` handles missing `completion_date`. 3) L666 checks `target_date_str in holidays` instead of `t_date.isoformat() in holidays`, failing if `dataset['date']` carries a timestamp suffix. 4) L1435 does not fall back to `estimated_duration/60` on negative `frt_hours` (unlike L647), causing `sim_ledger` drift.",
       "proposed_fix": "Sort by `(_parse_td(e.get('scheduled_time')) or timedelta(hours=8))` at L1460; use `t_date.isoformat() in holidays` at L666; when `comp_raw` is missing and `sched_d < t_date`, compute carryover via `compute_entry_target_day_minutes` (or derive `comp_d` from `calculate_working_span`); share a small `_entry_frt_hours(se)` helper between L646 and L1435. Add regression tests in test_technician_assignment.py.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -p test_technician_assignment.py",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:59Z"
     },
     {
       "id": "CH-1000",
@@ -29218,16 +29340,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:19:29Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "111b423",
       "branch": null,
       "evidence": "record_ro_deposit (billing.py:731-740) sets payment_status='Paid' when deposits cover ro.grand_total. If services/supplements/discounts are later modified and ro.save() runs, pricing.py:375-420 recalculates net_total, grand_total, and outstanding_amount but never updates ro.payment_status—leaving an RO with outstanding_amount > 0 stuck at payment_status='Paid' (or 'Partially Paid' when total drops <= paid_amount).",
       "proposed_fix": "Recompute ro.payment_status in calculate_totals using the same rules as billing._compute_payment_status(ro.paid_amount, target_total, has_invoice=has_submitted_si) and add regression tests for deposit-then-supplement and deposit-then-decline flows. [Verifier note: preserve explicit \"Refunded\" if set; otherwise recompute via _compute_payment_status(ro.paid_amount, target_total, has_invoice=has_submitted_si).]",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_billing_and_deposits,ism.tests.test_pricing_and_discounts",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:15:39Z"
     },
     {
       "id": "CH-1007",
@@ -29412,16 +29535,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:22:45Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "492d905",
       "branch": null,
       "evidence": "Verified at comms/providers.py:432,448,492-495 and comms/telnyx.py:489-508: after DuplicateEntryError rollback at providers.py:493, `_lock_row()` sees the winner's committed row via FOR UPDATE, but `_update_existing()` calls plain `frappe.get_doc('SMS Opt Out', normalized)` against the pre-insert MVCC snapshot where the row did not exist, raising `frappe.DoesNotExistError`. Likewise telnyx.py:508 reads stale `audit_doc.status` after L489 FOR UPDATE.",
       "proposed_fix": "Return `SELECT * FROM \\`tabSMS Opt Out\\` WHERE name = %s FOR UPDATE` from `_lock_row()` in providers.py and update via `frappe.db.set_value` (or locked-row dict hydration without non-locking `get_doc` so pre-insert snapshots never raise DoesNotExistError), and select `SELECT * ... FOR UPDATE` + sync `audit_doc.update(rows[0])` in telnyx.py:489-508. Add regression tests in test_comms_telnyx_and_webhooks.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_comms_schema_and_contracts",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:58Z"
     },
     {
       "id": "CH-1014",
@@ -29440,16 +29564,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:22:45Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "492d905",
       "branch": null,
       "evidence": "Verified at comms/providers.py:618 and comms/otp.py:405: when Single field `settings.sms_enforce_opt_out` is `None`, `getattr(settings, 'sms_enforce_opt_out', 1)` returns `None` and `cint(None)` returns `0`, failing open on TCPA opt-out enforcement (contrast comms/sessions.py:144-146).",
       "proposed_fix": "Use `raw_enforce = getattr(settings, 'sms_enforce_opt_out', 1); enforce_opt_out = raw_enforce is None or cint(raw_enforce) != 0` in providers.py:618 and otp.py:405, and add unit tests with `sms_enforce_opt_out=None` in test_comms_telnyx_and_webhooks.py and test_comms_otp.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_comms_otp",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:59Z"
     },
     {
       "id": "CH-1015",
@@ -29467,16 +29592,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:22:45Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "a738e72",
       "branch": null,
       "evidence": "Verified at erpnext_bridge.py:219,758,767,823 and square_client.py:199,329,441: after committing `tx(status='Initiated')` at L758, pre-HTTP `frappe.ValidationError` from `_validate_create_payment_args` (where `_is_square_api_error` returns `False` at L219) or any unexpected runtime error hits bare `raise` at L823, stranding `tx` in `IN_FLIGHT_TX_STATUSES` (`Initiated`) and permanently blocking future RO payments.",
       "proposed_fix": "In execute_tokenized_payment L798-823: if `isinstance(exc, frappe.ValidationError)` (pre-network validation error), lock/load `tx` under FOR UPDATE and mark `Failed` + commit if not already settled before re-raising; for any other unexpected `Exception` where network dispatch is uncertain, lock/load `tx` and mark `Pending` + commit (preserving webhook-settled states) before re-raising. Add regression tests in test_payments_erpnext_bridge.py.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_erpnext_bridge,ism.tests.test_payments_api_e2e",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:48Z"
     },
     {
       "id": "CH-1016",
@@ -29494,16 +29620,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:33:32Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "5650e46",
       "branch": null,
       "evidence": "recompute_thread_projection locks tabShop Board Thread with SELECT projection_version, board_status, blocked_since ... FOR UPDATE (L239-248) after resolve_thread_key already executed a plain SELECT (L238). Subsequent reads of Shop Board Event (open_cards L256-265, latest_events L269-278) and Repair Order (_build_ro_thread_metadata L295) are plain non-locking SELECTs. Under MariaDB REPEATABLE READ, a concurrent worker computes stale counts/status from its T0 snapshot and writes projection_version = locked_row + 1, silently regressing open_action_count, board_status, and last_event_preview.",
       "proposed_fix": "Also select repair_order, title in the L239 tabShop Board Thread FOR UPDATE query, and use locking reads (LOCK IN SHARE MODE via parameterized frappe.db.sql) for Shop Board Event (open_cards, latest_events) and Repair Order reads after acquiring the FOR UPDATE lock so InnoDB reads latest committed rows rather than a stale MVCC snapshot.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:58Z"
     },
     {
       "id": "CH-1017",
@@ -29548,16 +29675,17 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-27T18:33:32Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
-      "commit": null,
+      "resolved_run": "run-006",
+      "commit": "5650e46",
       "branch": null,
       "evidence": "process_board_event (L450-499) unconditionally sets ai_status='PROCESSING' and calls active_provider.analyze_capture(...) without checking whether ai_status is already PROCESSING or COMPLETED. Duplicate enqueues or worker retries invoke the LLM API twice and re-run dispatch_board_ai_result, where positional dedup_key (board_ai:{event.name}:{idx}) can overwrite existing Shop Action Items if model output order changes.",
       "proposed_fix": "Claim atomically via SELECT ai_status FROM tabShop Board Event WHERE name = %s FOR UPDATE -> short-circuit if ai_status in ('PROCESSING', 'COMPLETED') -> db_set({'ai_status': 'PROCESSING', 'ai_error': ''}) and commit (if not getattr(frappe.flags, 'in_test', False): frappe.db.commit()) BEFORE invoking gather_ro_comms_context / active_provider.analyze_capture(...) so the InnoDB row lock is never held across external LLM HTTP I/O.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [],
+      "updated_at": "2026-11-29T18:59:58Z"
     },
     {
       "id": "CH-1019",
@@ -29671,6 +29799,1163 @@
       "evidence": "Verified at schedule_entry.py:520 and entry_queries.py:771-808: lock_vehicle_rows_for_identity only locks existing tabRepair Vehicle rows, returning [] when a provisional booking has no Repair Vehicle row yet (or only provisional_phone), leaving direct Schedule Entry inserts / unlocked bay paths unserialized.",
       "proposed_fix": "When lock_vehicle_rows_for_identity returns empty for an identity with has_conflict_identity=True, acquire a deterministic serialization lock respecting canonical lock ordering before find_conflicting_vehicle_entries.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.ism.doctype.schedule_entry.test_schedule_entry,ism.tests.test_self_serve_scheduling",
+      "notes": []
+    },
+    {
+      "id": "CH-1023",
+      "fingerprint": "177f94a5e393",
+      "rule": "n-plus-one-candidate",
+      "title": "Potential N+1 `frappe.db.get_value` inside loop in `handle_cancel_check`",
+      "category": "performance",
+      "severity": "medium",
+      "zone": "frappe-repair-order",
+      "files": [
+        "ism-frappe/ism/ism/doctype/repair_order/fulfillment.py"
+      ],
+      "line_hint": 228,
+      "symbol": "handle_cancel_check:frappe.db.get_value",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "wontfix",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/ism/doctype/repair_order/fulfillment.py:228 calls `frappe.db.get_value` inside a loop within `handle_cancel_check`.",
+      "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_estimation_math,ism.tests.test_approval_and_inspection,ism.tests.test_pricing_and_discounts",
+      "notes": [
+        {
+          "at": "2026-11-29T19:47:18Z",
+          "text": "Cross-verified wontfix (run-006): false positive N+1 in handle_cancel_check (fulfillment.py:225-228) — iterates over <= 2 deduplicated sales_invoice names."
+        }
+      ],
+      "updated_at": "2026-11-29T19:47:18Z"
+    },
+    {
+      "id": "CH-1024",
+      "fingerprint": "12a38f1c0c50",
+      "rule": "swallowed-exception",
+      "title": "Swallowed exception in `_release_savepoint_safe` (self_serve.py:989)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/scheduling/self_serve.py"
+      ],
+      "line_hint": 989,
+      "symbol": "_release_savepoint_safe:L989",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/scheduling/self_serve.py:989 catches broad exception and silently ignores it.",
+      "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
+      "notes": []
+    },
+    {
+      "id": "CH-1025",
+      "fingerprint": "2000012cb3c3",
+      "rule": "swallowed-exception",
+      "title": "Swallowed exception in `_rollback_savepoint_safe` (self_serve.py:997)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/scheduling/self_serve.py"
+      ],
+      "line_hint": 997,
+      "symbol": "_rollback_savepoint_safe:L997",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/scheduling/self_serve.py:997 catches broad exception and silently ignores it.",
+      "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
+      "notes": []
+    },
+    {
+      "id": "CH-1026",
+      "fingerprint": "e20bc7e3308d",
+      "rule": "long-function",
+      "title": "Long function `normalize_provisional_intake` (157 LOC) in `self_serve_intake.py`",
+      "category": "file-size",
+      "severity": "medium",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/scheduling/self_serve_intake.py"
+      ],
+      "line_hint": 96,
+      "symbol": "normalize_provisional_intake",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/scheduling/self_serve_intake.py:96-252 defines `normalize_provisional_intake` spanning 157 lines.",
+      "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
+      "notes": []
+    },
+    {
+      "id": "CH-1027",
+      "fingerprint": "f29130027cb9",
+      "rule": "swallowed-exception",
+      "title": "Swallowed exception in `clear_bin_dimension_meta_cache` (parts_stock.py:202)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-parts-inventory",
+      "files": [
+        "ism-frappe/ism/api/parts_stock.py"
+      ],
+      "line_hint": 202,
+      "symbol": "clear_bin_dimension_meta_cache:L202",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/api/parts_stock.py:202 catches broad exception and silently ignores it.",
+      "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_parts_management,ism.tests.test_bookable_catalog",
+      "notes": []
+    },
+    {
+      "id": "CH-1028",
+      "fingerprint": "b514b4fd550a",
+      "rule": "swallowed-exception",
+      "title": "Swallowed exception in `get_bin_dimension_meta` (parts_stock.py:326)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-parts-inventory",
+      "files": [
+        "ism-frappe/ism/api/parts_stock.py"
+      ],
+      "line_hint": 326,
+      "symbol": "get_bin_dimension_meta:L326",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/api/parts_stock.py:326 catches broad exception and silently ignores it.",
+      "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_parts_management,ism.tests.test_bookable_catalog",
+      "notes": []
+    },
+    {
+      "id": "CH-1029",
+      "fingerprint": "a706d8232404",
+      "rule": "manual-db-commit",
+      "title": "Manual `frappe.db.commit()` in `_commit_defensive_purge` (phone_key_vault.py:127)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/phone_key_vault.py"
+      ],
+      "line_hint": 127,
+      "symbol": "_commit_defensive_purge:db.commit",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "small",
+      "status": "wontfix",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/portal/phone_key_vault.py:127 calls `frappe.db.commit()` inside `_commit_defensive_purge`, breaking Frappe request transaction atomicity and test rollback isolation.",
+      "proposed_fix": "Remove manual commit and rely on Frappe's request/job transaction lifecycle unless explicitly required (e.g., background worker/webhook); mark wontfix with rationale if intentional.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
+      "notes": [
+        {
+          "at": "2026-11-29T19:00:00Z",
+          "text": "Cross-verified wontfix (run-006): intentional CH-496 defensive purge commit before PermissionError in phone_key_vault.py:123-127 with # nosemgrep and not in_test guard."
+        }
+      ],
+      "updated_at": "2026-11-29T19:00:00Z"
+    },
+    {
+      "id": "CH-1030",
+      "fingerprint": "4683464b4b11",
+      "rule": "manual-db-commit",
+      "title": "Manual `frappe.db.commit()` in `_commit_defensive_purge` (pin_vault.py:147)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/pin_vault.py"
+      ],
+      "line_hint": 147,
+      "symbol": "_commit_defensive_purge:db.commit",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "small",
+      "status": "wontfix",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/portal/pin_vault.py:147 calls `frappe.db.commit()` inside `_commit_defensive_purge`, breaking Frappe request transaction atomicity and test rollback isolation.",
+      "proposed_fix": "Remove manual commit and rely on Frappe's request/job transaction lifecycle unless explicitly required (e.g., background worker/webhook); mark wontfix with rationale if intentional.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
+      "notes": [
+        {
+          "at": "2026-11-29T19:00:00Z",
+          "text": "Cross-verified wontfix (run-006): intentional CH-496 defensive purge commit before PermissionError in pin_vault.py:143-147 with # nosemgrep and not in_test guard."
+        }
+      ],
+      "updated_at": "2026-11-29T19:00:00Z"
+    },
+    {
+      "id": "CH-1031",
+      "fingerprint": "d470535ad759",
+      "rule": "long-function",
+      "title": "Long function `consume_verified_otp_challenge` (121 LOC) in `otp.py`",
+      "category": "file-size",
+      "severity": "medium",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/comms/otp.py"
+      ],
+      "line_hint": 769,
+      "symbol": "consume_verified_otp_challenge",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/comms/otp.py:769-889 defines `consume_verified_otp_challenge` spanning 121 lines.",
+      "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
+      "notes": []
+    },
+    {
+      "id": "CH-1032",
+      "fingerprint": "b9121d065490",
+      "rule": "swallowed-exception",
+      "title": "Swallowed exception in `clear_comms_rate_limits` (otp.py:902)",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/comms/otp.py"
+      ],
+      "line_hint": 902,
+      "symbol": "clear_comms_rate_limits:L902",
+      "source": "static-scanner",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "wontfix",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/comms/otp.py:902 catches broad exception and silently ignores it.",
+      "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
+      "notes": [
+        {
+          "at": "2026-11-29T19:15:41Z",
+          "text": "Cross-verified wontfix (run-006): hermetic test helper clear_comms_rate_limits (otp.py:892-903); line-shifted duplicate of wontfix CH-309."
+        }
+      ],
+      "updated_at": "2026-11-29T19:15:41Z"
+    },
+    {
+      "id": "CH-1033",
+      "fingerprint": "05562c546f76",
+      "rule": "file-size-critical",
+      "title": "Oversized test module `test_parts_management.py` (2542 LOC)",
+      "category": "file-size",
+      "severity": "low",
+      "zone": "frappe-testing-infra",
+      "files": [
+        "ism-frappe/ism/tests/test_parts_management.py"
+      ],
+      "line_hint": 1,
+      "symbol": "<file>",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/tests/test_parts_management.py has 2542 lines (threshold > 2500).",
+      "proposed_fix": "Split test classes by subdomain into sibling test modules.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
+      "notes": []
+    },
+    {
+      "id": "CH-1034",
+      "fingerprint": "3bdb8bd1cd98",
+      "rule": "file-size-warning",
+      "title": "Large file `cli_validation.py` (826 LOC)",
+      "category": "file-size",
+      "severity": "medium",
+      "zone": "agent-os-core",
+      "files": [
+        "ism-agent-os/tools/cli_validation.py"
+      ],
+      "line_hint": 1,
+      "symbol": "<file>",
+      "source": "static-scanner",
+      "safe_for_auto_fix": false,
+      "estimated_effort": "medium",
+      "status": "wontfix",
+      "discovered_at": "2026-11-29T18:25:52Z",
+      "discovered_run": "scan",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-agent-os/tools/cli_validation.py has 826 lines (warning threshold > 800).",
+      "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [
+        {
+          "at": "2026-11-29T19:34:49Z",
+          "text": "Cross-verified wontfix (run-006): cli_validation.py (826 LOC) is dominated by the 252-LOC declarative WRITE_COMMAND_META schema table plus short <45-LOC validators (consistent with CH-450/CH-985)."
+        }
+      ],
+      "updated_at": "2026-11-29T19:34:49Z"
+    },
+    {
+      "id": "CH-1035",
+      "fingerprint": "b514cc2231b0",
+      "rule": "stale-in-memory-doc-status-after-vault-transfer",
+      "title": "on_schedule_entry_update_sync_pin leaves stale Provided credential status in memory after RO transfer",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/pin_vault.py"
+      ],
+      "line_hint": 1240,
+      "symbol": "on_schedule_entry_update_sync_pin",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "transfer_schedule_entry_pin_to_ro (pin_vault.py:1138-1147) and transfer_schedule_entry_phone_key_to_ro (phone_key_vault.py:1089-1098) update Schedule Entry pin_to_drive_status/tesla_phone_key_status to 'Purged' and set *_purged_at via frappe.db.set_value. However, on_schedule_entry_update_sync_pin (pin_vault.py:1240-1251) only sets doc.pin_to_drive_encrypted = None and doc.tesla_phone_key_encrypted = None in the linked_ro branch without syncing the Purged statuses/timestamps back onto doc (unlike the terminal-status purge branch at L1258-1289). Saving the same Schedule Entry doc instance again without reloading overwrites DB statuses back to 'Provided', re-introducing CH-915 (spurious purge audit comments and release SMS on RO close).",
+      "proposed_fix": "In pin_vault.py:1241-1251, after transferring PIN and Phone Key to linked_ro, fetch pin_to_drive_status, pin_to_drive_purged_at, tesla_phone_key_status, and tesla_phone_key_purged_at via frappe.db.get_value and sync them onto doc. Add a regression test saving the same Schedule Entry instance twice after linking repair_order.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_pin_vault,ism.tests.test_portal_phone_key_vault",
+      "notes": []
+    },
+    {
+      "id": "CH-1036",
+      "fingerprint": "0aad6472311e",
+      "rule": "booking-idempotency-replay-cookie-loss-and-race",
+      "title": "verify_and_commit_booking idempotency replay drops portal session cookie and races concurrent double-taps",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/booking/service.py",
+        "ism-frappe/ism/booking/anti_abuse.py"
+      ],
+      "line_hint": 1173,
+      "symbol": "verify_and_commit_booking",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In ism-frappe/ism/booking/service.py:1173-1179,1186-1209,1420-1425, get_idempotent_booking_result runs before OTP checks and store_idempotent_booking_result runs at L1420 after synchronous SMS/email I/O. Two failure modes result: (1) on mobile retry after a dropped response, L1179 returns cached_payload claiming portal_handoff.session_established=True without setting the ism_portal_session cookie even when set_response_cookie=True; (2) on concurrent double-tap, both requests miss the cache at L1173 and the second request fails with HTTP 409 OTP_ALREADY_USED at L1196/L1209 instead of re-checking the idempotency cache after ALREADY_USED/ALREADY_CONSUMED.",
+      "proposed_fix": "Re-check get_idempotent_booking_result when verify_sms_otp or consume_verified_otp_challenge reports ALREADY_USED/ALREADY_CONSUMED (and write the idempotency entry before slow non-fatal SMS/email calls or update it after); on idempotent cache hit with set_response_cookie=True, re-issue a booking-scoped ism_portal_session cookie for the cached booking_reference when the request lacks a valid session for it (bound to the verified phone_e164 + challenge_id). Add regression tests in test_booking_funnel_and_abuse.py. [Verifier security constraint: re-issuing ism_portal_session on idempotent replay MUST re-verify otp_code or verify the Portal OTP Challenge hash/consumed binding to booking_reference so possessing (idempotency_key, challenge_id, phone) without the OTP cannot mint a session cookie.]",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_booking_funnel_and_abuse",
+      "notes": []
+    },
+    {
+      "id": "CH-1037",
+      "fingerprint": "c8fce8e8a24d",
+      "rule": "lock-before-permission-check-oracle",
+      "title": "Staff vault reveal functions acquire FOR UPDATE row locks before checking document read permissions",
+      "category": "security",
+      "severity": "low",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/pin_vault.py",
+        "ism-frappe/ism/portal/phone_key_vault.py"
+      ],
+      "line_hint": 537,
+      "symbol": "get_ro_pin_for_staff",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In pin_vault.py:537-542 (get_ro_pin_for_staff), pin_vault.py:940-951 (get_schedule_entry_pin_for_staff), phone_key_vault.py:502-507 (get_ro_phone_key_for_staff), and phone_key_vault.py:880-891 (get_schedule_entry_phone_key_for_staff), _lock_repair_order_row / _lock_schedule_entry_row executes SELECT ... FOR UPDATE before frappe.has_permission(..., ptype='read', doc=..., user=user). An isolated ISM Technician (allowed in PIN_STAFF_ALLOWED_ROLES) can acquire FOR UPDATE locks on unassigned ROs/SEs and distinguish nonexistent vs unassigned vs RO-linked Schedule Entries via DoesNotExistError vs differing PermissionError messages. [Verifier clarification: ISM Technician lock/error-oracle impact applies to pin_vault.py; PHONE_KEY_STAFF_ALLOWED_ROLES already excludes ISM Technician so phone_key_vault.py affects User-Permission-restricted advisors/managers.]",
+      "proposed_fix": "Normalize docname and check frappe.db.exists + frappe.has_permission(..., ptype='read', doc=..., user=user) before acquiring FOR UPDATE (raising a uniform PermissionError on unauthorized/missing records for non-admin callers, or checking permission before locking). Add a technician-isolation test in test_portal_pin_vault.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_pin_vault,ism.tests.test_portal_phone_key_vault",
+      "notes": []
+    },
+    {
+      "id": "CH-1038",
+      "fingerprint": "dad10c890908",
+      "rule": "permissions-inactive-employee-and-cancelled-schedule-leaks",
+      "title": "permissions.py leaks realtime Socket.IO events to inactive employees / cancelled Schedule Entries and leaks cancelled Schedule Entry Shop Action Items in permission_query_conditions",
+      "category": "security",
+      "severity": "medium",
+      "zone": "frappe-agent-facade",
+      "files": [
+        "ism-frappe/ism/permissions.py"
+      ],
+      "line_hint": 347,
+      "symbol": "_get_enabled_users_for_employees",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "56efe85",
+      "branch": null,
+      "evidence": "Commit 092551ee (CH-629) restricted get_employee_for_user to Employee.status='Active' and excluded _INACTIVE_SCHEDULE_STATUSES ('Cancelled','No Show') in is_schedule_entry_assigned_to_user and schedule_entry_permission_query_conditions, but missed three sibling paths in ism-frappe/ism/permissions.py: (1) _get_enabled_users_for_employees (L347-368) omits `AND e.status = 'Active'`, so get_realtime_recipients_for_ro (L371-386) and get_realtime_recipients_for_schedule_entry (L389-398) still broadcast Socket.IO events to Inactive/Left employees with enabled User accounts; (2) get_realtime_recipients_for_schedule_entry (L389-398) fetches only `assigned_technician` without excluding `_INACTIVE_SCHEDULE_STATUSES`, broadcasting updates on Cancelled/No Show Schedule Entries to previously assigned techs; (3) shop_action_item_permission_query_conditions (L617-624) omits `AND IFNULL(_se.status, '') NOT IN ({inactive_sql})` on the Schedule Entry subquery, contradicting shop_action_item_has_permission (L658-659) and allowing frappe.get_list('Shop Action Item') to leak titles/details/payloads of items linked to Cancelled/No Show Schedule Entries to technicians.",
+      "proposed_fix": "In ism-frappe/ism/permissions.py: (1) add `AND e.\\`status\\` = 'Active'` in _get_enabled_users_for_employees (L360-364); (2) in get_realtime_recipients_for_schedule_entry (L394-396), fetch ['assigned_technician', 'status'] and skip adding the technician when status is in _INACTIVE_SCHEDULE_STATUSES; (3) in shop_action_item_permission_query_conditions (L617-624), add `AND IFNULL(_se.\\`status\\`, '') NOT IN ({inactive_sql})`. Add regression tests in ism-frappe/ism/tests/test_auth_and_roles.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_auth_and_roles,ism.tests.test_tech_execution_and_isolation",
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:48Z"
+    },
+    {
+      "id": "CH-1039",
+      "fingerprint": "44e93444c782",
+      "rule": "cockpit-future-booking-ignores-multiday-carryover",
+      "title": "get_cockpit_snapshot ro_has_future_booking omits active multi-day carry-over Schedule Entries spanning target_date",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-agent-facade",
+      "files": [
+        "ism-frappe/ism/api/agent_monitoring.py"
+      ],
+      "line_hint": 547,
+      "symbol": "get_cockpit_snapshot",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "56efe85",
+      "branch": null,
+      "evidence": "At ism-frappe/ism/api/agent_monitoring.py:546-560, ro_has_future_booking queries Schedule Entry with filters={'repair_order': ['in', active_ro_names], 'scheduled_date': ['>=', target_date], 'status': ['not in', ['Cancelled', 'No Show', 'Completed']]}. Any active multi-day Schedule Entry that began before target_date (scheduled_date < target_date) with completion_date >= target_date is excluded, causing has_active_or_future_booking (L609) to report False for ROs actively occupying a bay on target_date and producing false unscheduled-RO cockpit alerts.",
+      "proposed_fix": "In ism-frappe/ism/api/agent_monitoring.py:549-559, include active multi-day carry-over entries spanning target_date via or_filters={'scheduled_date': ['>=', target_date], 'completion_date': ['>=', target_date]} alongside the existing repair_order and status filters, and add a regression test in ism-frappe/ism/tests/test_monitoring_cockpit.py. [Verifier adjustment: also pass limit_page_length=0 to frappe.get_all at L549 alongside or_filters so health_cli.py scan does not flag unbounded-get-all.]",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_monitoring_cockpit",
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:49Z"
+    },
+    {
+      "id": "CH-1040",
+      "fingerprint": "21c6f6ea944a",
+      "rule": "tcpa-opt-out-none-fail-open",
+      "title": "TCPA sms_enforce_opt_out check in portal/auth.py fails open when ISM Settings field is None",
+      "category": "security",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/auth.py"
+      ],
+      "line_hint": 933,
+      "symbol": "request_portal_login_otp",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:45Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "Sibling of fixed CH-1014 surfaced by fixer-b and confirmed by verifier-2: ism-frappe/ism/portal/auth.py:933 uses cint(getattr(settings, 'sms_enforce_opt_out', 1)), which evaluates to 0 (disabled) when ISM Settings.sms_enforce_opt_out is None.",
+      "proposed_fix": "Use `raw_enforce = getattr(settings, 'sms_enforce_opt_out', 1); enforce_opt_out = raw_enforce is None or cint(raw_enforce) != 0` matching ism/comms/providers.py and ism/comms/otp.py, and add a regression test with sms_enforce_opt_out=None in test_portal_auth_and_sessions.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions",
+      "notes": []
+    },
+    {
+      "id": "CH-1041",
+      "fingerprint": "e747e325eee2",
+      "rule": "repeatable-read-stale-snapshot-after-lock",
+      "title": "submit_portal_quote_approval reads stale REPEATABLE READ snapshot after FOR UPDATE lock",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/api/portal.py"
+      ],
+      "line_hint": 369,
+      "symbol": "submit_portal_quote_approval",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:57Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In ism-frappe/ism/api/portal.py:365-384, require_portal_session(touch=True) and assert_session_owns_ro(session, repair_order) run SQL queries before L369, opening InnoDB's REPEATABLE READ read view at t0. L369-378 locks tabRepair Order via SELECT name ... FOR UPDATE (discarding status), and L382 loads ro_doc = frappe.get_doc('Repair Order', ro_name) without for_update=True and without locking child tabRepair Order Service rows. Under REPEATABLE READ, that non-locking SELECT reads the pre-lock t0 snapshot rather than the post-lock committed state, allowing a concurrent RO close/cancel or duplicate approval committed before lock acquisition to bypass assert_ro_mutating_unlocked (L383) and feed stale services into authorize_ro_for_portal.",
+      "proposed_fix": "Select `name, status` in the FOR UPDATE query at L369-378, assert assert_ro_mutating_unlocked(locked_rows[0]['status']) directly against the locked row, lock child rows (`SELECT name FROM `tabRepair Order Service` WHERE parent = %s FOR UPDATE`), and load `frappe.get_doc('Repair Order', ro_name, for_update=True)` after clearing document cache before invoking authorize_ro_for_portal. Add a focused regression test in test_portal_visit_hub_and_features.py. [Verifier adjustment: because L365-366 opens a T0 MVCC snapshot before FOR UPDATE, refresh ro_doc from locked queries and handle MariaDB 10.11 ER_CHECKREAD (1020) rather than naive get_doc(..., for_update=True).]",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_visit_hub_and_features",
+      "notes": []
+    },
+    {
+      "id": "CH-1042",
+      "fingerprint": "5b0c3686b726",
+      "rule": "unbounded-in-memory-challenge-cache",
+      "title": "Unbounded in-memory _DEMO_PORTAL_CHALLENGES dict never expires entries and bypasses Redis TTL",
+      "category": "correctness",
+      "severity": "low",
+      "zone": "frappe-portal-booking",
+      "files": [
+        "ism-frappe/ism/portal/auth.py"
+      ],
+      "line_hint": 88,
+      "symbol": "request_portal_login_otp",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T18:59:57Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In ism-frappe/ism/portal/auth.py:88,766,994, module-level _DEMO_PORTAL_CHALLENGES stores demo OTP challenges without TTL or size cap and is never cleared by clear_portal_auth_rate_limits() (L292). Because verify_portal_login_otp (L993-994) falls back to _DEMO_PORTAL_CHALLENGES after the 300s Redis key expires, unredeemed demo challenges leak worker memory indefinitely and remain valid past their 300s expiry.",
+      "proposed_fix": "Store (phone_e164, expires_at_ts) in _DEMO_PORTAL_CHALLENGES, prune expired entries and bound dict size on insert/lookup, enforce expiry on fallback read in verify_portal_login_otp, and clear _DEMO_PORTAL_CHALLENGES in clear_portal_auth_rate_limits(). Add a unit test in test_portal_auth_and_sessions.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions",
+      "notes": []
+    },
+    {
+      "id": "CH-1043",
+      "fingerprint": "526fc90d23a9",
+      "rule": "payment-repeatable-read-double-charge-and-replay-race",
+      "title": "MariaDB REPEATABLE READ stale reads in _find_blocking_payment_tx, execute_tokenized_payment Step 1a, _load_locked_tx_doc, and process_square_webhook_event enable concurrent double-charge and DoesNotExistError crashes",
+      "category": "correctness",
+      "severity": "critical",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/payments/erpnext_bridge.py",
+        "ism-frappe/ism/payments/deposit_requests.py"
+      ],
+      "line_hint": 128,
+      "symbol": "_find_blocking_payment_tx",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:15:23Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "a738e72",
+      "branch": null,
+      "evidence": "1) erpnext_bridge.py:128-150 (_find_blocking_payment_tx) runs non-locking frappe.db.get_value after _lock_ro_row (L640) / _lock_repair_order (deposit_requests.py:140,219). Prior non-locking SELECTs (auth, _get_square_settings_snapshot_safe L605, resolve_square_accounting_config L649) already opened MariaDB REPEATABLE READ snapshot T0. When Worker A locks RO, inserts status='Initiated' tx, and commits (L773) at T1>T0, Worker B (fresh idempotency_key) unblocks from _lock_ro_row, sees RO still Requested/SI still unpaid, then reads stale snapshot T0 in _find_blocking_payment_tx -> returns None -> inserts a second tx and double-charges Square (same race lets create_deposit_request/cancel_deposit_request mutate an RO during an in-flight charge). 2) execute_tokenized_payment Step 1a (L619-637) locks FOR UPDATE selecting 3 columns then calls frappe.get_doc (L636), causing DoesNotExistError or stale Initiated status on concurrent replay. 3) _load_locked_tx_doc (L507-519) calls frappe.get_doc (L515) without catching DoesNotExistError to hydrate from locked_row (unlike Wave 1 telnyx.py:508-515). 4) process_square_webhook_event (L1688-1695) looks up tx via plain get_value/exists after verify_square_webhook_signature read ISM Settings, risking HTTP 200 untracked_payment drop on racing webhooks.",
+      "proposed_fix": "1) Add for_update: bool = False to _find_blocking_payment_tx (True from execute_tokenized_payment L718 and deposit_requests.py L173,L227; False from read-only get_ro_payment_state L388). When for_update=True, run a locking current read with FOR UPDATE NOWAIT (treating MariaDB lock-wait error 3572 as an active blocking tx to prevent AB-BA deadlock with reconcile_and_post_square_payment's tx->RO lock order). 2) In _load_locked_tx_doc (L507-519), catch frappe.DoesNotExistError and hydrate via frappe.get_doc({'doctype': 'ISM Payment Transaction', **row}) + tx.set('__islocal', 0). 3) In execute_tokenized_payment Step 1a (L619-637), SELECT * ... FOR UPDATE and pass locked_row to _load_locked_tx_doc. 4) In process_square_webhook_event (L1688-1695), use SELECT name ... FOR UPDATE for square_payment_id and reference_id lookup. 5) Add regression tests in test_payments_erpnext_bridge.py and test_payments_deposit_requests.py. [Verifier adjustments (#47): (a) when for_update=True in _find_blocking_payment_tx, query WHERE repair_order = %s FOR UPDATE NOWAIT and filter payment_intent/status in Python so MariaDB strictly uses the repair_order index and avoids cross-RO false 3572 lock-wait rejections; (b) in _load_locked_tx_doc, set tx._original_modified = row.get(\"modified\") and tx._doc_before_save = None after the DoesNotExistError hydration branch too, and reuse _load_locked_tx_doc on the DuplicateEntryError fallback at L757-764.]",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_erpnext_bridge,ism.tests.test_payments_deposit_requests,ism.tests.test_payments_api_e2e,ism.tests.test_billing_and_deposits",
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:47Z"
+    },
+    {
+      "id": "CH-1044",
+      "fingerprint": "0200223f6e45",
+      "rule": "tesla-query-packages-vehicle-type-confusion",
+      "title": "query_service_packages_for_vehicle passes unvalidated filter_dict['vehicle'] to frappe.db.exists/get_cached_doc (ORM type confusion)",
+      "category": "security",
+      "severity": "low",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/api/tesla.py"
+      ],
+      "line_hint": 331,
+      "symbol": "query_service_packages_for_vehicle",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:15:23Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/api/tesla.py:331-338 extracts vehicle_name = filter_dict.get('vehicle') from client JSON filters without validating isinstance(vehicle_name, str) before frappe.db.exists('Repair Vehicle', vehicle_name) (L336), frappe.has_permission(..., doc=vehicle_name) (L337), and frappe.get_cached_doc (L338). A dict/list filter payload passes db.exists and triggers an unhandled 500 TypeError.",
+      "proposed_fix": "Validate vehicle_name = _optional_str(filter_dict.get('vehicle'), 'Repair Vehicle') before DB/permission lookup and add a regression test in test_tesla_integration.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_tesla_integration",
+      "notes": []
+    },
+    {
+      "id": "CH-1045",
+      "fingerprint": "771a15cffd14",
+      "rule": "redis-rate-limit-missing-ttl-self-heal",
+      "title": "Payment and Telnyx webhook Redis INCR rate limiters omit TTL=-1 self-heal, risking permanent IP/RO lockout",
+      "category": "correctness",
+      "severity": "low",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/api/payments.py",
+        "ism-frappe/ism/api/comms_webhooks.py"
+      ],
+      "line_hint": 73,
+      "symbol": "_increment_rate_limit_key",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:15:23Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "api/payments.py:73-76 (_increment_rate_limit_key), api/payments.py:93-96 (_check_square_webhook_rate_limit), and api/comms_webhooks.py:26-29 (_check_webhook_rate_limit) only call cache.expire when current == 1, omitting the ttl == -1 self-heal used by comms/otp.py:208-215 and comms/email_dispatch.py:46-53. A transient failure/crash between INCR and EXPIRE leaves a persistent key with TTL=-1 that permanently rate-limits the IP or Repair Order.",
+      "proposed_fix": "Check cache.ttl(full_key) == -1 (when hasattr(cache, 'ttl')) and re-apply cache.expire(full_key, window_sec) in all three helpers, matching comms/otp.py:208-215.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks",
+      "notes": []
+    },
+    {
+      "id": "CH-1046",
+      "fingerprint": "b0c033d159b4",
+      "rule": "rebalance-optimistic-swap-skip-double-book",
+      "title": "apply_rebalance_assignments optimistic swap-skip can double-book a technician when a later planned move is rejected",
+      "category": "correctness",
+      "severity": "high",
+      "zone": "frappe-agent-facade",
+      "files": [
+        "ism-frappe/ism/api/agent_assignment.py"
+      ],
+      "line_hint": 830,
+      "symbol": "apply_rebalance_assignments",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:15:23Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "56efe85",
+      "branch": null,
+      "evidence": "Confirmed successor to wontfix CH-939 (rebalancer.py deleted in 5b55364): in ism-frappe/ism/api/agent_assignment.py:830-876, apply_rebalance_assignments pops a rejected move from planned_tech_by_entry AFTER earlier loop iterations have already executed frappe.db.set_value, leaving earlier moves committed against a technician whose vacated slot was never freed.",
+      "proposed_fix": "Resolve the valid subset of planned rebalance moves to a fixed point in memory BEFORE executing any frappe.db.set_value writes: iteratively remove any change whose target tech overlaps a non-moving entry or a surviving change until stable, then apply all surviving changes inside the savepoint. Add a focused regression test.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_scheduling_capacity",
+      "notes": [],
+      "updated_at": "2026-11-29T19:34:48Z"
+    },
+    {
+      "id": "CH-1047",
+      "fingerprint": "63bea613acb9",
+      "rule": "tesla-unused-extract-parts-for-side",
+      "title": "Unused dead helper _extract_parts_for_side and unused import get_default_warehouse in ism/api/tesla.py",
+      "category": "correctness",
+      "severity": "low",
+      "zone": "frappe-payments-comms",
+      "files": [
+        "ism-frappe/ism/api/tesla.py"
+      ],
+      "line_hint": 898,
+      "symbol": "_extract_parts_for_side",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:15:38Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "ism-frappe/ism/api/tesla.py:898-924 defines _extract_parts_for_side (27 LOC) with zero callers anywhere in ism-frappe; get_default_warehouse (L14) is imported solely for this dead helper.",
+      "proposed_fix": "Delete _extract_parts_for_side (L898-924) and remove get_default_warehouse from L14 in ism-frappe/ism/api/tesla.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_tesla_integration",
+      "notes": []
+    },
+    {
+      "id": "CH-1048",
+      "fingerprint": "bd902fb0869e",
+      "rule": "eval-profile-manifest-mismatch",
+      "title": "eval_nl_loop._collect_scenario_db_checks fails swarm_crunch_day DB checks when --profile all passes eval_standard manifest",
+      "category": "correctness",
+      "severity": "high",
+      "zone": "agent-os-skills-evals",
+      "files": [
+        "ism-agent-os/scripts/eval_nl_loop.py"
+      ],
+      "line_hint": 822,
+      "symbol": "_collect_scenario_db_checks",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "82d6a87",
+      "branch": null,
+      "evidence": "main() (L2103) and score_round() (L1817) pass default_offline_eval_manifest() whenever profile is None or 'all', and verify-db defaults profile to 'all' (L2150). Unlike get_scenarios() (L693-694), _collect_scenario_db_checks() (L822-827) uses manifest verbatim when non-None instead of merging profile defaults, so C02/C04-C10 resolve ros.crunch_* and action_items.crunch_over_tol_1 to '' and call client.get_document('Repair Order', '').",
+      "proposed_fix": "Merge profile-specific offline defaults via _merge_manifest_defaults() in _collect_scenario_db_checks() (matching get_scenarios() L693-694) when crunch or eval keys are absent from manifest, and add a unit test covering verify_scenario_db/score_round with profile='all' and crunch scenarios.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:15Z"
+    },
+    {
+      "id": "CH-1049",
+      "fingerprint": "12521d8cbac8",
+      "rule": "eval-cli-ignored-filter-flags",
+      "title": "eval_nl_loop score subcommand silently ignores --skill, --wave, --ids, and --relative-dates filter flags",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-skills-evals",
+      "files": [
+        "ism-agent-os/scripts/eval_nl_loop.py"
+      ],
+      "line_hint": 1800,
+      "symbol": "score_round",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "82d6a87",
+      "branch": null,
+      "evidence": "_build_parser() attaches _add_filter_args(p_score) (L2033) and main() parses skill_arg, wave_arg, ids_list, and relative_dates (L2084-2088), forwarding them to scenarios and verify-db. However, score_round() (L1800-1820) only accepts profile and tier, so both score calls in main() (L2125-2134, L2167-2176) silently drop the filter flags and score all entries.",
+      "proposed_fix": "Add optional skill, wave, ids, and relative_dates keyword arguments to score_round(), pass them to get_scenarios() at L1820, forward them from main(), and add a unit test verifying filtered score_round() behavior.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:15Z"
+    },
+    {
+      "id": "CH-1050",
+      "fingerprint": "d6d90afec388",
+      "rule": "partial-write-before-validation",
+      "title": "install_sidecar writes sidecar.json before validating config.json and --project-id, leaving orphan manifest on failure",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-skills-evals",
+      "files": [
+        "ism-agent-os/scripts/install_sidecar.py"
+      ],
+      "line_hint": 100,
+      "symbol": "install_sidecar",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "82d6a87",
+      "branch": null,
+      "evidence": "install_sidecar() calls _write_json_atomic(manifest_path, manifest) at L100 before calling _read_json_dict(config_path) at L102 and before raising ValueError when --project-id is missing on first-time enable at L112-113. A validation or malformed-config error leaves sidecar.json written on disk.",
+      "proposed_fix": "Read and validate config_path and project_id before writing manifest_path and config_path, and add a unit test verifying manifest_path is not created when install_sidecar raises ValueError.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:15Z"
+    },
+    {
+      "id": "CH-1051",
+      "fingerprint": "ab0c694e74b7",
+      "rule": "eval-harness-unhandled-timeout-and-null-data",
+      "title": "sim_runner and eval_scenarios crash entire batches on subprocess.TimeoutExpired or JSON null data payloads",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-skills-evals",
+      "files": [
+        "ism-agent-os/scripts/sim_runner.py",
+        "ism-agent-os/scripts/eval_scenarios.py"
+      ],
+      "line_hint": 664,
+      "symbol": "_run_ism_cli",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "sim_runner._run_ism_cli (L664-671) and eval_scenarios._run_cli (L71-77) do not catch subprocess.TimeoutExpired, so one hung probe/scenario aborts the entire run and skips --output report generation. In eval_scenarios.py (L808, L95, L108, L121, L156, L169, L237, L304, L366) and sim_runner.py probe check helpers (e.g., L700-702), payload.get('data', {}).get(...) raises AttributeError when an error payload contains JSON 'data': null.",
+      "proposed_fix": "Catch subprocess.TimeoutExpired in _run_ism_cli and _run_cli and return (124, stdout, 'Command timed out after 60s', None, elapsed_ms); replace .get('data', {}) with (payload.get('data') if isinstance(payload.get('data'), dict) else {}) in both eval_scenarios.py and sim_runner.py probe helpers, and add unit tests.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": []
+    },
+    {
+      "id": "CH-1052",
+      "fingerprint": "7d98f0ab5d0b",
+      "rule": "skills-validation-cli-flag-and-gate-gap",
+      "title": "rules/AGENTS.md Always-Gated sidecar list omits 6 write commands and test_skills_validation.py lacks flag-drift and gate-sync checks",
+      "category": "test-coverage",
+      "severity": "medium",
+      "zone": "agent-os-skills-evals",
+      "files": [
+        "ism-agent-os/rules/AGENTS.md",
+        "ism-agent-os/tests/test_skills_validation.py"
+      ],
+      "line_hint": 39,
+      "symbol": "TestSkillsAndConfigs",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "rules/AGENTS.md L39 ('Always Gated Tier') omits 6 write commands present in tools/cli_validation.WRITE_COMMAND_META - SIDECAR_AUTO_EXECUTE_COMMANDS: assign-bin, create-bin, import-tesla, ingest-parts, ingest-tesla, link-vehicle-customer. test_skills_validation.py (_CLI_REF_RE, L14) only checks subcommand names and does not assert documented CLI --flags against cli._build_parser() or write-gate list parity with cli_validation.py.",
+      "proposed_fix": "Add the 6 missing commands to rules/AGENTS.md L39 (keeping AGENTS.md strictly < 24,000 bytes) and extend test_skills_validation.py to validate documented --flags against cli._build_parser() and assert rules/AGENTS.md write-gate and sidecar tier sets match tools/cli_validation.py.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": []
+    },
+    {
+      "id": "CH-1053",
+      "fingerprint": "10c58d573f43",
+      "rule": "filter-colon-operator-misparse",
+      "title": "_split_filter_expr corrupts colon-containing values (times, timestamps, URLs) into invalid Frappe operators",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-core",
+      "files": [
+        "ism-agent-os/tools/cli_parsing.py"
+      ],
+      "line_hint": 255,
+      "symbol": "_split_filter_expr",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "2a0394f",
+      "branch": null,
+      "evidence": "Lines 255-258 split any key=rhs containing ':' on the first colon (explicit_op, val = rhs.split(':', 1)) without checking if explicit_op is a valid Frappe filter operator. Passing --filter scheduled_time=09:00:00, --filter creation=2026-11-29 09:00:00, or --filter url=https://service.tesla.com produces invalid clauses like ['scheduled_time', '09', '00:00'] or ['url', 'https', '//service.tesla.com'].",
+      "proposed_fix": "Only treat explicit_op:val as an explicit operator when explicit_op.strip().lower() is in an allowlist of valid Frappe filter operators (like, not like, in, not in, between, is, timespan, descendants of, not descendants of, ancestors of, not ancestors of, previous, next, =, !=, <, >, <=, >=); otherwise return [key, best_op, rhs.strip()].",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:16Z"
+    },
+    {
+      "id": "CH-1054",
+      "fingerprint": "f6aa7761177d",
+      "rule": "falsy-zero-balance-fallback",
+      "title": "build_cockpit_view treats explicit 0.0 outstanding_amount as falsy and bills paid-in-full ROs to grand_total",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-core",
+      "files": [
+        "ism-agent-os/tools/monitoring.py"
+      ],
+      "line_hint": 440,
+      "symbol": "build_cockpit_view",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "2a0394f",
+      "branch": null,
+      "evidence": "For Work Completed ROs that are paid in full (outstanding_amount == 0.0, grand_total == 420.0) and awaiting pickup (vehicle_released == 0), line 440 (outstanding or ro.get('grand_total')) and line 769 (r.get('outstanding_amount') or r.get('grand_total') or 0.0) treat 0.0 as falsy and fall back to grand_total, falsely reporting Balance $420.00 in the Checkout & Release card and inflating the Unbilled Completed WIP gauge total.",
+      "proposed_fix": "Use an explicit None check (raw_out = ro.get('outstanding_amount'); balance = float(raw_out) if raw_out is not None else float(ro.get('grand_total') or 0.0)) in both Rule 7 subtitle formatting (L440) and wip_total aggregation (L769).",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:16Z"
+    },
+    {
+      "id": "CH-1055",
+      "fingerprint": "a118d433b7d1",
+      "rule": "sidecar-session-key-misprefix",
+      "title": "_collect_job_keys misprefixes nested Repair Order names as SE:<RO> on book/reschedule commands",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "agent-os-core",
+      "files": [
+        "ism-agent-os/tools/cli_commands.py"
+      ],
+      "line_hint": 746,
+      "symbol": "_collect_job_keys",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "2a0394f",
+      "branch": null,
+      "evidence": "Lines 733-736 append nested quote, appointment, repair_order, and schedule_entry dicts to containers. Then line 746 evaluates if cleaned_name.startswith('SE-') or cmd in ('book', 'reschedule'): _add('SE', cleaned_name) before checking cleaned_name.startswith('RO-'). For book/reschedule responses containing a nested repair_order: {'name': 'RO-...'} or quote: {'name': 'RO-...'}, RO-... is bound under SE:RO-... instead of RO:RO-..., breaking sidecar session correlation.",
+      "proposed_fix": "Check explicit prefixes (SE- -> SE, RO- -> RO) before command-based fallback, and preserve the nested container's entity type (repair_order/quote -> RO, schedule_entry/appointment -> SE) when inspecting nested dicts.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:16Z"
+    },
+    {
+      "id": "CH-1056",
+      "fingerprint": "ec9e45484213",
+      "rule": "non-finite-cli-numeric-validation",
+      "title": "CLI deposit and move-stock validators accept non-finite floats (NaN/Inf) and boolean --amount",
+      "category": "correctness",
+      "severity": "low",
+      "zone": "agent-os-core",
+      "files": [
+        "ism-agent-os/tools/cli_validation.py"
+      ],
+      "line_hint": 203,
+      "symbol": "_validate_deposit",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In _validate_deposit (L203-208), float('nan') <= 0 and float('inf') <= 0 evaluate to False, and amount=True passes _has_value(True) at L457 and skips L203 not isinstance(amount, bool). Similarly, _validate_move_stock (L359-363) checks float(qty) <= 0 without math.isfinite, allowing --qty nan or --qty inf to pass validation and serialize invalid JSON.",
+      "proposed_fix": "Reject isinstance(amount, bool) explicitly in _validate_deposit (matching _validate_move_stock) and require math.isfinite(parsed) and parsed > 0 in both _validate_deposit and _validate_move_stock.",
+      "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
+      "notes": []
+    },
+    {
+      "id": "CH-1057",
+      "fingerprint": "1c690d47f7eb",
+      "rule": "falsy-zero-balance-fallback",
+      "title": "board/cockpit_view.py treats explicit 0.0 outstanding_amount as falsy and bills paid-in-full ROs to grand_total",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-board-backend",
+      "files": [
+        "ism-frappe/ism/board/cockpit_view.py"
+      ],
+      "line_hint": 590,
+      "symbol": "build_cockpit_view",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "fixed",
+      "discovered_at": "2026-11-29T19:34:47Z",
+      "discovered_run": "run-006",
+      "resolved_run": "run-006",
+      "commit": "bed6432",
+      "branch": null,
+      "evidence": "Cross-zone parity twin confirmed by w3-verifier-2 (#62): ism-frappe/ism/board/cockpit_view.py:590, 603, and 1019 use `outstanding or ro.get('grand_total')` / `r.get('outstanding_amount') or r.get('grand_total') or 0.0`, treating explicit 0.0 outstanding_amount on paid-in-full Work Completed ROs as falsy and falling back to grand_total.",
+      "proposed_fix": "Use an explicit None check (`raw_out = ro.get('outstanding_amount'); balance = float(raw_out) if raw_out is not None else float(ro.get('grand_total') or 0.0)`) at L590, L603, and L1019, and add a focused regression test in ism-frappe/ism/tests/test_board_pricing_and_cockpit.py.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_pricing_and_cockpit",
+      "notes": [],
+      "updated_at": "2026-11-29T19:47:16Z"
+    },
+    {
+      "id": "CH-1058",
+      "fingerprint": "21e862b9acf0",
+      "rule": "repeatable-read-stale-payment-snapshot",
+      "title": "Stale REPEATABLE READ snapshot reads of Payment Entry after FOR UPDATE lock in RO billing and deposit flows",
+      "category": "correctness",
+      "severity": "high",
+      "zone": "frappe-repair-order",
+      "files": [
+        "ism-frappe/ism/ism/doctype/repair_order/billing.py"
+      ],
+      "line_hint": 325,
+      "symbol": "_get_ro_deposit_payment_entries",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:47:15Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "In record_ro_deposit (billing.py:687-705), process_ro_payment_and_release (billing.py:1199-1339), and _recompute_ro_payment_state (billing.py:418-476), the code acquires SELECT ... FOR UPDATE on tabRepair Order after earlier SELECTs have already established InnoDB's REPEATABLE READ snapshot, then runs non-locking reads via frappe.get_all('Payment Entry', ...) in _get_ro_deposit_payment_entries (L325-330) and a plain SELECT on tabPayment Entry Reference + tabPayment Entry (L462-474). Under REPEATABLE READ, a deposit or payment committed by a concurrent transaction right before FOR UPDATE is invisible to those plain SELECTs.",
+      "proposed_fix": "Add a locking_read: bool = False parameter to _get_ro_deposit_payment_entries that executes a parameterized SELECT ... LOCK IN SHARE MODE (current read) when enabled; pass locking_read=True from record_ro_deposit, _apply_ro_advances_to_invoice, process_ro_payment_and_release, and _recompute_ro_payment_state; and append LOCK IN SHARE MODE to the Payment Entry Reference join query in _recompute_ro_payment_state (L462-474). [Verifier adjustments (#84): (a) ensure party = %s (customer) is ALWAYS included on the tabPayment Entry ... LOCK IN SHARE MODE query so InnoDB uses the party index instead of locking every Payment Entry row on remarks LIKE '%RO-%'; (b) in _recompute_ro_payment_state (L455-460), also read tabSales Invoice WHERE name = %s LOCK IN SHARE MODE so si_meta (docstatus, grand_total) is current alongside ref_rows.]",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.ism.doctype.repair_order.test_repair_order,ism.tests.test_billing_and_deposits",
+      "notes": []
+    },
+    {
+      "id": "CH-1059",
+      "fingerprint": "a36019366f3e",
+      "rule": "repeatable-read-stale-portal-approval-doc",
+      "title": "Stale REPEATABLE READ frappe.get_doc after FOR UPDATE lock in submit_customer_approval bypasses duplicate-submission and lifecycle guards",
+      "category": "correctness",
+      "severity": "high",
+      "zone": "frappe-repair-order",
+      "files": [
+        "ism-frappe/ism/api/approval.py"
+      ],
+      "line_hint": 342,
+      "symbol": "submit_customer_approval",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:47:15Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "submit_customer_approval (approval.py:342-355) locks tabRepair Order with SELECT name FROM `tabRepair Order` WHERE approval_token = %s FOR UPDATE, discards all locked state except name, and immediately calls doc = frappe.get_doc('Repair Order', locked_rows[0].name). Under InnoDB REPEATABLE READ, a second concurrent portal request unblocks from FOR UPDATE and reads pre-commit Repair Order and Repair Order Service rows, bypassing already_submitted (L280-285), expiry (L356), and assert_ro_mutating_unlocked (L276), writing a duplicate private signature File to disk before failing with TimestampMismatchError.",
+      "proposed_fix": "Select * from `tabRepair Order` WHERE approval_token = %s FOR UPDATE at approval.py:342-351, read current service statuses via SELECT * FROM `tabRepair Order Service` WHERE parent = %s AND parenttype = 'Repair Order' LOCK IN SHARE MODE, enforce assert_ro_mutating_unlocked, token expiry, and already_submitted against those current-read rows before saving signature files, and sync/hydrate doc (_original_modified + current-read child rows) so legitimate concurrent supplement approvals do not crash with TimestampMismatchError or DoesNotExistError.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_approval_and_inspection",
+      "notes": []
+    },
+    {
+      "id": "CH-1060",
+      "fingerprint": "2a98083b62c2",
+      "rule": "technician-scheduling-isolation-bypass",
+      "title": "get_available_slots and find_next_available_slot bypass ISM Technician isolation, leaking other technicians' leaves and Schedule Entry IDs",
+      "category": "security",
+      "severity": "high",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/api/scheduling.py",
+        "ism-frappe/ism/scheduling/slot_search.py"
+      ],
+      "line_hint": 454,
+      "symbol": "get_available_slots",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:47:15Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "CH-938 (581c2ee) guarded technician_availability.py and check_vehicle_availability, but get_available_slots (scheduling.py:454-509) and find_next_available_slot (scheduling.py:550-604) only call _ensure_schedule_read_permission(include_bays=True) without checking is_technician_scoped_user(). An ISM Technician can pass technician/assigned_technician=<other_emp_id_or_name> with include_all=1 and obtain other technicians' leave/shift status, shop-wide available_technicians counts, and exact conflict_entry Schedule Entry IDs.",
+      "proposed_fix": "In get_available_slots and find_next_available_slot (without adding ignore_permissions to @frappe.whitelist kwargs), check is_technician_scoped_user() directly before resolve_technician_identifier: either block isolated technicians via require_manager_or_advisor() if no technician UI calls them, or enforce self-only get_employee_for_user() and redact conflict_entry / shop-wide counts.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_ro_scheduling_e2e,ism.tests.test_scheduling_capacity",
+      "notes": []
+    },
+    {
+      "id": "CH-1061",
+      "fingerprint": "1c3b27263ec0",
+      "rule": "off-shift-overlap-check-bypass",
+      "title": "_check_technician_availability early-returns empty conflicts when off_shift, allowing allocate_schedule_entry to double-book technicians",
+      "category": "correctness",
+      "severity": "high",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/api/technician_availability.py",
+        "ism-frappe/ism/api/scheduling.py"
+      ],
+      "line_hint": 468,
+      "symbol": "_check_technician_availability",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:47:15Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "_check_technician_availability (technician_availability.py:468-515) returns early with reason='off_shift' and conflicts=[] before querying existing_entries (L528-588). Because allocate_schedule_entry (scheduling.py:1342-1347, 1380-1397, 1635-1675) treats reason=='off_shift' as a soft warning and only blocks on non-empty conflicts, assigning a technician to two overlapping off-shift/overtime jobs with allow_technician_overlap=0 bypasses both pre-lock and under-lock overlap checks and silently double-books the technician.",
+      "proposed_fix": "In _check_technician_availability, track off_shift=True instead of returning early before fetch_blocking_entries (still returning early on on_leave), preserve backward-compatible reason='off_shift' when conflicts is empty and return reason='overlap', off_shift=True, conflicts=conflicts when both off-shift and overlapping, and update allocate_schedule_entry to emit both the off-shift warning (tech_check.get('off_shift') or tech_check.get('reason') == 'off_shift') and blocking conflict feedback.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_ro_scheduling_e2e,ism.tests.test_scheduling_capacity",
+      "notes": []
+    },
+    {
+      "id": "CH-1062",
+      "fingerprint": "faa1cd619d7e",
+      "rule": "lock-order-inversion-deadlock",
+      "title": "Direct ScheduleEntry.save() acquires Service Bay/Employee FOR UPDATE locks before Schedule Entry row lock, inverting canonical lock order",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-scheduling",
+      "files": [
+        "ism-frappe/ism/ism/doctype/schedule_entry/schedule_entry.py",
+        "ism-frappe/ism/api/scheduling.py"
+      ],
+      "line_hint": 315,
+      "symbol": "ScheduleEntry.validate",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "small",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:47:15Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "Canonical lock order in _acquire_canonical_allocation_locks (scheduling.py:1041) and reschedule_self_serve_appointment (self_serve.py:772, 846) is Schedule Entry -> Service Bay -> Employee -> Repair Vehicle. On direct ScheduleEntry.save(), ScheduleEntry.validate() locks Service Bay (L389) and Employee (L479) FOR UPDATE before Frappe db_update() locks tabSchedule Entry, creating an AB-BA deadlock window (ER_LOCK_DEADLOCK 1213).",
+      "proposed_fix": "In ScheduleEntry.validate(), when not self.is_new() and self.name and self.status not in NON_BLOCKING_ENTRY_STATUSES, acquire SELECT name FROM `tabSchedule Entry` WHERE name = %s FOR UPDATE before validate_bay_availability(), ensuring every update path obeys Schedule Entry -> Service Bay -> Employee -> Repair Vehicle.",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.ism.doctype.schedule_entry.test_schedule_entry,ism.tests.test_scheduling_capacity",
+      "notes": []
+    },
+    {
+      "id": "CH-1063",
+      "fingerprint": "45c27acbdf4f",
+      "rule": "test-teardown-frappe-local-request-none-leak",
+      "title": "test_portal_phone_key_vault.tearDown sets frappe.local.request = None instead of delattr, breaking downstream website router tests in batched runs",
+      "category": "correctness",
+      "severity": "medium",
+      "zone": "frappe-testing-infra",
+      "files": [
+        "ism-frappe/ism/tests/test_portal_phone_key_vault.py"
+      ],
+      "line_hint": 76,
+      "symbol": "TestPortalPhoneKeyVault.tearDown",
+      "source": "llm-audit",
+      "safe_for_auto_fix": true,
+      "estimated_effort": "medium",
+      "status": "open",
+      "discovered_at": "2026-11-29T19:54:08Z",
+      "discovered_run": "run-006",
+      "resolved_run": null,
+      "commit": null,
+      "branch": null,
+      "evidence": "Discovered during run-006 30-module cross-zone integration gate: ism-frappe/ism/tests/test_portal_phone_key_vault.py:75-76 runs `if hasattr(frappe.local, 'request'): frappe.local.request = None`, leaving `hasattr(frappe.local, 'request') == True` with value `None`. Subsequent tests in the same Frappe process that call `frappe.website.serve.get_response(...)` (e.g. test_approval_and_inspection.test_signature_xss_rejection_private_file_and_portal_omission) crash in frappe.website.router.evaluate_dynamic_routes with AttributeError: 'NoneType' object has no attribute 'environ'.",
+      "proposed_fix": "Save prior `frappe.local.request` presence/value in setUp (using a sentinel) and restore or `delattr(frappe.local, 'request')` in tearDown (matching test_portal_auth_and_sessions.py:81-85).",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_phone_key_vault,ism.tests.test_approval_and_inspection",
       "notes": []
     }
   ]
