@@ -3534,6 +3534,79 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(frappe.db.get_value("Schedule Entry", se_a.name, "assigned_technician"), tech_2)
 		self.assertEqual(frappe.db.get_value("Schedule Entry", se_b.name, "assigned_technician"), tech_1)
 
+	def test_ch994_update_job_status_park_validates_odometer_out_zero(self):
+		"""CH-994: update_job_status(action='park') passes odometer_out directly to park_vehicle and validates 0."""
+		q = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=12500,
+			services=[{"service_title": "CH-994 Brake Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_name = q["data"]["name"]
+		self.track("Repair Order", ro_name)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_name,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			update_job_status(repair_order=ro_name, action="park", odometer_out=0)
+
+		with self.assertRaises(frappe.ValidationError):
+			update_job_status(repair_order=ro_name, action="park", odometer_out="0")
+
+		res = update_job_status(
+			repair_order=ro_name,
+			action="park",
+			odometer_out=12550,
+			notes="Parked after test drive",
+		)
+		self.assertTrue(res["success"])
+		self.assertEqual(frappe.db.get_value("Repair Order", ro_name, "odometer_out"), 12550)
+
+	def test_ch995_import_tesla_procedure_and_submit_procurement_reject_terminal_ros(self):
+		"""CH-995: import_tesla_procedure and submit_procurement_orders reject terminal Repair Orders."""
+		q_canc = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=13000,
+			services=[{"service_title": "CH-995 Terminal Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_canc = q_canc["data"]["name"]
+		self.track("Repair Order", ro_canc)
+		frappe.db.set_value("Repair Order", ro_canc, "status", "Cancelled", update_modified=False)
+
+		with self.assertRaises(frappe.ValidationError):
+			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_canc)
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=ro_canc,
+				parts_data=[{"item_code": "CH995-PART", "qty": 1}],
+			)
+
+		q_rel = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=13100,
+			services=[{"service_title": "CH-995 Released Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_rel = q_rel["data"]["name"]
+		self.track("Repair Order", ro_rel)
+		frappe.db.set_value("Repair Order", ro_rel, "vehicle_released", 1, update_modified=False)
+
+		with self.assertRaises(frappe.ValidationError):
+			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_rel)
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=ro_rel,
+				parts_data=[{"item_code": "CH995-PART", "qty": 1}],
+			)
+
+
 
 
 

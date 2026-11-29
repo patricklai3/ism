@@ -857,6 +857,102 @@ class TestMonitoringCockpit(ISMTestCase):
 		self.assertTrue(by_name[ro_carry]["has_active_or_future_booking"])
 		self.assertFalse(by_name[ro_canc]["has_active_or_future_booking"])
 
+	def test_ch996_cockpit_snapshot_leave_conflicts_carryover_next_open_and_error_logging(self):
+		"""CH-996: get_cockpit_snapshot surfaces leave conflicts for carry-over and next_open_date entries and logs errors."""
+		from unittest.mock import patch
+
+		from frappe.utils import add_days, getdate
+
+		from ism.scheduling.time_utils import get_shop_settings
+
+		# Pick a Tuesday >= 14 days ahead so target_date-1 (Mon), target_date (Tue), and next_open_date (Wed) are weekdays.
+		target_date = add_days(today(), 14)
+		while getdate(target_date).weekday() != 1:
+			target_date = add_days(target_date, 1)
+		prev_day = add_days(target_date, -1)
+		next_open_date = add_days(target_date, 1)
+
+		suffix = frappe.generate_hash(length=6).upper()
+		tech_designation = get_shop_settings().get("technician_designation") or "Technician"
+		emp = frappe.get_doc({
+			"doctype": "Employee",
+			"first_name": f"CH996Tech{suffix}",
+			"employee_name": f"CH996Tech{suffix}",
+			"status": "Active",
+			"designation": tech_designation,
+			"company": self.manifest.company,
+			"gender": "Male",
+			"date_of_birth": "1990-01-01",
+			"date_of_joining": "2020-01-01",
+		}).insert(ignore_permissions=True)
+		self.track(emp)
+		prof = frappe.get_doc({
+			"doctype": "Technician Profile",
+			"employee": emp.name,
+			"is_active": 1,
+			"assignment_tier": 1,
+		}).insert(ignore_permissions=True)
+		self.track(prof)
+
+		se_carry = self.create_test_schedule_entry(
+			scheduled_date=prev_day,
+			scheduled_time="15:00:00",
+			estimated_duration=240,
+			status="In Progress",
+			assigned_technician=emp.name,
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_carry.name,
+			{"scheduled_date": prev_day, "completion_date": target_date},
+			update_modified=False,
+		)
+
+		se_next = self.create_test_schedule_entry(
+			scheduled_date=next_open_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=emp.name,
+			service_bay=None,
+		)
+
+		leave = frappe.get_doc({
+			"doctype": "Leave Application",
+			"employee": emp.name,
+			"leave_type": frappe.db.get_value("Leave Type", {}, "name") or "Casual Leave",
+			"from_date": target_date,
+			"to_date": next_open_date,
+			"status": "Approved",
+			"company": self.manifest.company,
+		})
+		leave.flags.ignore_validate = True
+		leave.flags.ignore_mandatory = True
+		leave.insert(ignore_permissions=True)
+		self.track(leave)
+		frappe.db.set_value("Leave Application", leave.name, "docstatus", 1)
+		leave.docstatus = 1
+
+		snap = get_cockpit_snapshot(date=target_date)
+		self.assertTrue(snap["success"])
+		conflict_ids = {c["schedule_entry"] for c in snap["data"]["leave_conflicts"]}
+		self.assertIn(se_carry.name, conflict_ids)
+		self.assertIn(se_next.name, conflict_ids)
+
+		with (
+			patch(
+				"ism.api.agent_monitoring.detect_leave_conflicts_for_entries",
+				side_effect=RuntimeError("boom"),
+			),
+			patch("ism.api.agent_monitoring.frappe.log_error") as mock_log_error,
+		):
+			snap_err = get_cockpit_snapshot(date=target_date)
+			self.assertTrue(snap_err["success"])
+			self.assertEqual(snap_err["data"]["leave_conflicts"], [])
+			mock_log_error.assert_called_once()
+
+
 
 
 
