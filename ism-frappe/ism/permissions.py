@@ -358,6 +358,7 @@ def _get_enabled_users_for_employees(employees: set[str] | list[str] | tuple[str
 			INNER JOIN `tabUser` u
 				ON u.`name` = e.`user_id`
 			WHERE e.`name` IN %(emps)s
+			  AND e.`status` = 'Active'
 			  AND IFNULL(e.`user_id`, '') != ''
 			  AND u.`enabled` = 1
 			  AND u.`name` != 'Guest'
@@ -391,9 +392,17 @@ def get_realtime_recipients_for_schedule_entry(se_name: str | None) -> list[str]
 	recipients = _get_enabled_manager_users()
 	clean_se = _extract_docname(se_name)
 	if clean_se:
-		assigned_tech = frappe.db.get_value("Schedule Entry", clean_se, "assigned_technician")
-		if assigned_tech:
-			recipients.update(_get_enabled_users_for_employees({assigned_tech}))
+		se_row = frappe.db.get_value(
+			"Schedule Entry",
+			clean_se,
+			["assigned_technician", "status"],
+			as_dict=True,
+		)
+		if se_row:
+			assigned_tech = se_row.get("assigned_technician")
+			status = str(se_row.get("status") or "").strip()
+			if assigned_tech and status not in _INACTIVE_SCHEDULE_STATUSES:
+				recipients.update(_get_enabled_users_for_employees({assigned_tech}))
 
 	return sorted(recipients)
 
@@ -614,12 +623,14 @@ def shop_action_item_permission_query_conditions(user: str | None = None) -> str
 			f"AND {_ro_eligible_sql('_ro', emp)})"
 			")"
 		)
+		inactive_sql = ", ".join(frappe.db.escape(s) for s in _INACTIVE_SCHEDULE_STATUSES)
 		clauses.append(
 			"("
 			"`tabShop Action Item`.`reference_doctype` = 'Schedule Entry' "
 			"AND EXISTS (SELECT 1 FROM `tabSchedule Entry` _se "
 			"WHERE _se.`name` = `tabShop Action Item`.`reference_name` "
-			f"AND _se.`assigned_technician` = {frappe.db.escape(emp)})"
+			f"AND _se.`assigned_technician` = {frappe.db.escape(emp)} "
+			f"AND IFNULL(_se.`status`, '') NOT IN ({inactive_sql}))"
 			")"
 		)
 	return "(" + " OR ".join(clauses) + ")"

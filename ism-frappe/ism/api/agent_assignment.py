@@ -827,41 +827,65 @@ def apply_rebalance_assignments(
 
 			eligible.append((se_name, to_tech, reason, row))
 
-		planned_tech_by_entry = {se_name: to_tech for se_name, to_tech, _r, _row in eligible}
-		applied_windows_by_tech: dict[str, list[tuple[datetime, datetime]]] = {}
-		applied: list[dict[str, Any]] = []
-
-		for se_name, to_tech, reason, row in eligible:
+		# Resolve the valid subset of planned moves to a fixed point in memory BEFORE
+		# executing any DB writes so a later rejected move cannot leave an earlier move
+		# double-booked on a technician that failed to vacate.
+		candidate_windows: dict[str, tuple[datetime, datetime]] = {}
+		blocking_by_entry: dict[str, list[tuple[str, datetime, datetime]]] = {}
+		for se_name, to_tech, _reason, row in eligible:
 			cand_start_dt, cand_end_dt = entry_datetimes(row, is_holiday_fn=is_holiday_fn)
-			start_bound = cand_start_dt.date().isoformat()
-			end_bound = cand_end_dt.date().isoformat()
-
+			candidate_windows[se_name] = (cand_start_dt, cand_end_dt)
 			target_blocking = fetch_blocking_entries(
-				start_bound,
-				end_bound,
+				cand_start_dt.date().isoformat(),
+				cand_end_dt.date().isoformat(),
 				assigned_technician=to_tech,
 				exclude_entry=se_name,
 				use_current_read=True,
 			)
-			has_overlap = False
-			for other in target_blocking:
-				other_name = str(other.get("name") or "")
-				if other_name in planned_tech_by_entry and planned_tech_by_entry[other_name] != to_tech:
-					continue
-				ex_start_dt, ex_end_dt = entry_datetimes(other, is_holiday_fn=is_holiday_fn)
-				if intervals_overlap(cand_start_dt, cand_end_dt, ex_start_dt, ex_end_dt):
-					has_overlap = True
-					break
-			if not has_overlap:
-				for prev_start, prev_end in applied_windows_by_tech.get(to_tech, ()):
-					if intervals_overlap(cand_start_dt, cand_end_dt, prev_start, prev_end):
+			blocking_by_entry[se_name] = [
+				(
+					str(other.get("name") or ""),
+					*entry_datetimes(other, is_holiday_fn=is_holiday_fn),
+				)
+				for other in target_blocking
+			]
+
+		surviving = list(eligible)
+		planned_tech_by_entry = {se_name: to_tech for se_name, to_tech, _r, _row in surviving}
+		while True:
+			changed = False
+			next_surviving: list[tuple[str, str, str, dict[str, Any]]] = []
+			accepted_windows_by_tech: dict[str, list[tuple[datetime, datetime]]] = {}
+
+			for candidate in surviving:
+				se_name, to_tech, _reason, _row = candidate
+				cand_start_dt, cand_end_dt = candidate_windows[se_name]
+				has_overlap = False
+				for other_name, ex_start_dt, ex_end_dt in blocking_by_entry[se_name]:
+					if other_name in planned_tech_by_entry and planned_tech_by_entry[other_name] != to_tech:
+						continue
+					if intervals_overlap(cand_start_dt, cand_end_dt, ex_start_dt, ex_end_dt):
 						has_overlap = True
 						break
-			if has_overlap:
-				planned_tech_by_entry.pop(se_name, None)
-				skipped.append({"schedule_entry": se_name, "to_tech": to_tech, "skip_reason": "schedule_overlap"})
-				continue
+				if not has_overlap:
+					for prev_start, prev_end in accepted_windows_by_tech.get(to_tech, ()):
+						if intervals_overlap(cand_start_dt, cand_end_dt, prev_start, prev_end):
+							has_overlap = True
+							break
+				if has_overlap:
+					planned_tech_by_entry.pop(se_name, None)
+					skipped.append({"schedule_entry": se_name, "to_tech": to_tech, "skip_reason": "schedule_overlap"})
+					changed = True
+					continue
+				next_surviving.append(candidate)
+				accepted_windows_by_tech.setdefault(to_tech, []).append((cand_start_dt, cand_end_dt))
 
+			surviving = next_surviving
+			if not changed:
+				break
+
+		applied: list[dict[str, Any]] = []
+		for se_name, to_tech, reason, row in surviving:
 			from_tech = (row.get("assigned_technician") or "").strip() or None
 			frappe.db.set_value(
 				"Schedule Entry",
@@ -872,7 +896,6 @@ def apply_rebalance_assignments(
 					"assignment_reason": reason,
 				},
 			)
-			applied_windows_by_tech.setdefault(to_tech, []).append((cand_start_dt, cand_end_dt))
 			sync_entry_assignment_to_related(
 				se_name=se_name,
 				ro_name=row.get("repair_order"),

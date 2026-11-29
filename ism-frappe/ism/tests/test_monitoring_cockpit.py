@@ -784,5 +784,79 @@ class TestMonitoringCockpit(ISMTestCase):
 			if inserted_names:
 				frappe.db.delete("GL Entry", {"name": ["in", inserted_names]})
 
+	def test_ch1039_cockpit_snapshot_includes_multiday_carryover_booking(self):
+		"""CH-1039: get_cockpit_snapshot marks ROs with active multi-day carry-over SE spanning target_date as booked."""
+		from frappe.utils import add_days
+
+		target_date = add_days(today(), 10)
+		q_carry = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=44100,
+			services=[{"service_title": "CH-1039 Carryover Battery", "labor_hours": 8.0, "labor_rate": 150.0}],
+		)
+		ro_carry = q_carry["data"]["name"]
+		self.track("Repair Order", ro_carry)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_carry,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		q_canc = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=44200,
+			services=[{"service_title": "CH-1039 Cancelled Carryover", "labor_hours": 8.0, "labor_rate": 150.0}],
+		)
+		ro_canc = q_canc["data"]["name"]
+		self.track("Repair Order", ro_canc)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_canc,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		se_carry = self.create_test_schedule_entry(
+			repair_order=ro_carry,
+			scheduled_date=add_days(target_date, -1),
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="In Progress",
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_carry.name,
+			{"scheduled_date": add_days(target_date, -1), "completion_date": add_days(target_date, 1)},
+			update_modified=False,
+		)
+
+		se_canc = self.create_test_schedule_entry(
+			repair_order=ro_canc,
+			scheduled_date=add_days(target_date, -1),
+			scheduled_time="11:00:00",
+			estimated_duration=60,
+			status="Cancelled",
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_canc.name,
+			{"scheduled_date": add_days(target_date, -1), "completion_date": add_days(target_date, 1)},
+			update_modified=False,
+		)
+
+		snap = get_cockpit_snapshot(date=target_date)
+		self.assertTrue(snap["success"])
+		by_name = {r["name"]: r for r in snap["data"]["active_repair_orders"]}
+		self.assertIn(ro_carry, by_name)
+		self.assertIn(ro_canc, by_name)
+		self.assertTrue(by_name[ro_carry]["has_active_or_future_booking"])
+		self.assertFalse(by_name[ro_canc]["has_active_or_future_booking"])
+
+
 
 

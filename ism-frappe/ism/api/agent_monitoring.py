@@ -550,10 +550,14 @@ def get_cockpit_snapshot(
 			"Schedule Entry",
 			filters={
 				"repair_order": ["in", active_ro_names],
-				"scheduled_date": [">=", target_date],
 				"status": ["not in", ["Cancelled", "No Show", "Completed"]],
 			},
+			or_filters={
+				"scheduled_date": [">=", target_date],
+				"completion_date": [">=", target_date],
+			},
 			fields=["repair_order"],
+			limit_page_length=0,
 		):
 			if row.get("repair_order"):
 				ro_has_future_booking.add(row["repair_order"])
