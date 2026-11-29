@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime
+from frappe.utils.password import decrypt, set_encrypted_password
 
 from ism.comms.contracts import (
 	DEFAULT_PORTAL_COOKIE_NAME,
@@ -66,6 +67,40 @@ def get_portal_cookie_name(settings: Any = None) -> str:
 	return DEFAULT_PORTAL_COOKIE_NAME
 
 
+_SIGNING_SECRET_LOCK_TIMEOUT_SECONDS = 5
+_PASSWORD_DUMMY_MASK = "*" * 16
+
+
+def _get_signing_secret_lock_name() -> str:
+	site_name = str(getattr(frappe.local, "site", "") or "")
+	site_hash = hashlib.sha256(site_name.encode("utf-8")).hexdigest()[:16]
+	return f"ism_signing_secret:{site_hash}"
+
+
+def _read_signing_secret_from_auth() -> str | None:
+	"""Read portal_session_signing_secret from __Auth using a current read (FOR UPDATE)."""
+	rows = frappe.db.sql(
+		"""
+		SELECT `password`
+		FROM `__Auth`
+		WHERE `doctype` = %s
+			AND `name` = %s
+			AND `fieldname` = %s
+			AND `encrypted` = 1
+		LIMIT 1
+		FOR UPDATE
+		""",
+		("ISM Settings", "ISM Settings", "portal_session_signing_secret"),
+		as_dict=True,
+	)
+	if not rows or not rows[0].get("password"):
+		return None
+	decrypted = decrypt(rows[0]["password"])
+	if isinstance(decrypted, str) and decrypted.strip():
+		return decrypted
+	return None
+
+
 def get_portal_session_signing_secret(settings: Any = None, *, create_if_missing: bool = True) -> bytes | None:
 	"""Resolve portal_session_signing_secret from ISM Settings, lazily generating if blank."""
 	cfg = _get_settings(settings)
@@ -76,10 +111,48 @@ def get_portal_session_signing_secret(settings: Any = None, *, create_if_missing
 	if not create_if_missing:
 		return None
 
-	generated = secrets.token_urlsafe(48)
-	cfg.portal_session_signing_secret = generated
-	cfg.save(ignore_permissions=True)
-	return generated.encode("utf-8")
+	lock_name = _get_signing_secret_lock_name()
+	acquired = False
+	try:
+		lock_rows = frappe.db.sql(
+			"SELECT GET_LOCK(%s, %s)",
+			(lock_name, _SIGNING_SECRET_LOCK_TIMEOUT_SECONDS),
+		)
+		acquired = bool(lock_rows and lock_rows[0] and cint(lock_rows[0][0]) == 1)
+		if not acquired:
+			existing = _read_signing_secret_from_auth()
+			if existing:
+				return existing.encode("utf-8")
+			frappe.throw(_("Unable to initialize portal session signing secret. Please retry."))
+
+		existing = _read_signing_secret_from_auth()
+		if existing:
+			return existing.encode("utf-8")
+
+		generated = secrets.token_urlsafe(48)
+		set_encrypted_password(
+			"ISM Settings",
+			"ISM Settings",
+			generated,
+			fieldname="portal_session_signing_secret",
+		)
+		frappe.db.set_single_value(
+			"ISM Settings",
+			"portal_session_signing_secret",
+			_PASSWORD_DUMMY_MASK,
+			update_modified=False,
+		)
+		frappe.clear_document_cache("ISM Settings", "ISM Settings")
+		if not getattr(frappe.flags, "in_test", False):
+			# Persist cold-start signing secret before RELEASE_LOCK and across GET /book requests.
+			frappe.db.commit()  # nosemgrep
+		return generated.encode("utf-8")
+	finally:
+		if acquired:
+			try:
+				frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
+			except Exception:
+				pass
 
 
 def _extract_request_hostname(request: Any) -> str:

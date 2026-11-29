@@ -6,7 +6,6 @@ import binascii
 import hashlib
 import hmac
 import json
-import re
 import time
 from typing import Any
 
@@ -488,7 +487,7 @@ def _process_outbound_status_event(
 
 	rows = frappe.db.sql(
 		"""
-		SELECT name
+		SELECT *
 		FROM `tabSMS Audit Log`
 		WHERE provider_message_id = %s
 		ORDER BY creation DESC
@@ -505,7 +504,15 @@ def _process_outbound_status_event(
 			"provider_message_id": provider_message_id,
 		}
 
-	audit_doc = frappe.get_doc("SMS Audit Log", rows[0]["name"])
+	locked_row = rows[0]
+	try:
+		audit_doc = frappe.get_doc("SMS Audit Log", locked_row["name"])
+		audit_doc.update(locked_row)
+	except frappe.DoesNotExistError:
+		audit_doc = frappe.get_doc({"doctype": "SMS Audit Log", **locked_row})
+		audit_doc.set("__islocal", 0)
+	audit_doc._original_modified = locked_row.get("modified")
+	audit_doc._doc_before_save = None
 	if event_id and audit_doc.last_webhook_event_id == event_id:
 		return {
 			"action": "duplicate_ignored",
