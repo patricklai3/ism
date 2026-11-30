@@ -1,4 +1,7 @@
-# Iterative NL-Agent Optimization Swarm v3 — Procedures & Checklist
+# [OUTDATED] Iterative NL-Agent Optimization Swarm v3 — Procedures & Checklist
+
+> [!WARNING]
+> **Status: Outdated (Historical Reference Only).** This runbook and checklist reflect a completed prior iteration (Swarm v3) and are no longer maintained. Do not use these procedures, model pins, or checklists for new sessions.
 
 Run a closed-loop simulation and optimization swarm across ISM's 3-layer stratified testing pyramid (**24 CLI Contract Scenarios** $\rightarrow$ **12-Category × 10-Seed Monte Carlo Sweep** $\rightarrow$ **40 Cold Blinded `Gemini 4 Hydrogen (Low)` NL Scenarios** across `eval_standard` and `swarm_crunch_day`), using isolated bench slots, `--stage` local confirmation forms, and Tesla-offset parts pricing.
 
