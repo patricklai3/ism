@@ -1229,5 +1229,171 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		finally:
 			frappe.set_user("Administrator")
 
+	def test_ch491_technician_blocked_from_all_agent_endpoints(self):
+		"""CH-491: ISM Technician is rejected with PermissionError across all advisor/manager ism.api.agent.* endpoints."""
+		from ism.api import agent as agent_api
+
+		tech_user, tech_emp = self._create_user_with_roles("ch491_tech", ["ISM Technician"], link_employee=True)
+		ro, customer, vehicle = self._create_ro(
+			status="Authorized - In Progress",
+			approval_status="Approved",
+			assigned_technician=tech_emp,
+		)
+		svc_id = ro.services[0].name
+		se = self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=tech_emp,
+			status="Confirmed",
+			entry_type="Repair",
+		)
+		today_str = nowdate()
+
+		blocked_calls = [
+			("create_quote", lambda: agent_api.create_quote(customer_name=customer.name, vehicle_identifier=vehicle.name)),
+			("amend_quote", lambda: agent_api.amend_quote(repair_order=ro.name, notes="tech")),
+			("find_available_slots", lambda: agent_api.find_available_slots(target_date=today_str)),
+			("book_appointment", lambda: agent_api.book_appointment(repair_order=ro.name, scheduled_date=today_str, start_time="09:00")),
+			("send_quote_for_approval", lambda: agent_api.send_quote_for_approval(repair_order=ro.name, communication_medium="link")),
+			("import_supplier_catalog", lambda: agent_api.import_supplier_catalog(raw_text="X | Y")),
+			("get_component_alternates", lambda: agent_api.get_component_alternates(item_code="ITEM-X")),
+			("import_tesla_procedure", lambda: agent_api.import_tesla_procedure(procedure_title="Test", correction_code="10-00-00", labor_hours=1.0, model="Model 3")),
+			("get_shop_floor_status", lambda: agent_api.get_shop_floor_status()),
+			("update_job_status", lambda: agent_api.update_job_status(repair_order=ro.name, action="start")),
+			("check_parts_stock", lambda: agent_api.check_parts_stock(repair_order=ro.name)),
+			("submit_procurement_orders", lambda: agent_api.submit_procurement_orders(repair_order=ro.name)),
+			("fetch_tesla_manual", lambda: agent_api.fetch_tesla_manual(url="https://service.tesla.com/docs/Model3/ServiceManual/test")),
+			("get_tech_overview", lambda: agent_api.get_tech_overview()),
+			("get_unscheduled_services", lambda: agent_api.get_unscheduled_services(repair_order=ro.name)),
+			("receive_purchase_order", lambda: agent_api.receive_purchase_order(purchase_order="PO-NONE")),
+			("create_purchase_payment", lambda: agent_api.create_purchase_payment(purchase_order="PO-NONE", paid_amount=10.0)),
+			("create_purchase_invoice", lambda: agent_api.create_purchase_invoice(supplier="SUP-NONE", parts_data=[])),
+			("list_bin_locations", lambda: agent_api.list_bin_locations()),
+			("create_bin_location", lambda: agent_api.create_bin_location(bin_code="BIN-X", warehouse="WH-X")),
+			("set_item_default_bin", lambda: agent_api.set_item_default_bin(item_code="ITEM-X", bin_location="BIN-X")),
+			("transfer_bin_stock", lambda: agent_api.transfer_bin_stock(from_bin="A", to_bin="B", item_code="ITEM-X", qty=1)),
+			("adjust_bin_stock", lambda: agent_api.adjust_bin_stock(purpose="Material Receipt", items=[], bin_location="BIN-X")),
+			("record_ro_deposit", lambda: agent_api.record_ro_deposit(repair_order=ro.name, amount=50.0)),
+			("checkout_repair_order", lambda: agent_api.checkout_repair_order(repair_order=ro.name, payment_method="Cash", confirm=True)),
+			("toggle_service_completion", lambda: agent_api.toggle_service_completion(repair_order=ro.name, service_row_id=svc_id)),
+			("add_supplement", lambda: agent_api.add_supplement(repair_order=ro.name, service_title="Sup")),
+			("duplicate_service_for_opposite_side", lambda: agent_api.duplicate_service_for_opposite_side(repair_order=ro.name, service_row_id=svc_id)),
+			("get_deferred_services", lambda: agent_api.get_deferred_services(vehicle=vehicle.name)),
+			("add_deferred_services", lambda: agent_api.add_deferred_services(repair_order=ro.name, deferred_items=[])),
+			("list_shop_action_items", lambda: agent_api.list_shop_action_items()),
+			("create_shop_action_item", lambda: agent_api.create_shop_action_item(title="Alert")),
+			("sync_action_item_state", lambda: agent_api.sync_action_item_state(dedup_key="ch491:k", action="snooze")),
+			("get_cockpit_snapshot", lambda: agent_api.get_cockpit_snapshot()),
+			("get_pnl_digest_inputs", lambda: agent_api.get_pnl_digest_inputs()),
+			("publish_health_snapshot", lambda: agent_api.publish_health_snapshot(metric_key="k", score=50, verdict="v")),
+			("resolve_shop_action_item", lambda: agent_api.resolve_shop_action_item(action_item="SAI-NONE")),
+			("reschedule_appointment", lambda: agent_api.reschedule_appointment(schedule_entry=se.name, scheduled_date=today_str, start_time="10:00")),
+			("intake_and_find_slots", lambda: agent_api.intake_and_find_slots(customer_name=customer.name, vehicle_identifier=vehicle.name)),
+			("update_appointment_status", lambda: agent_api.update_appointment_status(schedule_entry=se.name, status="Confirmed")),
+			("create_ro_from_appointment", lambda: agent_api.create_ro_from_appointment(schedule_entry=se.name)),
+			("estimate_duration", lambda: agent_api.estimate_duration(repair_order=ro.name)),
+			("decode_vehicle_vin", lambda: agent_api.decode_vehicle_vin(vin="5YJ3E1EA1PF000001")),
+			("search_vehicles", lambda: agent_api.search_vehicles(query="Model Y")),
+			("get_vehicle_intelligence", lambda: agent_api.get_vehicle_intelligence(vehicle=vehicle.name)),
+			("link_vehicle_customer", lambda: agent_api.link_vehicle_customer(vehicle=vehicle.name, customer=customer.name)),
+			("list_inspection_templates", lambda: agent_api.list_inspection_templates()),
+			("get_inspection_template", lambda: agent_api.get_inspection_template(template_name="T")),
+			("apply_inspection_template", lambda: agent_api.apply_inspection_template(repair_order=ro.name)),
+			("get_check_in_inspection", lambda: agent_api.get_check_in_inspection(repair_order=ro.name)),
+			("record_check_in_inspection", lambda: agent_api.record_check_in_inspection(repair_order=ro.name)),
+			("get_time_calibration_inputs", lambda: agent_api.get_time_calibration_inputs()),
+			("apply_time_calibration", lambda: agent_api.apply_time_calibration(packages=[])),
+			("get_rebalance_inputs", lambda: agent_api.get_rebalance_inputs()),
+			("apply_rebalance_assignments", lambda: agent_api.apply_rebalance_assignments(target_date=today_str, assignments=[])),
+		]
+
+		frappe.set_user(tech_user)
+		for ep_name, fn in blocked_calls:
+			with self.subTest(endpoint=ep_name), self.assertRaises(frappe.PermissionError):
+				fn()
+
+	def test_ch491_list_my_jobs_active_and_completed_limit_ordering(self):
+		"""CH-491: tech.list_my_jobs applies priority/chronological active ordering, reverse-recency completed ordering, and LIMIT truncation."""
+		tech_user, tech_emp = self._create_user_with_roles("ch491_limit", ["ISM Technician"], link_employee=True)
+
+		# Active jobs: in-bay RO (prio 0) > queued RO (prio 1) > unlinked SE (prio 2)
+		ro_in_bay, _, _ = self._create_ro(
+			status="Authorized - In Progress", approval_status="Approved", odometer_in=11000, assigned_technician=tech_emp
+		)
+		frappe.db.set_value("Repair Order", ro_in_bay.name, "vehicle_location", "In Bay / Being Serviced", update_modified=False)
+		self.create_test_schedule_entry(
+			repair_order=ro_in_bay.name,
+			assigned_technician=tech_emp,
+			status="Confirmed",
+			entry_type="Repair",
+			scheduled_date=add_days(nowdate(), 2),
+			scheduled_time="14:00:00",
+		)
+
+		ro_queued, _, _ = self._create_ro(
+			status="Authorized - In Progress", approval_status="Approved", odometer_in=11100, assigned_technician=tech_emp
+		)
+		frappe.db.set_value("Repair Order", ro_queued.name, "vehicle_location", "In Customer Lot", update_modified=False)
+		self.create_test_schedule_entry(
+			repair_order=ro_queued.name,
+			assigned_technician=tech_emp,
+			status="Confirmed",
+			entry_type="Repair",
+			scheduled_date=nowdate(),
+			scheduled_time="08:00:00",
+		)
+
+		se_active = self.create_test_schedule_entry(
+			repair_order=None,
+			assigned_technician=tech_emp,
+			status="Scheduled",
+			entry_type="Diagnostic",
+			scheduled_date=nowdate(),
+			scheduled_time="09:00:00",
+		)
+
+		# Completed jobs with deterministic timestamps: ro_new (Nov 3) > se_mid (Nov 2) > ro_old (Nov 1)
+		ro_old, _, _ = self._create_ro(
+			status="Work Completed", approval_status="Approved", odometer_in=11200, assigned_technician=tech_emp
+		)
+		frappe.db.set_value("Repair Order", ro_old.name, "parked_at", "2026-11-01 09:00:00", update_modified=False)
+		self.create_test_schedule_entry(
+			repair_order=ro_old.name, assigned_technician=tech_emp, status="Completed", entry_type="Repair"
+		)
+
+		se_mid = self.create_test_schedule_entry(
+			repair_order=None, assigned_technician=tech_emp, status="Completed", entry_type="Diagnostic"
+		)
+		frappe.db.sql("UPDATE `tabSchedule Entry` SET modified = %s WHERE name = %s", ("2026-11-02 10:00:00", se_mid.name))
+
+		ro_new, _, _ = self._create_ro(
+			status="Work Completed", approval_status="Approved", odometer_in=11300, assigned_technician=tech_emp
+		)
+		frappe.db.set_value("Repair Order", ro_new.name, "parked_at", "2026-11-03 11:00:00", update_modified=False)
+		self.create_test_schedule_entry(
+			repair_order=ro_new.name, assigned_technician=tech_emp, status="Completed", entry_type="Repair"
+		)
+
+		frappe.set_user(tech_user)
+		active_1 = tech_api.list_my_jobs(include_completed=False, limit=1)
+		self.assertEqual((active_1["active_count"], active_1["completed_count"]), (3, 3))
+		self.assertEqual([j["id"] for j in active_1["jobs"]], [ro_in_bay.name])
+
+		active_2 = tech_api.list_my_jobs(include_completed=False, limit=2)
+		self.assertEqual([j["id"] for j in active_2["jobs"]], [ro_in_bay.name, ro_queued.name])
+
+		active_all = tech_api.list_my_jobs(include_completed=False, limit=10)
+		self.assertEqual([j["id"] for j in active_all["jobs"]], [ro_in_bay.name, ro_queued.name, se_active.name])
+
+		comp_1 = tech_api.list_my_jobs(include_completed=True, limit=1)
+		self.assertEqual((comp_1["active_count"], comp_1["completed_count"]), (3, 3))
+		self.assertEqual([j["id"] for j in comp_1["jobs"]], [ro_new.name])
+
+		comp_2 = tech_api.list_my_jobs(include_completed=True, limit=2)
+		self.assertEqual([j["id"] for j in comp_2["jobs"]], [ro_new.name, se_mid.name])
+
+		comp_all = tech_api.list_my_jobs(include_completed=True, limit=10)
+		self.assertEqual([j["id"] for j in comp_all["jobs"]], [ro_new.name, se_mid.name, ro_old.name])
+
+
 
 

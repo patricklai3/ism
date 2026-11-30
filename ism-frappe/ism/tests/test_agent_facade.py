@@ -3433,6 +3433,181 @@ class TestAgentFacade(ISMTestCase):
 			self.assertIn("AND warehouse = %s", captured_sql[0][0])
 			self.assertEqual(captured_sql[0][1], ("A1-01", "Company WH - ISM"))
 
+	def test_ch1046_apply_rebalance_fixed_point_prevents_double_booking(self):
+		"""CH-1046: apply_rebalance_assignments resolves moves to a fixed point before writing."""
+		from frappe.utils import add_days, getdate, today
+
+		from ism.api.agent_assignment import apply_rebalance_assignments
+		from ism.scheduling.time_utils import get_shop_settings
+
+		target_date = add_days(today(), 14)
+		while getdate(target_date).weekday() >= 5:
+			target_date = add_days(target_date, 1)
+
+		suffix = frappe.generate_hash(length=6).upper()
+		company = self.get_manifest().company
+		tech_designation = get_shop_settings().get("technician_designation") or "Technician"
+		techs = []
+		for idx in range(1, 4):
+			emp = frappe.get_doc({
+				"doctype": "Employee",
+				"first_name": f"CH1046T{idx}{suffix}",
+				"employee_name": f"CH1046T{idx}{suffix}",
+				"status": "Active",
+				"designation": tech_designation,
+				"company": company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+			}).insert(ignore_permissions=True)
+			self.track(emp)
+			prof = frappe.get_doc({
+				"doctype": "Technician Profile",
+				"employee": emp.name,
+				"is_active": 1,
+				"assignment_tier": 1,
+			}).insert(ignore_permissions=True)
+			self.track(prof)
+			techs.append(emp.name)
+
+		tech_1, tech_2, tech_3 = techs
+		se_a = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=tech_1,
+			service_bay=None,
+		)
+		se_b = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=tech_2,
+			service_bay=None,
+		)
+		se_c = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=tech_3,
+			service_bay=None,
+		)
+		self.assertTrue(se_c.name)
+
+		# Chain A(T1->T2), B(T2->T3) while C stays on T3 at 09:00-10:00.
+		# B is rejected because of C, so A must ALSO be rejected instead of double-booking T2.
+		with (
+			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
+			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+		):
+			res_chain = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[
+					{"schedule_entry": se_a.name, "to_tech": tech_2, "reason": "chain-1"},
+					{"schedule_entry": se_b.name, "to_tech": tech_3, "reason": "chain-2"},
+				],
+			)
+		self.assertTrue(res_chain["success"])
+		self.assertEqual(res_chain["data"]["applied_count"], 0)
+		skipped_map = {s["schedule_entry"]: s["skip_reason"] for s in res_chain["data"]["skipped"]}
+		self.assertEqual(skipped_map, {se_a.name: "schedule_overlap", se_b.name: "schedule_overlap"})
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_a.name, "assigned_technician"), tech_1)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_b.name, "assigned_technician"), tech_2)
+
+		# Valid 2-way swap A(T1->T2), B(T2->T1) must still succeed atomically.
+		with (
+			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
+			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+		):
+			res_swap = apply_rebalance_assignments(
+				target_date=target_date,
+				assignments=[
+					{"schedule_entry": se_a.name, "to_tech": tech_2, "reason": "swap-1"},
+					{"schedule_entry": se_b.name, "to_tech": tech_1, "reason": "swap-2"},
+				],
+			)
+		self.assertTrue(res_swap["success"])
+		self.assertEqual(res_swap["data"]["applied_count"], 2)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_a.name, "assigned_technician"), tech_2)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_b.name, "assigned_technician"), tech_1)
+
+	def test_ch994_update_job_status_park_validates_odometer_out_zero(self):
+		"""CH-994: update_job_status(action='park') passes odometer_out directly to park_vehicle and validates 0."""
+		q = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=12500,
+			services=[{"service_title": "CH-994 Brake Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_name = q["data"]["name"]
+		self.track("Repair Order", ro_name)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_name,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			update_job_status(repair_order=ro_name, action="park", odometer_out=0)
+
+		with self.assertRaises(frappe.ValidationError):
+			update_job_status(repair_order=ro_name, action="park", odometer_out="0")
+
+		res = update_job_status(
+			repair_order=ro_name,
+			action="park",
+			odometer_out=12550,
+			notes="Parked after test drive",
+		)
+		self.assertTrue(res["success"])
+		self.assertEqual(frappe.db.get_value("Repair Order", ro_name, "odometer_out"), 12550)
+
+	def test_ch995_import_tesla_procedure_and_submit_procurement_reject_terminal_ros(self):
+		"""CH-995: import_tesla_procedure and submit_procurement_orders reject terminal Repair Orders."""
+		q_canc = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=13000,
+			services=[{"service_title": "CH-995 Terminal Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_canc = q_canc["data"]["name"]
+		self.track("Repair Order", ro_canc)
+		frappe.db.set_value("Repair Order", ro_canc, "status", "Cancelled", update_modified=False)
+
+		with self.assertRaises(frappe.ValidationError):
+			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_canc)
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=ro_canc,
+				parts_data=[{"item_code": "CH995-PART", "qty": 1}],
+			)
+
+		q_rel = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=13100,
+			services=[{"service_title": "CH-995 Released Check", "labor_hours": 1.0, "labor_rate": 150.0}],
+		)
+		ro_rel = q_rel["data"]["name"]
+		self.track("Repair Order", ro_rel)
+		frappe.db.set_value("Repair Order", ro_rel, "vehicle_released", 1, update_modified=False)
+
+		with self.assertRaises(frappe.ValidationError):
+			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_rel)
+
+		with self.assertRaises(frappe.ValidationError):
+			submit_procurement_orders(
+				repair_order=ro_rel,
+				parts_data=[{"item_code": "CH995-PART", "qty": 1}],
+			)
+
+
+
 
 
 

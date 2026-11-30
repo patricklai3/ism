@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from urllib.parse import quote, unquote
 
 import frappe
@@ -18,6 +17,7 @@ from ism.permissions import (
 	is_ro_visible_to_user,
 	is_schedule_entry_assigned_to_user,
 )
+from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import apply_page_security_headers, compute_asset_version
 
 no_cache = 1
@@ -182,4 +182,4 @@ def get_context(context):
 	context.tech_id = tech_id
 	context.employee_linked = employee_linked
 	context.csrf_token = csrf_token
-	context.boot_json = json.dumps(boot_data, default=str).replace("</", "<\\/")
+	context.boot_json = safe_json_for_script(boot_data)

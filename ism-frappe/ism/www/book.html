@@ -4,9 +4,9 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 	<meta name="referrer" content="no-referrer" />
-	<meta name="csrf-token" content="{{ csrf_token }}">
+	<meta name="csrf-token" content="{{ csrf_token | e }}">
 	<meta name="theme-color" content="#1a202c">
-	<title>{{ title }}</title>
+	<title>{{ title | e }}</title>
 	<link rel="icon" href="data:,">
 	<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ asset_version }}">
 	<link rel="stylesheet" href="/assets/ism/book/book.css?v={{ asset_version }}">
@@ -15,12 +15,12 @@
 	<header class="ism-book-header">
 		<div class="ism-book-header__inner">
 			<div class="ism-book-brand">
-				<span class="ism-book-brand__name">{{ boot_config.shop.name or "Service Center" }}</span>
-				<span class="ism-book-brand__sub">{{ title }}</span>
+				<span class="ism-book-brand__name">{{ (boot_config.shop.name or "Service Center") | e }}</span>
+				<span class="ism-book-brand__sub">{{ title | e }}</span>
 			</div>
 			{% if boot_config.shop.phone %}
-			<a class="ism-book-header__phone" href="tel:{{ boot_config.shop.phone | replace(' ', '') }}">
-				Call {{ boot_config.shop.phone }}
+			<a class="ism-book-header__phone" href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">
+				Call {{ boot_config.shop.phone | e }}
 			</a>
 			{% endif %}
 		</div>
@@ -35,13 +35,13 @@
 			</p>
 			<div class="ism-contact-actions">
 				{% if boot_config.shop.phone %}
-				<a class="ism-btn ism-btn-primary" href="tel:{{ boot_config.shop.phone | replace(' ', '') }}">
-					Call {{ boot_config.shop.phone }}
+				<a class="ism-btn ism-btn-primary" href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">
+					Call {{ boot_config.shop.phone | e }}
 				</a>
 				{% endif %}
 				{% if boot_config.shop.email %}
-				<a class="ism-btn ism-btn-secondary" href="mailto:{{ boot_config.shop.email }}">
-					Email {{ boot_config.shop.email }}
+				<a class="ism-btn ism-btn-secondary" href="mailto:{{ boot_config.shop.email | e }}">
+					Email {{ boot_config.shop.email | e }}
 				</a>
 				{% endif %}
 			</div>
@@ -53,7 +53,7 @@
 		</div>
 		{% endif %}
 		{% if boot_config.intro %}
-		<p class="ism-book-intro">{{ boot_config.intro }}</p>
+		<p class="ism-book-intro">{{ boot_config.intro | e }}</p>
 		{% endif %}
 
 		<nav id="ism-booking-stepper" class="ism-stepper" aria-label="Booking progress">
@@ -88,7 +88,7 @@
 			<input
 				type="text"
 				id="ism-hp-website"
-				name="{{ boot_config.honeypot_field or 'website_url' }}"
+				name="{{ (boot_config.honeypot_field or 'website_url') | e }}"
 				value=""
 				tabindex="-1"
 				autocomplete="off"
@@ -101,7 +101,7 @@
 				<section class="ism-card">
 					<h1 class="ism-card__title">JavaScript Required</h1>
 					<p class="ism-card__text">
-						Please enable JavaScript to book your appointment online{% if boot_config.shop.phone %}, or call us at {{ boot_config.shop.phone }}{% endif %}.
+						Please enable JavaScript to book your appointment online{% if boot_config.shop.phone %}, or call us at {{ boot_config.shop.phone | e }}{% endif %}.
 					</p>
 				</section>
 			</noscript>
@@ -110,18 +110,18 @@
 	</main>
 
 	<footer class="ism-book-footer">
-		<span>{{ boot_config.shop.name or "Service Center" }}</span>
+		<span>{{ (boot_config.shop.name or "Service Center") | e }}</span>
 		{% if boot_config.shop.phone %}
 		<span aria-hidden="true">&middot;</span>
-		<a href="tel:{{ boot_config.shop.phone | replace(' ', '') }}">{{ boot_config.shop.phone }}</a>
+		<a href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">{{ boot_config.shop.phone | e }}</a>
 		{% endif %}
 		{% if boot_config.shop.email %}
 		<span aria-hidden="true">&middot;</span>
-		<a href="mailto:{{ boot_config.shop.email }}">{{ boot_config.shop.email }}</a>
+		<a href="mailto:{{ boot_config.shop.email | e }}">{{ boot_config.shop.email | e }}</a>
 		{% endif %}
 	</footer>
 
-	<script type="application/json" id="ism-booking-boot">{{ boot_config_json }}</script>
+	<script type="application/json" id="ism-booking-boot">{{ boot_config_json | safe }}</script>
 	{% if boot_config.enabled %}
 	<script src="/assets/ism/shared/vehicle_display.js?v={{ asset_version }}"></script>
 	<script type="module" src="/assets/ism/book/app.js?v={{ asset_version }}"></script>

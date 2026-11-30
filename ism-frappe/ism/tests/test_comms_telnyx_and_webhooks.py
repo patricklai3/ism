@@ -802,3 +802,144 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self.track("SMS Opt Out", dl_name)
 		self.assertEqual(insert_attempts, 2)
 		self.assertTrue(is_phone_opted_out(deadlock_phone))
+
+	def test_upsert_sms_opt_out_and_delivery_status_avoid_repeatable_read_stale_get_doc(self):
+		"""CH-1013: FOR UPDATE current reads avoid DoesNotExistError on opt-out recovery and preserve delivery monotonicity."""
+		# 1. Opt-out concurrent insert recovery must not call non-locking get_doc("SMS Opt Out", name)
+		phone = "+14165550187"
+		opt_name = upsert_sms_opt_out(
+			phone, is_opted_out=True, source="Telnyx STOP Keyword",
+			last_keyword="STOP", event_id="evt_ch1013_init",
+		)
+		self.track("SMS Opt Out", opt_name)
+
+		real_sql, select_calls = frappe.db.sql, 0
+
+		def _miss_first_lock(*args, **kwargs):
+			nonlocal select_calls
+			query = args[0] if args else kwargs.get("query")
+			if isinstance(query, str) and "FROM `tabSMS Opt Out`" in query and "FOR UPDATE" in query:
+				select_calls += 1
+				if select_calls == 1:
+					return []
+			return real_sql(*args, **kwargs)
+
+		real_get_doc = frappe.get_doc
+
+		def _stale_snapshot_get_doc(*args, **kwargs):
+			if len(args) >= 2 and args[0] == "SMS Opt Out":
+				raise frappe.DoesNotExistError("Simulated REPEATABLE READ pre-insert snapshot")
+			return real_get_doc(*args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "sql", side_effect=_miss_first_lock),
+			patch("ism.comms.providers.frappe.get_doc", side_effect=_stale_snapshot_get_doc),
+		):
+			recovered = upsert_sms_opt_out(
+				phone, is_opted_out=False, source="Customer Re-Opt-In (START)",
+				last_keyword="START", event_id="evt_ch1013_start",
+			)
+		self.assertEqual(recovered, opt_name)
+		self.assertGreaterEqual(select_calls, 2)
+		reloaded_opt = frappe.get_doc("SMS Opt Out", opt_name)
+		self.assertEqual((reloaded_opt.is_opted_out, reloaded_opt.last_keyword, reloaded_opt.last_event_id), (0, "START", "evt_ch1013_start"))
+
+		# 2. Telnyx outbound status event syncs locked row onto audit_doc even if get_doc returns stale snapshot
+		msg_id = "msg_ch1013_monotonic"
+		audit_doc = frappe.get_doc(
+			{
+				"doctype": "SMS Audit Log",
+				"direction": "Outbound",
+				"provider": "Telnyx",
+				"message_type": "Other",
+				"phone_e164": "+14165550186",
+				"provider_message_id": msg_id,
+				"status": "Delivered",
+				"last_webhook_event_id": "evt_ch1013_delivered",
+				"message_preview": "CH-1013 test",
+			}
+		).insert(ignore_permissions=True)
+		self.track("SMS Audit Log", audit_doc.name)
+
+		def _stale_audit_get_doc(*args, **kwargs):
+			doc = real_get_doc(*args, **kwargs)
+			if len(args) >= 2 and args[0] == "SMS Audit Log" and args[1] == audit_doc.name:
+				doc.status = "Sent"
+				doc.last_webhook_event_id = None
+				doc._original_modified = "2000-01-01 00:00:00"
+			return doc
+
+		late_sent_payload = {
+			"data": {
+				"id": "evt_ch1013_late_sent",
+				"event_type": "message.sent",
+				"payload": {
+					"id": msg_id,
+					"to": [{"phone_number": "+14165550186", "status": "sent"}],
+				},
+			}
+		}
+		dup_delivered_payload = {
+			"data": {
+				"id": "evt_ch1013_delivered",
+				"event_type": "message.finalized",
+				"payload": {
+					"id": msg_id,
+					"to": [{"phone_number": "+14165550186", "status": "delivered"}],
+				},
+			}
+		}
+		with patch("ism.comms.telnyx.frappe.get_doc", side_effect=_stale_audit_get_doc):
+			dup_res = process_telnyx_webhook_event(dup_delivered_payload)
+			self.assertEqual(dup_res["action"], "duplicate_ignored")
+			self.assertEqual(dup_res["status"], "Delivered")
+
+			late_res = process_telnyx_webhook_event(late_sent_payload)
+			self.assertEqual(late_res["action"], "status_updated")
+			self.assertEqual(late_res["status"], "Delivered")
+
+		# Also verify DoesNotExistError pre-insert snapshot hydration saves without TimestampMismatchError
+		def _missing_audit_get_doc(*args, **kwargs):
+			if not kwargs.get("for_update") and len(args) >= 2 and args[0] == "SMS Audit Log" and args[1] == audit_doc.name:
+				raise frappe.DoesNotExistError("Simulated REPEATABLE READ pre-insert snapshot")
+			return real_get_doc(*args, **kwargs)
+
+		late_sent_payload_2 = {
+			"data": {
+				"id": "evt_ch1013_late_sent_2",
+				"event_type": "message.sent",
+				"payload": {
+					"id": msg_id,
+					"to": [{"phone_number": "+14165550186", "status": "sent"}],
+				},
+			}
+		}
+		with patch("ism.comms.telnyx.frappe.get_doc", side_effect=_missing_audit_get_doc):
+			hydrated_res = process_telnyx_webhook_event(late_sent_payload_2)
+			self.assertEqual(hydrated_res["action"], "status_updated")
+			self.assertEqual(hydrated_res["status"], "Delivered")
+
+		self.assertEqual(frappe.db.get_value("SMS Audit Log", audit_doc.name, "status"), "Delivered")
+
+	def test_send_sms_enforces_opt_out_when_setting_is_none(self):
+		"""CH-1014: sms_enforce_opt_out=None must fail closed and block opted-out recipients."""
+		phone = "+14165550185"
+		opt_name = upsert_sms_opt_out(phone, is_opted_out=True, source="Telnyx STOP Keyword")
+		self.track("SMS Opt Out", opt_name)
+
+		settings_with_none = SimpleNamespace(
+			sms_gateway_provider="Mock (Deterministic Test)",
+			sms_sender_id="ISM",
+			sms_default_country_code="+1",
+			sms_enforce_opt_out=None,
+		)
+		res = send_sms(
+			SMSDispatchRequest(to_phone=phone, body="Hello", message_type="Other"),
+			settings=settings_with_none,
+		)
+		if res.audit_log:
+			self.track("SMS Audit Log", res.audit_log)
+		self.assertFalse(res.success)
+		self.assertEqual(res.status, "Blocked - Opted Out")
+		self.assertEqual(res.error_code, "OPTED_OUT")
+		self.assertTrue(res.opted_out)

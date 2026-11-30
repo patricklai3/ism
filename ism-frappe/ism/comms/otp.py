@@ -402,9 +402,9 @@ def request_sms_otp(
 		)
 
 	# 2. Opt-out check before burning quotas or creating an unsendable challenge.
-	if cint(getattr(settings, "sms_enforce_opt_out", 1)) and is_phone_opted_out(
-		phone_e164, default_country_code=default_cc
-	):
+	raw_enforce = getattr(settings, "sms_enforce_opt_out", 1)
+	enforce_opt_out = raw_enforce is None or cint(raw_enforce) != 0
+	if enforce_opt_out and is_phone_opted_out(phone_e164, default_country_code=default_cc):
 		return OTPChallengeResult(
 			success=False,
 			phone_masked=phone_masked,

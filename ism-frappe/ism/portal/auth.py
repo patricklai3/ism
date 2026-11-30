@@ -12,10 +12,14 @@ Implements Project 4 Wave 2A:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import secrets
+import time
 from datetime import time as dt_time
 from typing import Any
+from urllib.parse import urlparse
 
 import frappe
 from frappe import _
@@ -45,6 +49,7 @@ from ism.comms.otp import (
 )
 from ism.comms.providers import is_phone_opted_out
 from ism.comms.sessions import (
+	get_portal_session_signing_secret,
 	issue_portal_session,
 	revoke_portal_session,
 	rotate_portal_session,
@@ -66,8 +71,10 @@ __all__ = [
 	"assert_session_owns_schedule_entry",
 	"clear_portal_auth_rate_limits",
 	"create_booking_portal_link",
+	"enforce_portal_csrf_and_origin",
 	"exchange_booking_token",
 	"exchange_ro_approval_token",
+	"generate_portal_csrf_token",
 	"get_active_portal_session",
 	"get_public_portal_branding",
 	"is_portal_enabled",
@@ -78,6 +85,7 @@ __all__ = [
 	"resolve_customer_phone_e164",
 	"resolve_subjects_for_phone",
 	"sign_out_portal_session",
+	"verify_portal_csrf_token",
 	"verify_portal_login_otp",
 ]
 
@@ -93,6 +101,121 @@ _LINK_EXCHANGE_TOKEN_LIMIT = 30
 _INVALID_LINK_MSG = "This portal link is invalid or has expired."
 _INVALID_OTP_MSG = "Invalid or expired verification code."
 _PERMISSION_DENIED_MSG = "You do not have permission to access this visit."
+_PORTAL_CSRF_VERSION = "v1"
+_PORTAL_BOOT_CSRF_TTL_SECONDS = 86400
+_PORTAL_CSRF_CLOCK_SKEW_SECONDS = 300
+
+
+def _sign_csrf_payload(payload: str, secret_bytes: bytes) -> str:
+	return base64.urlsafe_b64encode(hmac.new(secret_bytes, payload.encode("utf-8"), hashlib.sha256).digest()).rstrip(b"=").decode("ascii")
+
+
+def _get_request_header(request: Any, name: str) -> str:
+	headers = getattr(request, "headers", None)
+	if not headers:
+		return ""
+	val = headers.get(name)
+	if val is None and isinstance(headers, dict):
+		val = next((v for k, v in headers.items() if str(k).lower() == name.lower()), None)
+	return val.strip() if isinstance(val, str) else ""
+
+
+def _normalize_origin(raw_host: str, scheme: str) -> tuple[str, str, int | None] | None:
+	if not raw_host.strip() or scheme not in ("http", "https"):
+		return None
+	try:
+		parsed = urlparse(f"{scheme}://{raw_host.strip()}")
+		hostname, port = (parsed.hostname or "").strip().lower(), parsed.port
+	except ValueError:
+		return None
+	return (scheme, hostname, None if (scheme, port) in (("http", 80), ("https", 443)) else port) if hostname else None
+
+
+def _extract_expected_origin(request: Any) -> tuple[str, str, int | None] | None:
+	fwd = _get_request_header(request, "X-Forwarded-Proto")
+	req_scheme = (fwd.split(",")[0].strip().lower() if fwd else (getattr(request, "scheme", "") or "").strip().lower() or ("https" if getattr(request, "is_secure", False) else "http"))
+	req_scheme = req_scheme if req_scheme in ("http", "https") else "https"
+	raw_host = getattr(request, "host", None)
+	raw_host = raw_host if isinstance(raw_host, str) and raw_host.strip() else _get_request_header(request, "Host")
+	if raw_host:
+		return _normalize_origin(raw_host, req_scheme)
+	raw_url = getattr(request, "url", None)
+	if isinstance(raw_url, str) and raw_url.strip():
+		try:
+			parsed = urlparse(raw_url.strip())
+			return _normalize_origin(parsed.netloc, (parsed.scheme or req_scheme).lower())
+		except ValueError:
+			return None
+	return None
+
+
+def _validate_same_origin_request(request: Any) -> None:
+	sec_fetch_site = _get_request_header(request, "Sec-Fetch-Site").lower()
+	if sec_fetch_site and sec_fetch_site != "same-origin":
+		frappe.throw(_("Cross-site requests are not allowed."), frappe.CSRFTokenError)
+	expected = _extract_expected_origin(request)
+	for hdr, err in (("Origin", "Invalid request Origin."), ("Referer", "Invalid request Referer.")):
+		if val := _get_request_header(request, hdr):
+			try:
+				parsed = urlparse(val) if val.lower() != "null" else None
+			except ValueError:
+				parsed = None
+			if expected is None or parsed is None or _normalize_origin(parsed.netloc, (parsed.scheme or "").lower()) != expected:
+				frappe.throw(_(err), frappe.CSRFTokenError)
+			return
+	if sec_fetch_site != "same-origin":
+		frappe.throw(_("Missing same-origin verification header."), frappe.CSRFTokenError)
+
+
+def generate_portal_csrf_token(session: PortalSessionInfo | None = None) -> str:
+	"""Generate an HMAC-signed CSRF token bound to `session.session_id` (or a time-limited SSR boot token)."""
+	secret_bytes = get_portal_session_signing_secret(create_if_missing=True)
+	if not secret_bytes:
+		frappe.throw(_("Portal CSRF signing secret is unavailable."), frappe.CSRFTokenError)
+	if session is not None and isinstance(sid := getattr(session, "session_id", None), str) and sid.strip():
+		clean_sid = sid.strip()
+		return f"{_PORTAL_CSRF_VERSION}.sess.{clean_sid}.{_sign_csrf_payload(f'portal_csrf:{_PORTAL_CSRF_VERSION}:sess:{clean_sid}', secret_bytes)}"
+	nonce, exp_ts = secrets.token_urlsafe(16), int(time.time()) + _PORTAL_BOOT_CSRF_TTL_SECONDS
+	return f"{_PORTAL_CSRF_VERSION}.boot.{nonce}.{exp_ts}.{_sign_csrf_payload(f'portal_csrf:{_PORTAL_CSRF_VERSION}:boot:{nonce}:{exp_ts}', secret_bytes)}"
+
+
+def verify_portal_csrf_token(token: str | None, *, session: PortalSessionInfo | None = None) -> bool:
+	"""Verify an HMAC-signed portal CSRF token in constant time."""
+	secret_bytes = get_portal_session_signing_secret(create_if_missing=False) if isinstance(token, str) and token.strip() else None
+	if not secret_bytes:
+		return False
+	parts = token.strip().split(".")
+	if len(parts) == 4 and parts[0] == _PORTAL_CSRF_VERSION and parts[1] == "sess":
+		token_sid, provided_sig = parts[2], parts[3]
+		if not token_sid or not provided_sig or not hmac.compare_digest(provided_sig, _sign_csrf_payload(f"portal_csrf:{_PORTAL_CSRF_VERSION}:sess:{token_sid}", secret_bytes)):
+			return False
+		resolved = session if session is not None else get_active_portal_session(touch=False)
+		if resolved is None or ((active_sid := (getattr(resolved, "session_id", None) or "").strip()) and hmac.compare_digest(token_sid, active_sid)):
+			return True
+		prev = frappe.db.get_value("Customer Portal Session", {"session_id": token_sid}, ["status", "customer", "phone_e164"], as_dict=True)
+		return bool(prev and prev.get("status") in ("Rotated", "Revoked") and ((resolved.customer and prev.get("customer") == resolved.customer) or (resolved.phone_e164 and prev.get("phone_e164") == resolved.phone_e164)))
+	if len(parts) == 5 and parts[0] == _PORTAL_CSRF_VERSION and parts[1] == "boot":
+		nonce, raw_exp, provided_sig = parts[2], parts[3], parts[4]
+		if not nonce or not raw_exp.isdigit() or not provided_sig:
+			return False
+		exp_ts, now_ts = int(raw_exp), int(time.time())
+		return now_ts <= exp_ts <= now_ts + _PORTAL_BOOT_CSRF_TTL_SECONDS + _PORTAL_CSRF_CLOCK_SKEW_SECONDS and hmac.compare_digest(provided_sig, _sign_csrf_payload(f"portal_csrf:{_PORTAL_CSRF_VERSION}:boot:{nonce}:{exp_ts}", secret_bytes))
+	return False
+
+
+def enforce_portal_csrf_and_origin(session: PortalSessionInfo | None = None) -> None:
+	"""Enforce same-origin (Origin/Referer/Sec-Fetch-Site) and HMAC CSRF token on HTTP POST requests."""
+	if not (request := getattr(frappe.local, "request", None)):
+		return
+	_validate_same_origin_request(request)
+	provided = _get_request_header(request, "X-Frappe-CSRF-Token") or _get_request_header(request, "X-ISM-CSRF-Token")
+	if not provided:
+		frappe.throw(_("Missing CSRF token."), frappe.CSRFTokenError)
+	if verify_portal_csrf_token(provided, session=session):
+		return
+	if getattr(frappe.session, "user", "Guest") != "Guest" and isinstance(native := frappe.sessions.get_csrf_token(), str) and native and hmac.compare_digest(provided, native):
+		return
+	frappe.throw(_("Invalid CSRF token."), frappe.CSRFTokenError)
 
 
 def _get_settings() -> Any:

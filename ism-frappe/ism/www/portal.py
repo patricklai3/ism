@@ -12,9 +12,11 @@ from ism.portal.auth import (
 	assert_portal_enabled,
 	exchange_booking_token,
 	exchange_ro_approval_token,
+	generate_portal_csrf_token,
 	get_active_portal_session,
 	get_public_portal_branding,
 )
+from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import (
 	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
@@ -42,7 +44,6 @@ def get_context(context):
 	apply_page_security_headers(context)
 	context.asset_version = compute_asset_version(PORTAL_ASSET_PATHS)
 
-	csrf_token = frappe.sessions.get_csrf_token()
 	branding = get_public_portal_branding()
 
 	token = _clean_query_str("token")
@@ -51,6 +52,7 @@ def get_context(context):
 	requested_se = _clean_query_str("schedule_entry") or None
 
 	authenticated = False
+	active_session = None
 	token_error: str | None = None
 	should_strip_query_token = False
 	active_ro: str | None = None
@@ -62,6 +64,7 @@ def get_context(context):
 			exchange = exchange_ro_approval_token(token, set_response_cookie=True)
 			if exchange.get("valid"):
 				authenticated = True
+				active_session = exchange.get("session")
 				active_ro = exchange.get("repair_order")
 				if not getattr(frappe.flags, "in_test", False):
 					frappe.db.commit()
@@ -81,6 +84,7 @@ def get_context(context):
 			exchange = exchange_booking_token(booking_token, set_response_cookie=True)
 			if exchange.get("valid"):
 				authenticated = True
+				active_session = exchange.get("session")
 				active_schedule_entry = exchange.get("schedule_entry")
 				active_ro = exchange.get("repair_order")
 				if not getattr(frappe.flags, "in_test", False):
@@ -99,8 +103,15 @@ def get_context(context):
 		session = get_active_portal_session(touch=True)
 		if session:
 			authenticated = True
+			active_session = session
 			active_ro = requested_ro or getattr(session, "repair_order", None)
 			active_schedule_entry = requested_se or getattr(session, "schedule_entry", None)
+
+	csrf_token = (
+		generate_portal_csrf_token(active_session)
+		if frappe.session.user == "Guest"
+		else frappe.sessions.get_csrf_token()
+	)
 
 	portal_boot = {
 		"authenticated": authenticated,
@@ -118,3 +129,4 @@ def get_context(context):
 	context.csrf_token = csrf_token
 	context.branding = branding
 	context.portal_boot = portal_boot
+	context.portal_boot_json = safe_json_for_script(portal_boot)

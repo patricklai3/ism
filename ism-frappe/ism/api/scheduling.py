@@ -11,6 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, get_url, getdate
 
+from ism.permissions import is_technician_scoped_user
 from ism.scheduling.assignment import plan_multi_service_split, select_technician_for_slot
 from ism.scheduling.capacity import (
 	INACTIVE_WORK_STATUSES,
@@ -92,8 +93,7 @@ def calculate_working_span(
 	)
 
 
-@frappe.whitelist()
-def check_bay_availability(
+def _check_bay_availability(
 	service_bay: str,
 	date: str,
 	start_time: Union[str, time, timedelta],
@@ -101,12 +101,7 @@ def check_bay_availability(
 	exclude_entry: Optional[str] = None,
 	use_current_read: bool = False,
 ) -> bool:
-	"""Check if service_bay is available for proposed date, start_time, and duration.
-
-	Uses multi-day continuous span awareness across lunch breaks and overnight holds.
-	Returns True if bay is free, False if an overlap collision exists.
-	"""
-	_ensure_schedule_read_permission(include_bays=True)
+	"""Internal unguarded helper checking physical bay availability for a time window."""
 	if not service_bay or not isinstance(service_bay, str) or not date:
 		return False
 	if exclude_entry is not None and not isinstance(exclude_entry, str):
@@ -139,6 +134,31 @@ def check_bay_availability(
 
 
 @frappe.whitelist()
+def check_bay_availability(
+	service_bay: str,
+	date: str,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	use_current_read: bool = False,
+) -> bool:
+	"""Check if service_bay is available for proposed date, start_time, and duration.
+
+	Uses multi-day continuous span awareness across lunch breaks and overnight holds.
+	Returns True if bay is free, False if an overlap collision exists.
+	"""
+	_ensure_schedule_read_permission(include_bays=True)
+	return _check_bay_availability(
+		service_bay=service_bay,
+		date=date,
+		start_time=start_time,
+		duration_minutes=duration_minutes,
+		exclude_entry=exclude_entry,
+		use_current_read=use_current_read,
+	)
+
+
+@frappe.whitelist()
 def check_vehicle_availability(
 	date: str,
 	start_time: Union[str, time, timedelta],
@@ -152,6 +172,11 @@ def check_vehicle_availability(
 ) -> bool:
 	"""Check if a vehicle or phone number has no overlapping active Schedule Entries during the window."""
 	_ensure_schedule_read_permission()
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			_("Technicians do not have permission to check shop-wide vehicle availability."),
+			frappe.PermissionError,
+		)
 	if not date or not isinstance(date, str):
 		return False
 	if exclude_entry is not None and not isinstance(exclude_entry, str):
@@ -264,9 +289,9 @@ def auto_assign_bay(
 	settings = get_shop_settings()
 	if settings.get("enable_technician_capacity"):
 		try:
-			from ism.api.technician_availability import get_technician_pool_availability
+			from ism.api.technician_availability import _get_technician_pool_availability
 
-			pool = get_technician_pool_availability(
+			pool = _get_technician_pool_availability(
 				date,
 				start_time,
 				duration_minutes,
@@ -1010,6 +1035,8 @@ def _rollback_savepoint_safe(savepoint_name: str) -> None:
 def _acquire_canonical_allocation_locks(
 	schedule_entry_name: Optional[str],
 	settings: Dict[str, Any],
+	*,
+	force_lock_employee: str | None = None,
 ) -> List[str]:
 	"""Acquire canonical ISM lock order: Schedule Entry -> Service Bay -> active technician Employee."""
 	if schedule_entry_name:
@@ -1035,19 +1062,37 @@ def _acquire_canonical_allocation_locks(
 			.run()
 		)
 
-	if frappe.db.exists("DocType", "Employee") and cint(settings.get("enable_technician_capacity")):
-		designation = (settings.get("technician_designation") or "Technician").strip()
+	if frappe.db.exists("DocType", "Employee"):
 		emp = frappe.qb.DocType("Employee")
-		rows = (
-			frappe.qb.from_(emp)
-			.select(emp.name)
-			.where(emp.designation == designation)
-			.where(emp.status == "Active")
-			.orderby(emp.name)
-			.for_update()
-			.run(as_dict=True)
-		)
-		return [r["name"] for r in rows]
+		if cint(settings.get("enable_technician_capacity")):
+			designation = (settings.get("technician_designation") or "Technician").strip()
+			rows = (
+				frappe.qb.from_(emp)
+				.select(emp.name)
+				.where(emp.designation == designation)
+				.where(emp.status == "Active")
+				.orderby(emp.name)
+				.for_update()
+				.run(as_dict=True)
+			)
+			locked_ids = [r["name"] for r in rows]
+			if force_lock_employee and force_lock_employee not in locked_ids:
+				(
+					frappe.qb.from_(emp)
+					.select(emp.name)
+					.where(emp.name == force_lock_employee)
+					.for_update()
+					.run()
+				)
+			return locked_ids
+		if force_lock_employee:
+			(
+				frappe.qb.from_(emp)
+				.select(emp.name)
+				.where(emp.name == force_lock_employee)
+				.for_update()
+				.run()
+			)
 	return []
 
 
@@ -1272,9 +1317,9 @@ def allocate_schedule_entry(
 	tech_check = None
 	if target_tech and scheduled_date and scheduled_time and not allow_overlap:
 		try:
-			from ism.api.technician_availability import check_technician_availability
+			from ism.api.technician_availability import _check_technician_availability
 
-			tech_check = check_technician_availability(
+			tech_check = _check_technician_availability(
 				employee=target_tech,
 				date=scheduled_date,
 				start_time=scheduled_time,
@@ -1579,6 +1624,55 @@ def allocate_schedule_entry(
 				assignment_mode = selection.get("assignment_mode") or ("Auto" if target_tech else "Unassigned")
 				assignment_locked = 0
 				assignment_reason = selection.get("assignment_reason") or ""
+		elif target_tech and scheduled_date and scheduled_time and not allow_overlap:
+			_acquire_canonical_allocation_locks(
+				clean_entry_name if is_update else None,
+				settings,
+				force_lock_employee=target_tech,
+			)
+			from ism.api.technician_availability import _check_technician_availability
+
+			recheck = _check_technician_availability(
+				employee=target_tech,
+				date=scheduled_date,
+				start_time=scheduled_time,
+				duration_minutes=duration_int,
+				exclude_entry=clean_entry_name if is_update else None,
+				use_current_read=True,
+			)
+			if recheck.get("on_leave"):
+				_rollback_savepoint_safe(sp)
+				return build_conflict_feedback(
+					conflict_type="technician_on_leave",
+					message=_("Technician '{0}' is on approved leave during this work window.").format(target_tech),
+					scheduled_date=scheduled_date,
+					scheduled_time=scheduled_time,
+					duration_minutes=duration_int,
+					service_bay=effective_bay,
+					technician=target_tech,
+					repair_order=effective_ro,
+					schedule_entry_name=clean_entry_name,
+					required_skills=resolved_skills,
+				)
+			if recheck.get("conflicts"):
+				_rollback_savepoint_safe(sp)
+				conflict_names = ", ".join(c.get("name") for c in recheck["conflicts"] if c.get("name"))
+				return build_conflict_feedback(
+					conflict_type="technician_conflict",
+					message=_(
+						"Technician '{0}' already has an overlapping allocation ({1}) during this work window. "
+						"Confirm double-booking to proceed."
+					).format(target_tech, conflict_names),
+					scheduled_date=scheduled_date,
+					scheduled_time=scheduled_time,
+					duration_minutes=duration_int,
+					service_bay=effective_bay,
+					technician=target_tech,
+					repair_order=effective_ro,
+					schedule_entry_name=clean_entry_name,
+					conflicting_entries=list(recheck["conflicts"]),
+					required_skills=resolved_skills,
+				)
 
 		if is_update:
 			if repair_order:

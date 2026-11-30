@@ -432,10 +432,10 @@ def upsert_sms_opt_out(
 	resolved_customer = customer or _find_customer_for_phone(normalized)
 	now = now_datetime()
 
-	def _lock_row() -> list[dict[str, Any]]:
-		return frappe.db.sql(
+	def _lock_row() -> dict[str, Any] | None:
+		rows = frappe.db.sql(
 			"""
-			SELECT name
+			SELECT *
 			FROM `tabSMS Opt Out`
 			WHERE name = %s
 			FOR UPDATE
@@ -443,25 +443,28 @@ def upsert_sms_opt_out(
 			(normalized,),
 			as_dict=True,
 		)
+		return rows[0] if rows else None
 
-	def _update_existing() -> str:
-		doc = frappe.get_doc("SMS Opt Out", normalized)
-		doc.is_opted_out = 1 if is_opted_out else 0
-		doc.source = source
+	def _update_existing(locked_row: dict[str, Any]) -> str:
+		row_name = str(locked_row.get("name") or normalized)
+		updates: dict[str, Any] = {
+			"is_opted_out": 1 if is_opted_out else 0,
+			"source": source,
+		}
 		if last_keyword is not None:
-			doc.last_keyword = last_keyword
+			updates["last_keyword"] = last_keyword
 		if event_id is not None:
-			doc.last_event_id = event_id
+			updates["last_event_id"] = event_id
 		if notes is not None:
-			doc.notes = notes[:_MAX_ERROR_MESSAGE_LEN]
+			updates["notes"] = notes[:_MAX_ERROR_MESSAGE_LEN]
 		if is_opted_out:
-			doc.opted_out_at = now
+			updates["opted_out_at"] = now
 		else:
-			doc.opted_in_at = now
-		if resolved_customer and not doc.customer:
-			doc.customer = resolved_customer
-		doc.save(ignore_permissions=True)
-		return doc.name
+			updates["opted_in_at"] = now
+		if resolved_customer and not locked_row.get("customer"):
+			updates["customer"] = resolved_customer
+		frappe.db.set_value("SMS Opt Out", row_name, updates)
+		return row_name
 
 	doc_fields: dict[str, Any] = {
 		"doctype": "SMS Opt Out",
@@ -481,8 +484,9 @@ def upsert_sms_opt_out(
 	sp_name = "ism_upsert_sms_opt_out"
 	max_attempts = 2
 	for attempt in range(max_attempts):
-		if _lock_row():
-			return _update_existing()
+		locked_row = _lock_row()
+		if locked_row:
+			return _update_existing(locked_row)
 
 		frappe.db.savepoint(sp_name)
 		try:
@@ -491,8 +495,12 @@ def upsert_sms_opt_out(
 			return doc.name
 		except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
 			_rollback_savepoint_safe(sp_name)
-			_lock_row()
-			return _update_existing()
+			locked_row = _lock_row()
+			if locked_row:
+				return _update_existing(locked_row)
+			if attempt + 1 < max_attempts:
+				continue
+			raise
 		except Exception as exc:
 			if _is_mariadb_deadlock(exc) and attempt + 1 < max_attempts:
 				_rollback_savepoint_safe(sp_name)
@@ -615,7 +623,8 @@ def send_sms(
 			error_code="UNCONFIGURED",
 		)
 
-	enforce_opt_out = bool(cint(getattr(settings, "sms_enforce_opt_out", 1)))
+	raw_enforce = getattr(settings, "sms_enforce_opt_out", 1)
+	enforce_opt_out = raw_enforce is None or cint(raw_enforce) != 0
 	if request.respect_opt_out and enforce_opt_out and is_phone_opted_out(
 		phone_e164, default_country_code=default_cc
 	):

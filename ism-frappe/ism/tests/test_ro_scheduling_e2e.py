@@ -712,3 +712,173 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		self.assertTrue(bay_fetch_calls)
 		self.assertTrue(all(call.get("use_current_read") is True for call in bay_fetch_calls))
 		self.assertNotIn(self.bay1, [b["bay_name"] for b in avail])
+
+	def test_ch938_technician_isolation_on_availability_and_vehicle_apis(self):
+		"""CH-938: ISM Technician cannot read shop-wide/other-tech availability or vehicle bookings; advisors can."""
+		from ism.api.scheduling import check_vehicle_availability
+		from ism.api.technician_availability import (
+			check_technician_availability as check_tech_avail,
+		)
+		from ism.api.technician_availability import (
+			get_active_technicians,
+			get_technician_pool_availability,
+			get_technician_queue,
+		)
+
+		if not self.tech1_id or not self.tech2_id:
+			self.skipTest("Techs not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=18)
+		self._set_ism_settings(enable_technician_capacity=1, holiday_list=None)
+
+		tech_email = f"ch938_tech_{frappe.generate_hash(length=6)}@example.com"
+		advisor_email = f"ch938_adv_{frappe.generate_hash(length=6)}@example.com"
+
+		for email, role in ((tech_email, "ISM Technician"), (advisor_email, "ISM Service Advisor")):
+			u = frappe.get_doc({
+				"doctype": "User",
+				"email": email,
+				"first_name": role,
+				"enabled": 1,
+				"send_welcome_email": 0,
+				"roles": [{"role": role}],
+			})
+			u.insert(ignore_permissions=True)
+			self.track(u)
+
+		orig_user_id = frappe.db.get_value("Employee", self.tech1_id, "user_id")
+		frappe.db.set_value("Employee", self.tech1_id, "user_id", tech_email, update_modified=False)
+		orig_session_user = frappe.session.user
+		try:
+			frappe.set_user(tech_email)
+
+			with self.assertRaises(frappe.PermissionError):
+				get_active_technicians(date=target_date)
+			with self.assertRaises(frappe.PermissionError):
+				get_technician_pool_availability(target_date, "09:00:00", 60)
+			with self.assertRaises(frappe.PermissionError):
+				check_vehicle_availability(target_date, "09:00:00", 60, repair_vehicle=self.vehicle)
+			with self.assertRaises(frappe.PermissionError):
+				check_tech_avail(self.tech2_id, target_date, "09:00:00", 60)
+			with self.assertRaises(frappe.PermissionError):
+				get_technician_queue(self.tech2_id, target_date)
+
+			# Self-only access is allowed for the technician's own Employee record
+			own_avail = check_tech_avail(self.tech1_id, target_date, "09:00:00", 60)
+			self.assertIn("is_available", own_avail)
+			own_queue = get_technician_queue(self.tech1_id, target_date)
+			self.assertEqual(own_queue["employee"], self.tech1_id)
+
+			# Internal server insert(ignore_permissions=True) still passes ScheduleEntry.validate()
+			se_doc = frappe.get_doc({
+				"doctype": "Schedule Entry",
+				"entry_type": "Diagnostic",
+				"scheduled_date": target_date,
+				"scheduled_time": "10:00:00",
+				"estimated_duration": 60,
+				"service_bay": self.bay1,
+				"assigned_technician": self.tech1_id,
+				"status": "Scheduled",
+			})
+			se_doc.insert(ignore_permissions=True)
+			self.track(se_doc)
+			self.assertTrue(se_doc.name)
+
+			# Service Advisor (no Service Bay read) can access all availability/vehicle endpoints
+			frappe.set_user(advisor_email)
+			self.assertTrue(get_active_technicians(date=target_date))
+			self.assertIn("is_available", get_technician_pool_availability(target_date, "09:00:00", 60))
+			self.assertIsInstance(
+				check_vehicle_availability(target_date, "09:00:00", 60, repair_vehicle=self.vehicle),
+				bool,
+			)
+			self.assertIn("is_available", check_tech_avail(self.tech2_id, target_date, "09:00:00", 60))
+			self.assertEqual(get_technician_queue(self.tech2_id, target_date)["employee"], self.tech2_id)
+		finally:
+			frappe.set_user(orig_session_user)
+			frappe.db.set_value("Employee", self.tech1_id, "user_id", orig_user_id, update_modified=False)
+
+	def test_ch940_manual_tech_allocation_locks_and_rechecks_under_current_read(self):
+		"""CH-940: manual technician allocation locks Employee even with capacity=0 and re-checks with current read."""
+		from unittest.mock import patch
+
+		import ism.api.scheduling as sched_api
+		import ism.api.technician_availability as tech_avail
+
+		if not self.tech1_id:
+			self.skipTest("Tech 1 not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=20)
+		self._set_ism_settings(enable_technician_capacity=0, holiday_list=None)
+
+		lock_calls = []
+		orig_lock = sched_api._acquire_canonical_allocation_locks
+
+		def _spy_lock(*args, **kwargs):
+			lock_calls.append(kwargs)
+			return orig_lock(*args, **kwargs)
+
+		check_calls = []
+		orig_check = tech_avail._check_technician_availability
+		raced_entry = []
+
+		raced_started = False
+
+		def _race_check(*args, **kwargs):
+			nonlocal raced_started
+			check_calls.append(kwargs)
+			if not kwargs.get("use_current_read") and not raced_started:
+				raced_started = True
+				# Simulate a concurrent cross-bay booking for the same tech arriving between pre-check and lock
+				other_veh = self.create_test_vehicle(customer=self.customer)
+				other_ro = self.create_test_repair_order(self.customer, other_veh.name)
+				se_race = self.create_test_schedule_entry(
+					repair_order=other_ro.name,
+					scheduled_date=target_date,
+					scheduled_time="09:00:00",
+					estimated_duration=60,
+					service_bay=self.bay2,
+					assigned_technician=self.tech1_id,
+					entry_type="Diagnostic",
+					status="Scheduled",
+				)
+				self.track(se_race)
+				raced_entry.append(se_race.name)
+				return {"is_available": True, "reason": None, "on_leave": False, "half_day": False, "conflicts": []}
+			return orig_check(*args, **kwargs)
+
+		ro = self.create_test_repair_order(self.customer, self.vehicle)
+		with (
+			patch.object(sched_api, "_acquire_canonical_allocation_locks", side_effect=_spy_lock),
+			patch.object(tech_avail, "_check_technician_availability", side_effect=_race_check),
+		):
+			res = sched_api.allocate_schedule_entry(
+				repair_order=ro.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="09:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+				assigned_technician=self.tech1_id,
+				allow_technician_overlap=0,
+			)
+
+		self.assertEqual(res.get("conflict"), True, f"Expected conflict feedback, got: {res}")
+		self.assertEqual(res.get("conflict_type"), "technician_conflict")
+		self.assertTrue(lock_calls, "Expected canonical allocation locks to be acquired")
+		self.assertEqual(lock_calls[0].get("force_lock_employee"), self.tech1_id)
+		self.assertTrue(
+			any(call.get("use_current_read") is True for call in check_calls),
+			f"Expected under-lock recheck with use_current_read=True, got: {check_calls}",
+		)
+		# Verify no second Schedule Entry was created for the raced technician on bay1
+		bay1_entries = frappe.get_all(
+			"Schedule Entry",
+			filters={
+				"scheduled_date": target_date,
+				"service_bay": self.bay1,
+				"assigned_technician": self.tech1_id,
+			},
+			pluck="name",
+		)
+		self.assertEqual(bay1_entries, [])

@@ -82,14 +82,27 @@ def _get_active_schedule_assignment(ro_name: str) -> tuple[str | None, str | Non
 	return row.get("service_bay") or None, row.get("assigned_technician") or None
 
 
-def _build_ro_thread_metadata(ro_name: str) -> dict[str, Any]:
+def _build_ro_thread_metadata(ro_name: str, *, lock_in_share_mode: bool = False) -> dict[str, Any]:
 	"""Gather Repair Order, Repair Vehicle, and Schedule Entry metadata for thread title & links."""
-	ro = frappe.db.get_value(
-		"Repair Order",
-		ro_name,
-		["name", "customer", "vehicle", "status", "approval_status", "manual_parts_hold"],
-		as_dict=True,
-	)
+	if lock_in_share_mode:
+		ro_rows = frappe.db.sql(
+			"""
+			SELECT `name`, `customer`, `vehicle`, `status`, `approval_status`, `manual_parts_hold`
+			FROM `tabRepair Order`
+			WHERE `name` = %s
+			LOCK IN SHARE MODE
+			""",
+			(ro_name,),
+			as_dict=True,
+		)
+		ro = ro_rows[0] if ro_rows else None
+	else:
+		ro = frappe.db.get_value(
+			"Repair Order",
+			ro_name,
+			["name", "customer", "vehicle", "status", "approval_status", "manual_parts_hold"],
+			as_dict=True,
+		)
 	if not ro:
 		return {}
 
@@ -238,7 +251,7 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	canonical_key = resolve_thread_key(thread_key=thread_key)
 	locked_rows = frappe.db.sql(
 		"""
-		SELECT projection_version, board_status, blocked_since
+		SELECT projection_version, board_status, blocked_since, repair_order, title
 		FROM `tabShop Board Thread`
 		WHERE name = %s
 		FOR UPDATE
@@ -249,32 +262,49 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	locked_row = locked_rows[0] if locked_rows else None
 	thread = frappe.get_doc("Shop Board Thread", canonical_key)
 
-	event_fields = ["name"]
 	if frappe.db.has_column("Shop Board Event", "action_item"):
-		event_fields.append("action_item")
-
-	open_cards = frappe.get_all(
-		"Shop Board Event",
-		filters={
-			"thread": canonical_key,
-			"payload_type": "ACTION_CARD",
-			"resolution_state": "PENDING",
-		},
-		fields=event_fields,
-		order_by="event_timestamp asc, creation asc",
-	)
+		open_cards = frappe.db.sql(
+			"""
+			SELECT `name`, `action_item`
+			FROM `tabShop Board Event`
+			WHERE `thread` = %s
+				AND `payload_type` = %s
+				AND `resolution_state` = %s
+			ORDER BY `event_timestamp` ASC, `creation` ASC
+			LOCK IN SHARE MODE
+			""",
+			(canonical_key, "ACTION_CARD", "PENDING"),
+			as_dict=True,
+		)
+	else:
+		open_cards = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabShop Board Event`
+			WHERE `thread` = %s
+				AND `payload_type` = %s
+				AND `resolution_state` = %s
+			ORDER BY `event_timestamp` ASC, `creation` ASC
+			LOCK IN SHARE MODE
+			""",
+			(canonical_key, "ACTION_CARD", "PENDING"),
+			as_dict=True,
+		)
 	open_action_count = len(open_cards)
 	open_action_card_ids = [row.get("action_item") or row["name"] for row in open_cards]
 
-	latest_events = frappe.get_all(
-		"Shop Board Event",
-		filters={
-			"thread": canonical_key,
-			"payload_type": ["!=", "STATE_MUTATION"],
-		},
-		fields=["event_timestamp", "body_text", "transcript", "payload_type"],
-		order_by="event_timestamp desc, creation desc",
-		limit=1,
+	latest_events = frappe.db.sql(
+		"""
+		SELECT `event_timestamp`, `body_text`, `transcript`, `payload_type`
+		FROM `tabShop Board Event`
+		WHERE `thread` = %s
+			AND (`payload_type` IS NULL OR `payload_type` != %s)
+		ORDER BY `event_timestamp` DESC, `creation` DESC
+		LIMIT 1
+		LOCK IN SHARE MODE
+		""",
+		(canonical_key, "STATE_MUTATION"),
+		as_dict=True,
 	)
 	last_event_at = None
 	last_event_preview = ""
@@ -291,13 +321,17 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 		"last_event_preview": last_event_preview,
 	}
 
-	ro_name = thread.repair_order or parse_ro_from_thread_key(canonical_key)
-	meta = _build_ro_thread_metadata(ro_name) if ro_name else {}
+	ro_name = (
+		(locked_row.get("repair_order") if locked_row else None)
+		or thread.repair_order
+		or parse_ro_from_thread_key(canonical_key)
+	)
+	meta = _build_ro_thread_metadata(ro_name, lock_in_share_mode=True) if ro_name else {}
 	ro = meta.get("ro") or {}
 	new_status, blocked_reason = _derive_ro_board_status(ro, open_action_count)
 	updates.update(
 		{
-			"title": meta.get("title") or thread.title,
+			"title": meta.get("title") or (locked_row.get("title") if locked_row else None) or thread.title,
 			"vehicle": meta.get("vehicle"),
 			"vin": meta.get("vin"),
 			"customer": meta.get("customer"),

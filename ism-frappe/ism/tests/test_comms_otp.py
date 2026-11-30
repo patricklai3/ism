@@ -629,3 +629,111 @@ class TestCommsOTP(ISMTestCase):
 			)
 			self.assertFalse(replay.verified)
 			self.assertEqual(replay.error_code, "ALREADY_CONSUMED")
+
+	def test_request_sms_otp_enforces_opt_out_when_setting_is_none(self):
+		"""CH-1014: sms_enforce_opt_out=None must fail closed in request_sms_otp."""
+		phone = "+14165550158"
+		opt_name = upsert_sms_opt_out(phone, is_opted_out=True, source="Telnyx STOP Keyword")
+		self.track("SMS Opt Out", opt_name)
+
+		settings_doc = frappe.get_single("ISM Settings")
+		settings_doc.sms_enforce_opt_out = None
+		with patch("ism.comms.otp._get_settings", return_value=settings_doc):
+			blocked = request_sms_otp(phone, client_ip="198.51.100.58")
+		self.assertFalse(blocked.success)
+		self.assertEqual(blocked.error_code, "OPTED_OUT")
+		self.assertEqual(frappe.db.count("Portal OTP Challenge", {"phone_e164": phone}), 0)
+
+	def test_portal_signing_secret_lazy_init_uses_advisory_lock_without_full_settings_save(self):
+		"""CH-470: lazy signing secret init serializes with GET_LOCK/RELEASE_LOCK and skips ISM Settings.save()."""
+		from frappe.utils.password import set_encrypted_password
+
+		from ism.comms.sessions import get_portal_session_signing_secret
+
+		settings = frappe.get_single("ISM Settings")
+		original_secret = settings.get_password("portal_session_signing_secret", raise_exception=False)
+		try:
+			frappe.db.sql(
+				"DELETE FROM `__Auth` WHERE doctype = 'ISM Settings' AND name = 'ISM Settings' AND fieldname = 'portal_session_signing_secret'"
+			)
+			frappe.db.set_single_value("ISM Settings", "portal_session_signing_secret", "")
+			frappe.clear_cache(doctype="ISM Settings")
+
+			lock_queries: list[str] = []
+			real_sql = frappe.db.sql
+
+			def _spy_sql(query, *args, **kwargs):
+				if isinstance(query, str) and ("GET_LOCK" in query or "RELEASE_LOCK" in query):
+					lock_queries.append(query)
+				return real_sql(query, *args, **kwargs)
+
+			fresh_settings = frappe.get_single("ISM Settings")
+			with (
+				patch.object(frappe.db, "sql", side_effect=_spy_sql),
+				patch.object(frappe.db, "commit") as mock_commit_in_test,
+				patch.object(
+					fresh_settings,
+					"save",
+					side_effect=AssertionError("ISM Settings.save() must not be called during lazy secret init"),
+				),
+			):
+				generated = get_portal_session_signing_secret(settings=fresh_settings, create_if_missing=True)
+
+			self.assertIsNotNone(generated)
+			self.assertGreaterEqual(len(generated), 48)
+			self.assertTrue(any("GET_LOCK" in q for q in lock_queries))
+			self.assertTrue(any("RELEASE_LOCK" in q for q in lock_queries))
+			mock_commit_in_test.assert_not_called()
+			self.assertEqual(get_portal_session_signing_secret(create_if_missing=False), generated)
+
+			# Double-checked locking: if another worker populated __Auth before GET_LOCK, reuse it without overwriting
+			stale_settings = frappe.get_single("ISM Settings")
+			with (
+				patch.object(stale_settings, "get_password", return_value=None),
+				patch(
+					"ism.comms.sessions.set_encrypted_password",
+					side_effect=AssertionError("Must not overwrite existing __Auth secret inside lock"),
+				),
+			):
+				reused = get_portal_session_signing_secret(settings=stale_settings, create_if_missing=True)
+			self.assertEqual(reused, generated)
+
+			# Non-test cold start commits before RELEASE_LOCK so GET /book & concurrent POSTs observe the secret
+			frappe.db.sql(
+				"DELETE FROM `__Auth` WHERE doctype = 'ISM Settings' AND name = 'ISM Settings' AND fieldname = 'portal_session_signing_secret'"
+			)
+			frappe.db.set_single_value("ISM Settings", "portal_session_signing_secret", "")
+			frappe.clear_cache(doctype="ISM Settings")
+			call_order: list[str] = []
+
+			def _order_spy_sql(query, *args, **kwargs):
+				if isinstance(query, str) and "RELEASE_LOCK" in query:
+					call_order.append("release")
+				return real_sql(query, *args, **kwargs)
+
+			orig_in_test = getattr(frappe.flags, "in_test", False)
+			try:
+				frappe.flags.in_test = False
+				cold_settings = frappe.get_single("ISM Settings")
+				with (
+					patch.object(frappe.db, "sql", side_effect=_order_spy_sql),
+					patch.object(frappe.db, "commit", side_effect=lambda: call_order.append("commit")) as mock_commit_prod,
+				):
+					cold_secret = get_portal_session_signing_secret(settings=cold_settings, create_if_missing=True)
+				self.assertIsNotNone(cold_secret)
+				mock_commit_prod.assert_called_once()
+				self.assertEqual(call_order, ["commit", "release"])
+			finally:
+				frappe.flags.in_test = orig_in_test
+		finally:
+			if original_secret:
+				set_encrypted_password(
+					"ISM Settings",
+					"ISM Settings",
+					original_secret,
+					fieldname="portal_session_signing_secret",
+				)
+				frappe.db.set_single_value(
+					"ISM Settings", "portal_session_signing_secret", "*" * 16, update_modified=False
+				)
+			frappe.clear_cache(doctype="ISM Settings")

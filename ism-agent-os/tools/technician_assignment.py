@@ -597,6 +597,16 @@ def _index_leaves_by_emp(leaves: Sequence[Mapping[str, Any]]) -> dict[str, list[
 	return out
 
 
+def _entry_frt_hours(entry: Mapping[str, Any]) -> float:
+	"""Return non-negative FRT hours for an entry (0.0 for comebacks; falls back to estimated_duration)."""
+	if _cint(entry.get("is_comeback") or 0):
+		return 0.0
+	frt_val = _flt(entry.get("frt_hours"), -1.0)
+	if frt_val < 0.0:
+		return max(0.0, _flt(entry.get("estimated_duration"), 0.0) / 60.0)
+	return max(0.0, frt_val)
+
+
 def compute_fairness_ledger(
 	dataset: Mapping[str, Any],
 	config: TechnicianAssignmentConfig | None = None,
@@ -639,14 +649,22 @@ def compute_fairness_ledger(
 
 		sched_d = _parse_date(se["scheduled_date"])
 		comp_raw = se.get("completion_date")
-		comp_d = _parse_date(comp_raw) if comp_raw else sched_d
+		if comp_raw:
+			comp_d = _parse_date(comp_raw)
+		elif sched_d < t_date:
+			span = calculate_working_span(
+				sched_d,
+				se.get("scheduled_time") or "08:00:00",
+				max(0, _cint(se.get("estimated_duration") or 0)),
+				shop_hours=shop_hours,
+			)
+			comp_d = _parse_date(span["completion_date"])
+		else:
+			comp_d = sched_d
 
 		# Rolling FRT window (excluding comebacks)
 		if not _cint(se.get("is_comeback") or 0) and sched_d <= t_date and comp_d >= window_start:
-			frt_val = _flt(se.get("frt_hours"), -1.0)
-			if frt_val < 0.0:
-				frt_val = max(0.0, _flt(se.get("estimated_duration"), 0.0) / 60.0)
-			frt_by_emp[tech] += max(0.0, frt_val)
+			frt_by_emp[tech] += _entry_frt_hours(se)
 
 		# Target-day utilization (includes all non-inactive entries occupying target_date)
 		if sched_d <= t_date and comp_d >= t_date:
@@ -663,7 +681,7 @@ def compute_fairness_ledger(
 			t_date,
 			shop_hours=shop_hours,
 		)
-		if target_date_str in holidays:
+		if t_date.isoformat() in holidays:
 			day_shift_mins = 0.0
 		else:
 			raw_day_shift = get_technician_shift_window(t, t_date, shop_hours=shop_hours)
@@ -1223,22 +1241,36 @@ def _detect_leave_conflicts(
 		leave_names: list[str] = []
 		for seg in span.get("segments") or ():
 			seg_date = seg["date"]
+			day_leaves = [
+				lv
+				for lv in emp_leaves
+				if _parse_date(lv["from_date"]).isoformat() <= seg_date <= _parse_date(lv["to_date"]).isoformat()
+			]
+			if not day_leaves:
+				continue
 			raw_shift = get_technician_shift_window(prof, seg_date, shop_hours=shop_hours)
-			eff_shift = apply_leave_to_shift_window(raw_shift, emp_leaves, seg_date)
-			if not is_interval_within_shift(
-				_parse_td(seg["start_time"]) or timedelta(),
-				_parse_td(seg["end_time"]) or timedelta(),
-				eff_shift,
-			):
-				if seg_date not in conflict_dates:
-					conflict_dates.append(seg_date)
-				for lv in emp_leaves:
-					f_s = _parse_date(lv["from_date"]).isoformat()
-					t_s = _parse_date(lv["to_date"]).isoformat()
-					if f_s <= seg_date <= t_s:
-						lv_name = str(lv.get("name") or "").strip()
-						if lv_name and lv_name not in leave_names:
-							leave_names.append(lv_name)
+			eff_shift = apply_leave_to_shift_window(raw_shift, day_leaves, seg_date)
+			if eff_shift == raw_shift:
+				continue
+			seg_start = _parse_td(seg["start_time"]) or timedelta()
+			seg_end = _parse_td(seg["end_time"]) or timedelta()
+			if is_interval_within_shift(seg_start, seg_end, eff_shift):
+				continue
+			if eff_shift is not None and raw_shift is not None:
+				raw_start, raw_end = raw_shift["shift_start"], raw_shift["shift_end"]
+				eff_start, eff_end = eff_shift["shift_start"], eff_shift["shift_end"]
+				overlaps_removed = (
+					(raw_start is not None and eff_start is not None and eff_start > raw_start and seg_start < eff_start and seg_end > raw_start)
+					or (raw_end is not None and eff_end is not None and eff_end < raw_end and seg_end > eff_end and seg_start < raw_end)
+				)
+				if not overlaps_removed:
+					continue
+			if seg_date not in conflict_dates:
+				conflict_dates.append(seg_date)
+			for lv in day_leaves:
+				lv_name = str(lv.get("name") or "").strip()
+				if lv_name and lv_name not in leave_names:
+					leave_names.append(lv_name)
 		if conflict_dates:
 			conflicts[se_name] = {
 				"schedule_entry": se_name,
@@ -1431,8 +1463,7 @@ def run_rebalance_analysis(
 
 	for e in unlocked_entries:
 		se_name = str(e["name"])
-		is_cb = bool(_cint(e.get("is_comeback") or 0))
-		frt = 0.0 if is_cb else _flt(e.get("frt_hours"), max(0.0, _flt(e.get("estimated_duration"), 0.0) / 60.0))
+		frt = _entry_frt_hours(e)
 		day_mins = compute_entry_target_day_minutes(e, iso_date, shop_hours=shop_hours)
 		entry_meta[se_name] = (frt, day_mins)
 
@@ -1457,7 +1488,7 @@ def run_rebalance_analysis(
 			0 if _cint(e.get("is_comeback") or 0) else 1,
 			_qualified_count(e),
 			-_cint(e.get("estimated_duration") or 60),
-			str(e.get("scheduled_time") or "08:00:00"),
+			_parse_td(e.get("scheduled_time")) or timedelta(hours=8),
 			str(e["name"]),
 		),
 	)

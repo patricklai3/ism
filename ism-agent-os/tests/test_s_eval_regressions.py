@@ -213,6 +213,106 @@ class TestEvalRegressions(unittest.TestCase):
 			"2027-03-01",
 		)
 
+	# --- CH-1048: _collect_scenario_db_checks merges profile defaults when manifest lacks them ---
+
+	def test_verify_and_score_round_merge_crunch_defaults_with_eval_manifest_profile_all(self) -> None:
+		eval_manifest = sim_runner.default_offline_eval_manifest(target_date="2027-02-18")
+		crunch_defaults = sim_runner.default_offline_crunch_manifest(target_date="2027-02-18")
+		expected_hv1_ro = crunch_defaults["ros"]["crunch_hv_1"]
+
+		c05 = next(s for s in eval_nl_loop.get_scenarios(manifest=eval_manifest, profile="all") if s.id == "C05_floor_supplement_over_tolerance")
+		client = MagicMock()
+		client.get_document.return_value = {
+			"name": expected_hv1_ro,
+			"services": [{"service_title": "Corroded HV Ground Strap Replacement"}],
+		}
+
+		res = eval_nl_loop.verify_scenario_db(
+			client,
+			c05,
+			{"id": c05.id, "final_answer": "Added supplement.", "commands_run": []},
+			target_date="2027-02-18",
+			manifest=eval_manifest,
+		)
+		self.assertTrue(res["db_verified"], res)
+		client.get_document.assert_called_with("Repair Order", expected_hv1_ro)
+
+		report = eval_nl_loop.score_round(
+			client=client,
+			round_num=1,
+			raw_entries=[{"id": c05.id, "final_answer": "Added supplement.", "commands_run": []}],
+			target_date="2027-02-18",
+			skip_db=False,
+			manifest=eval_manifest,
+			profile="all",
+		)
+		self.assertEqual(report["kpis"]["scenarios_total"], 1)
+		self.assertTrue(report["results"][0]["db_verification"]["db_verified"])
+
+	# --- CH-1049: score_round and main() forward skill, wave, ids, and relative_dates ---
+
+	def test_score_round_and_main_forward_filter_flags(self) -> None:
+		import json
+		import tempfile
+		from pathlib import Path
+
+		manifest = sim_runner.default_offline_eval_manifest(target_date="2027-02-18")
+		all_sc = eval_nl_loop.get_scenarios(manifest=manifest, profile="all")
+		s01 = next(s for s in all_sc if s.id == "S01_shop_status_relative")
+		s07 = next(s for s in all_sc if s.id == "S07_plate_search_deferred")
+
+		raw_entries = [
+			{"id": s01.id, "final_answer": "ok", "commands_run": []},
+			{"id": s07.id, "final_answer": "ok", "commands_run": []},
+		]
+
+		filtered = eval_nl_loop.score_round(
+			client=None,
+			round_num=1,
+			raw_entries=raw_entries,
+			target_date="2027-02-18",
+			skip_db=True,
+			manifest=manifest,
+			profile="eval_standard",
+			skill=s01.persona,
+			wave=s01.wave,
+			ids=[s01.id],
+			relative_dates=True,
+		)
+		self.assertEqual([r["id"] for r in filtered["results"]], [s01.id])
+		self.assertIn("tomorrow", filtered["results"][0]["nl_prompt"].lower())
+
+		with tempfile.TemporaryDirectory() as tmp:
+			in_path = Path(tmp) / "raw.json"
+			out_path = Path(tmp) / "out.json"
+			in_path.write_text(json.dumps(raw_entries), encoding="utf-8")
+
+			rc = eval_nl_loop.main([
+				"score",
+				"--round",
+				"2",
+				"--input",
+				str(in_path),
+				"--output",
+				str(out_path),
+				"--target-date",
+				"2027-02-18",
+				"--skip-db",
+				"--profile",
+				"eval_standard",
+				"--skill",
+				s01.persona,
+				"--wave",
+				str(s01.wave),
+				"--ids",
+				s01.id,
+				"--relative-dates",
+			])
+			self.assertEqual(rc, 0)
+			saved = json.loads(out_path.read_text(encoding="utf-8"))
+			self.assertEqual([r["id"] for r in saved["results"]], [s01.id])
+			self.assertIn("tomorrow", saved["results"][0]["nl_prompt"].lower())
+
 
 if __name__ == "__main__":
 	unittest.main()

@@ -35,6 +35,7 @@ from ism.payments.contracts import (
 	WebhookEventNormalized,
 )
 from ism.payments.erpnext_bridge import (
+	_find_blocking_payment_tx,
 	_load_locked_tx_doc,
 	execute_tokenized_payment,
 	process_square_webhook_event,
@@ -1398,3 +1399,160 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		)()
 		with self.assertRaises(frappe.ValidationError):
 			retry_square_payment_posting(mm_tx.name, square_client=mismatch_client)
+
+	def test_ch1043_for_update_nowait_and_locked_doc_hydration(self):
+		"""CH-1043: _find_blocking_payment_tx(for_update=True) handles 3572 and _load_locked_tx_doc hydrates missing snapshot rows."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 60.0)
+
+		tx = frappe.get_doc({
+			"doctype": "ISM Payment Transaction",
+			"repair_order": ro.name,
+			"customer": ro.customer,
+			"company": ro.company,
+			"payment_intent": INTENT_MANUAL_DEPOSIT,
+			"status": TX_STATUS_INITIATED,
+			"currency": SQUARE_CURRENCY,
+			"amount": 60.0,
+			"amount_cents": 6000,
+			"square_environment": SQUARE_ENV_MOCK,
+			"idempotency_key": f"ch1043-{uuid.uuid4().hex[:12]}",
+		}).insert(ignore_permissions=True)
+		self.track(tx)
+		frappe.db.commit()  # nosemgrep
+
+		# for_update=True finds in-flight tx for matching intent and ignores non-matching intent
+		self.assertEqual(
+			_find_blocking_payment_tx(ro.name, INTENT_MANUAL_DEPOSIT, for_update=True),
+			tx.name,
+		)
+		self.assertIsNone(
+			_find_blocking_payment_tx(ro.name, INTENT_INVOICE_BALANCE, for_update=True)
+		)
+
+		# MariaDB 3572 NOWAIT lock contention is treated as an active blocking tx
+		with patch.object(
+			frappe.db,
+			"sql",
+			side_effect=Exception(3572, "Lock could not be acquired immediately and NOWAIT is set"),
+		):
+			self.assertTrue(
+				_find_blocking_payment_tx(ro.name, INTENT_MANUAL_DEPOSIT, for_update=True)
+			)
+
+		# _load_locked_tx_doc hydrates cleanly when snapshot frappe.get_doc raises DoesNotExistError
+		locked_row = frappe.db.sql(
+			"SELECT * FROM `tabISM Payment Transaction` WHERE name = %s FOR UPDATE",
+			(tx.name,),
+			as_dict=True,
+		)[0]
+		real_get_doc = frappe.get_doc
+
+		def _stale_get_doc(*args, **kwargs):
+			if len(args) == 2 and args[0] == "ISM Payment Transaction" and args[1] == tx.name:
+				raise frappe.DoesNotExistError(tx.name)
+			return real_get_doc(*args, **kwargs)
+
+		with patch("frappe.get_doc", side_effect=_stale_get_doc):
+			hydrated = _load_locked_tx_doc(tx.name, locked_row=locked_row)
+		self.assertEqual(hydrated.name, tx.name)
+		self.assertEqual(hydrated.get("__islocal"), 0)
+		self.assertEqual(hydrated._original_modified, locked_row["modified"])
+		self.assertIsNone(hydrated._doc_before_save)
+		hydrated.error_message = "hydrated save ok"
+		hydrated.save(ignore_permissions=True)
+		frappe.db.commit()  # nosemgrep
+
+		# Step 1a idempotent replay also survives stale snapshot via _load_locked_tx_doc
+		with patch("frappe.get_doc", side_effect=_stale_get_doc):
+			replay = execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_ok",
+				idempotency_key=tx.idempotency_key,
+				square_client=_FakeSquareClient(),
+			)
+		self.assertTrue(replay["idempotent_replay"])
+		self.assertEqual(replay["transaction"], tx.name)
+
+	def test_ch1015_step2_unexpected_exceptions_transition_tx_and_preserve_webhook(self):
+		"""CH-1015: Step 2 ValidationError -> Failed (unblocks RO), RuntimeError -> Pending, webhook settlement preserved."""
+		ro = self._create_ro()
+		self._set_deposit_request(ro, 75.0)
+
+		class _RaisingClient:
+			def __init__(self, exc_factory):
+				self._exc_factory = exc_factory
+
+			def create_payment(self, **kwargs):
+				raise self._exc_factory(kwargs)
+
+		# (a) Pre-network ValidationError -> marks Failed so RO is not deadlocked
+		idem_val = f"ch1015-val-{uuid.uuid4().hex[:10]}"
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_bad",
+				idempotency_key=idem_val,
+				square_client=_RaisingClient(lambda kw: frappe.ValidationError("invalid token format")),
+			)
+		val_tx_name = frappe.db.get_value("ISM Payment Transaction", {"idempotency_key": idem_val}, "name")
+		self.track("ISM Payment Transaction", val_tx_name)
+		self.assertEqual(
+			frappe.db.get_value("ISM Payment Transaction", val_tx_name, "status"),
+			TX_STATUS_FAILED,
+		)
+		self.assertIsNone(_find_blocking_payment_tx(ro.name, INTENT_MANUAL_DEPOSIT, for_update=True))
+
+		# (b) Unexpected RuntimeError -> marks Pending (uncertain network dispatch)
+		idem_err = f"ch1015-err-{uuid.uuid4().hex[:10]}"
+		with self.assertRaises(RuntimeError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_err",
+				idempotency_key=idem_err,
+				square_client=_RaisingClient(lambda kw: RuntimeError("socket parser crash")),
+			)
+		err_tx_name = frappe.db.get_value("ISM Payment Transaction", {"idempotency_key": idem_err}, "name")
+		self.track("ISM Payment Transaction", err_tx_name)
+		self.assertEqual(
+			frappe.db.get_value("ISM Payment Transaction", err_tx_name, "status"),
+			TX_STATUS_PENDING,
+		)
+
+		# (c) Concurrent webhook settles tx before RuntimeError handler -> settled state preserved
+		ro2 = self._create_ro()
+		self._set_deposit_request(ro2, 75.0)
+		idem_wh = f"ch1015-wh-{uuid.uuid4().hex[:10]}"
+		sq_id = f"sq_ch1015_{uuid.uuid4().hex[:10]}"
+
+		def _webhook_then_crash(kw):
+			process_square_webhook_event({
+				"event_id": f"evt_ch1015_{uuid.uuid4().hex[:8]}",
+				"event_type": "payment.updated",
+				"square_payment_id": sq_id,
+				"reference_id": kw["reference_id"],
+				"payment_status": "COMPLETED",
+				"amount_cents": kw["amount_cents"],
+				"currency": SQUARE_CURRENCY,
+				"ignored": False,
+			})
+			return RuntimeError("post-dispatch response crash")
+
+		with self.assertRaises(RuntimeError):
+			execute_tokenized_payment(
+				repair_order=ro2.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_wh",
+				idempotency_key=idem_wh,
+				square_client=_RaisingClient(_webhook_then_crash),
+			)
+		wh_tx_name = frappe.db.get_value("ISM Payment Transaction", {"idempotency_key": idem_wh}, "name")
+		self.track("ISM Payment Transaction", wh_tx_name)
+		wh_tx = frappe.get_doc("ISM Payment Transaction", wh_tx_name)
+		if wh_tx.payment_entry:
+			self.track("Payment Entry", wh_tx.payment_entry)
+		self.assertEqual(wh_tx.status, TX_STATUS_POSTED)
+		self.assertEqual(wh_tx.square_payment_id, sq_id)

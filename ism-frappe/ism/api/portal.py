@@ -37,6 +37,7 @@ from ism.portal.auth import (
 	assert_ro_mutating_unlocked,
 	assert_session_owns_ro,
 	assert_session_owns_schedule_entry,
+	enforce_portal_csrf_and_origin,
 	exchange_booking_token,
 	exchange_ro_approval_token,
 	get_active_portal_session,
@@ -234,6 +235,7 @@ def exchange_portal_link(
 ) -> dict[str, Any]:
 	"""Path 1 (Zero OTP Friction): Exchange RO approval token or booking token into persistent session cookie."""
 	assert_portal_enabled()
+	enforce_portal_csrf_and_origin()
 	client_ip = get_client_ip()
 	user_agent = _get_user_agent()
 
@@ -289,6 +291,7 @@ def exchange_portal_link(
 def request_login_otp(phone: str) -> dict[str, Any]:
 	"""Path 2 (SMS-only, non-enumerating): Request a 6-digit SMS login OTP."""
 	assert_portal_enabled()
+	enforce_portal_csrf_and_origin()
 	return request_portal_login_otp(
 		phone,
 		client_ip=get_client_ip(),
@@ -305,6 +308,7 @@ def verify_login_otp(
 ) -> dict[str, Any]:
 	"""Verify SMS OTP, issue or upgrade persistent ism_portal_session cookie, and return hub payload."""
 	assert_portal_enabled()
+	enforce_portal_csrf_and_origin()
 	result = verify_portal_login_otp(
 		challenge_id,
 		code,
@@ -335,6 +339,7 @@ def verify_login_otp(
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def sign_out() -> dict[str, Any]:
 	"""Revoke active server-side portal session and clear ism_portal_session cookie."""
+	enforce_portal_csrf_and_origin()
 	sign_out_portal_session(reason="Customer signed out on device")
 	return {"signed_out": True}
 
@@ -363,6 +368,7 @@ def submit_portal_quote_approval(
 ) -> dict[str, Any]:
 	"""Record customer quote approval under active portal session + RO scope + unlocked lifecycle."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 	assert_session_owns_ro(session, repair_order)
 
 	ro_name = repair_order.strip()
@@ -410,6 +416,7 @@ def submit_pin_to_drive(
 ) -> dict[str, Any]:
 	"""Submit or update a 4-digit encrypted PIN-to-Drive under active portal session (NEVER echoes PIN)."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 
 	clean_ro = repair_order.strip() if isinstance(repair_order, str) and repair_order.strip() else None
 	clean_se = schedule_entry.strip() if isinstance(schedule_entry, str) and schedule_entry.strip() else None
@@ -441,6 +448,7 @@ def opt_out_pin_to_drive(
 ) -> dict[str, Any]:
 	"""Record customer 1-tap 'No PIN-to-Drive enabled' opt-out under active portal session."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 
 	clean_ro = repair_order.strip() if isinstance(repair_order, str) and repair_order.strip() else None
 	clean_se = schedule_entry.strip() if isinstance(schedule_entry, str) and schedule_entry.strip() else None
@@ -473,6 +481,7 @@ def submit_tesla_phone_key(
 ) -> dict[str, Any]:
 	"""Submit or update an optional encrypted Tesla Phone Key invite link (NEVER echoes invite_url)."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 
 	clean_ro = repair_order.strip() if isinstance(repair_order, str) and repair_order.strip() else None
 	clean_se = schedule_entry.strip() if isinstance(schedule_entry, str) and schedule_entry.strip() else None
@@ -506,6 +515,7 @@ def remove_tesla_phone_key(
 ) -> dict[str, Any]:
 	"""Erase customer's encrypted Tesla Phone Key invite link under active portal session."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 
 	clean_ro = repair_order.strip() if isinstance(repair_order, str) and repair_order.strip() else None
 	clean_se = schedule_entry.strip() if isinstance(schedule_entry, str) and schedule_entry.strip() else None
@@ -655,6 +665,7 @@ def reschedule_appointment(
 ) -> dict[str, Any]:
 	"""Atomically reschedule a customer appointment via P3, emit Seam 5 realtime, and dispatch P1 SMS."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 	assert_session_owns_schedule_entry(session, schedule_entry)
 
 	se_name = schedule_entry.strip()
@@ -736,6 +747,7 @@ def submit_portal_payment(
 	_reject_pci_and_amount_overrides(kwargs)
 
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 	assert_session_owns_ro(session, repair_order)
 
 	coerced_expected_cents = _coerce_expected_amount_cents(expected_amount_cents)
@@ -846,6 +858,7 @@ def email_invoice_copy(
 ) -> dict[str, Any]:
 	"""Email official Sales Invoice PDF copy (unpaid or paid) via Project 1 with strict rate limiting."""
 	session = require_portal_session(touch=True)
+	enforce_portal_csrf_and_origin(session)
 	assert_session_owns_ro(session, repair_order)
 	_enforce_invoice_pdf_rate_limit(session)
 

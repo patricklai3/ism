@@ -8,7 +8,7 @@
 	<meta name="apple-mobile-web-app-capable" content="yes" />
 	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 	<meta name="mobile-web-app-capable" content="yes" />
-	<title>{{ title or "ISM Technician Workbench" }}</title>
+	<title>{{ (title or "ISM Technician Workbench") | e }}</title>
 	<link rel="icon" href="data:," />
 	<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ asset_version or '1' }}" />
 	<link rel="stylesheet" href="/assets/ism/board/board.css?v={{ asset_version or '1' }}" />
@@ -32,9 +32,9 @@
 			<div class="shop-os-nav__shortcuts" aria-label="Quick links">
 				<a class="shop-os-nav__pill" href="/app/ism">Desk</a>
 			</div>
-			<div class="shop-os-nav__user" title="{{ user_full_name }}">
-				<span class="shop-os-nav__user-name">{{ user_full_name }}</span>
-				<span class="shop-os-nav__role-badge">{{ actor_role }}</span>
+			<div class="shop-os-nav__user" title="{{ user_full_name | e }}">
+				<span class="shop-os-nav__user-name">{{ user_full_name | e }}</span>
+				<span class="shop-os-nav__role-badge">{{ actor_role | e }}</span>
 			</div>
 		</div>
 	</header>
@@ -43,7 +43,7 @@
 	<main class="board-unauth">
 		<section class="board-unauth__card" role="alert">
 			<h1>Access Restricted</h1>
-			<p>{{ error_message or "Your account does not have permission to open the Technician Workbench." }}</p>
+			<p>{{ (error_message or "Your account does not have permission to open the Technician Workbench.") | e }}</p>
 			<div class="board-unauth__actions">
 				<a class="btn btn-primary" href="/app">Go to Desk</a>
 				<a class="btn btn-ghost" href="/login">Switch Account</a>

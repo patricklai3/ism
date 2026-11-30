@@ -692,4 +692,267 @@ class TestMonitoringCockpit(ISMTestCase):
 		self.assertIn("ACT-OPEN-1", action_names)
 		self.assertEqual(len(action_names), 201)
 
+	def test_ch491_fifo_excludes_non_fifo_statuses_and_respects_draft_or_non_stock_invoices(self):
+		"""CH-491: Closed/Released & Cancelled ROs are excluded from FIFO, while Draft or update_stock=0 SIs still reserve FIFO stock."""
+		from unittest.mock import patch
+
+		from ism.api.agent_monitoring import _compute_batch_parts_summaries
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype == "Repair Order":
+				return [
+					{"name": "RO-ACTIVE-DRAFT-SI", "company": self.manifest.company, "creation": "2026-11-20 09:00:00", "sales_invoice": "SINV-DRAFT"},
+					{"name": "RO-ACTIVE-NOSTOCK-SI", "company": self.manifest.company, "creation": "2026-11-20 09:05:00", "sales_invoice": "SINV-NOSTOCK"},
+					{"name": "RO-ACTIVE-LATE", "company": self.manifest.company, "creation": "2026-11-20 09:10:00", "sales_invoice": None},
+				]
+			if doctype == "Sales Invoice":
+				# Only docstatus=1 AND update_stock=1 counts as stock-issued; neither SINV-DRAFT nor SINV-NOSTOCK qualifies
+				return []
+			if doctype == "Item":
+				return [{"name": "PART-CH491", "item_name": "CH491 Part"}]
+			return []
+
+		active_ros = [
+			{"name": "RO-ACTIVE-DRAFT-SI", "company": self.manifest.company, "approval_status": "Approved"},
+			{"name": "RO-ACTIVE-NOSTOCK-SI", "company": self.manifest.company, "approval_status": "Approved"},
+			{"name": "RO-ACTIVE-LATE", "company": self.manifest.company, "approval_status": "Approved"},
+		]
+		ro_required_parts = {
+			"RO-ACTIVE-DRAFT-SI": {"PART-CH491": 1.0},
+			"RO-ACTIVE-NOSTOCK-SI": {"PART-CH491": 1.0},
+			"RO-ACTIVE-LATE": {"PART-CH491": 1.0},
+		}
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_all", side_effect=_fake_get_all) as mock_get_all,
+			patch("ism.api.agent_monitoring._resolve_default_warehouse", return_value="WH-CH491"),
+			patch("ism.api.agent_monitoring._get_items_stock_qty_map", return_value={"PART-CH491": 2.0}),
+		):
+			summaries = _compute_batch_parts_summaries(active_ros, ro_required_parts)
+
+		ro_query_filters = mock_get_all.call_args_list[0].kwargs["filters"]
+		self.assertEqual(
+			set(ro_query_filters["status"][1]),
+			{"Billed / Paid", "Closed / Released", "Cancelled"},
+		)
+		self.assertFalse(summaries["RO-ACTIVE-DRAFT-SI"]["has_stock_deficit"])
+		self.assertFalse(summaries["RO-ACTIVE-NOSTOCK-SI"]["has_stock_deficit"])
+		self.assertTrue(summaries["RO-ACTIVE-LATE"]["has_stock_deficit"])
+
+	def test_ch491_pnl_digest_excludes_expense_period_closing_and_cancelled_gl_entries(self):
+		"""CH-491: get_pnl_digest_inputs excludes Period Closing Voucher on Expense accounts and is_cancelled=1 GL entries."""
+		if not frappe.db.exists("DocType", "GL Entry"):
+			self.skipTest("GL Entry DocType not installed")
+
+		company = frappe.defaults.get_defaults().get("company") or frappe.db.get_value("Company", {}, "name")
+		income_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Income", "is_group": 0}, "name")
+		expense_acc = frappe.db.get_value("Account", {"company": company, "root_type": "Expense", "is_group": 0}, "name")
+		self.assertTrue(income_acc and expense_acc)
+
+		# Use a dedicated past date so only these test GL rows exist in the window
+		isolated_day = "2020-01-15"
+		inserted_names = []
+		try:
+			specs = [
+				(income_acc, 500.0, 0.0, "Period Closing Voucher", "No", 0),
+				(expense_acc, 300.0, 0.0, "Period Closing Voucher", "No", 0),
+				(income_acc, 400.0, 0.0, "Sales Invoice", "No", 1),
+				(expense_acc, 0.0, 250.0, "Purchase Invoice", "Yes", 0),
+			]
+			for idx, (acc, cr, dr, vtype, is_open, is_canc) in enumerate(specs):
+				gle = frappe.get_doc({
+					"doctype": "GL Entry",
+					"company": company,
+					"posting_date": isolated_day,
+					"account": acc,
+					"credit": cr,
+					"debit": dr,
+					"voucher_type": vtype,
+					"voucher_no": f"TEST-CH491-GL-{idx}",
+					"is_opening": is_open,
+					"is_cancelled": is_canc,
+				})
+				gle.db_insert()
+				inserted_names.append(gle.name)
+
+			res = get_pnl_digest_inputs(from_date=isolated_day, to_date=isolated_day, company=company)["data"]
+			self.assertFalse(res["gl_available"])
+			self.assertIsNone(res["gl_income"])
+			self.assertIsNone(res["gl_expense"])
+			self.assertIsNone(res["gl_net_profit"])
+		finally:
+			if inserted_names:
+				frappe.db.delete("GL Entry", {"name": ["in", inserted_names]})
+
+	def test_ch1039_cockpit_snapshot_includes_multiday_carryover_booking(self):
+		"""CH-1039: get_cockpit_snapshot marks ROs with active multi-day carry-over SE spanning target_date as booked."""
+		from frappe.utils import add_days
+
+		target_date = add_days(today(), 10)
+		q_carry = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=44100,
+			services=[{"service_title": "CH-1039 Carryover Battery", "labor_hours": 8.0, "labor_rate": 150.0}],
+		)
+		ro_carry = q_carry["data"]["name"]
+		self.track("Repair Order", ro_carry)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_carry,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		q_canc = create_quote(
+			customer_name=self.customer,
+			vehicle_identifier=self.vehicle_vin,
+			odometer_in=44200,
+			services=[{"service_title": "CH-1039 Cancelled Carryover", "labor_hours": 8.0, "labor_rate": 150.0}],
+		)
+		ro_canc = q_canc["data"]["name"]
+		self.track("Repair Order", ro_canc)
+		frappe.db.set_value(
+			"Repair Order",
+			ro_canc,
+			{"status": "Authorized - In Progress", "approval_status": "Approved"},
+			update_modified=False,
+		)
+
+		se_carry = self.create_test_schedule_entry(
+			repair_order=ro_carry,
+			scheduled_date=add_days(target_date, -1),
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="In Progress",
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_carry.name,
+			{"scheduled_date": add_days(target_date, -1), "completion_date": add_days(target_date, 1)},
+			update_modified=False,
+		)
+
+		se_canc = self.create_test_schedule_entry(
+			repair_order=ro_canc,
+			scheduled_date=add_days(target_date, -1),
+			scheduled_time="11:00:00",
+			estimated_duration=60,
+			status="Cancelled",
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_canc.name,
+			{"scheduled_date": add_days(target_date, -1), "completion_date": add_days(target_date, 1)},
+			update_modified=False,
+		)
+
+		snap = get_cockpit_snapshot(date=target_date)
+		self.assertTrue(snap["success"])
+		by_name = {r["name"]: r for r in snap["data"]["active_repair_orders"]}
+		self.assertIn(ro_carry, by_name)
+		self.assertIn(ro_canc, by_name)
+		self.assertTrue(by_name[ro_carry]["has_active_or_future_booking"])
+		self.assertFalse(by_name[ro_canc]["has_active_or_future_booking"])
+
+	def test_ch996_cockpit_snapshot_leave_conflicts_carryover_next_open_and_error_logging(self):
+		"""CH-996: get_cockpit_snapshot surfaces leave conflicts for carry-over and next_open_date entries and logs errors."""
+		from unittest.mock import patch
+
+		from frappe.utils import add_days, getdate
+
+		from ism.scheduling.time_utils import get_shop_settings
+
+		# Pick a Tuesday >= 14 days ahead so target_date-1 (Mon), target_date (Tue), and next_open_date (Wed) are weekdays.
+		target_date = add_days(today(), 14)
+		while getdate(target_date).weekday() != 1:
+			target_date = add_days(target_date, 1)
+		prev_day = add_days(target_date, -1)
+		next_open_date = add_days(target_date, 1)
+
+		suffix = frappe.generate_hash(length=6).upper()
+		tech_designation = get_shop_settings().get("technician_designation") or "Technician"
+		emp = frappe.get_doc({
+			"doctype": "Employee",
+			"first_name": f"CH996Tech{suffix}",
+			"employee_name": f"CH996Tech{suffix}",
+			"status": "Active",
+			"designation": tech_designation,
+			"company": self.manifest.company,
+			"gender": "Male",
+			"date_of_birth": "1990-01-01",
+			"date_of_joining": "2020-01-01",
+		}).insert(ignore_permissions=True)
+		self.track(emp)
+		prof = frappe.get_doc({
+			"doctype": "Technician Profile",
+			"employee": emp.name,
+			"is_active": 1,
+			"assignment_tier": 1,
+		}).insert(ignore_permissions=True)
+		self.track(prof)
+
+		se_carry = self.create_test_schedule_entry(
+			scheduled_date=prev_day,
+			scheduled_time="15:00:00",
+			estimated_duration=240,
+			status="In Progress",
+			assigned_technician=emp.name,
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_carry.name,
+			{"scheduled_date": prev_day, "completion_date": target_date},
+			update_modified=False,
+		)
+
+		se_next = self.create_test_schedule_entry(
+			scheduled_date=next_open_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=emp.name,
+			service_bay=None,
+		)
+
+		leave = frappe.get_doc({
+			"doctype": "Leave Application",
+			"employee": emp.name,
+			"leave_type": frappe.db.get_value("Leave Type", {}, "name") or "Casual Leave",
+			"from_date": target_date,
+			"to_date": next_open_date,
+			"status": "Approved",
+			"company": self.manifest.company,
+		})
+		leave.flags.ignore_validate = True
+		leave.flags.ignore_mandatory = True
+		leave.insert(ignore_permissions=True)
+		self.track(leave)
+		frappe.db.set_value("Leave Application", leave.name, "docstatus", 1)
+		leave.docstatus = 1
+
+		snap = get_cockpit_snapshot(date=target_date)
+		self.assertTrue(snap["success"])
+		conflict_ids = {c["schedule_entry"] for c in snap["data"]["leave_conflicts"]}
+		self.assertIn(se_carry.name, conflict_ids)
+		self.assertIn(se_next.name, conflict_ids)
+
+		with (
+			patch(
+				"ism.api.agent_monitoring.detect_leave_conflicts_for_entries",
+				side_effect=RuntimeError("boom"),
+			),
+			patch("ism.api.agent_monitoring.frappe.log_error") as mock_log_error,
+		):
+			snap_err = get_cockpit_snapshot(date=target_date)
+			self.assertTrue(snap_err["success"])
+			self.assertEqual(snap_err["data"]["leave_conflicts"], [])
+			mock_log_error.assert_called_once()
+
+
+
+
 

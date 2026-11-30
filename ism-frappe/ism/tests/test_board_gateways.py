@@ -725,3 +725,107 @@ class TestBoardGateways(ISMTestCase):
 		self.assertTrue(dup_res["duplicate"])
 		self.assertEqual(dup_res["event"]["name"], ev_allowed.name)
 		self.assertEqual(dup_res["thread"]["thread_key"], tkey_allowed)
+
+	def test_dispatch_board_ai_result_handles_duplicate_entry_race(self):
+		"""CH-936: DuplicateEntryError race in dispatch_board_ai_result returns existing event without re-publishing."""
+		from ism.board import gateways as board_gateways
+
+		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		tkey = ensure_thread_for_ro(ro.name)
+		src_followup = self._insert_capture_event(tkey, "Need torque spec check")
+		src_card = self._insert_capture_event(tkey, "Left control arm bushing torn")
+
+		orig_lookup = board_gateways._get_event_name_by_idempotency_key
+
+		def _miss_initial_lookup(idempotency_key: str, *, lock_in_share_mode: bool = False):
+			if not lock_in_share_mode:
+				return None
+			return orig_lookup(idempotency_key, lock_in_share_mode=True)
+
+		# 1. Follow-up question branch race
+		first_followup = dispatch_board_ai_result(
+			src_followup,
+			{"followup_question": "Which wheel needs inspection?", "action_items": []},
+		)
+		self.assertEqual(first_followup["outcome"], "FOLLOWUP_QUESTION")
+		self.assertEqual(len(first_followup["events"]), 1)
+
+		with (
+			patch.object(board_gateways, "_get_event_name_by_idempotency_key", side_effect=_miss_initial_lookup),
+			patch.object(board_gateways, "_publish_board_event") as mock_publish,
+		):
+			raced_followup = dispatch_board_ai_result(
+				src_followup,
+				{"followup_question": "Which wheel needs inspection?", "action_items": []},
+			)
+		self.assertEqual(raced_followup["outcome"], "FOLLOWUP_QUESTION")
+		self.assertEqual(raced_followup["events"], first_followup["events"])
+		mock_publish.assert_not_called()
+
+		# 2. Action card branch race
+		card_payload = {
+			"action_items": [
+				{
+					"title": "Quote front left control arm replacement",
+					"details": "Torn bushing observed on lift",
+					"category": "Quote / Supplement",
+					"priority": "High",
+					"suggested_action": "add_supplement",
+				}
+			]
+		}
+		first_card = dispatch_board_ai_result(src_card, card_payload)
+		self.assertEqual(first_card["outcome"], "ACTION_CARDS")
+		self.assertEqual(len(first_card["events"]), 1)
+
+		with (
+			patch.object(board_gateways, "_get_event_name_by_idempotency_key", side_effect=_miss_initial_lookup),
+			patch.object(board_gateways, "_publish_board_event") as mock_publish,
+		):
+			raced_card = dispatch_board_ai_result(src_card, card_payload)
+		self.assertEqual(raced_card["outcome"], "ACTION_CARDS")
+		self.assertEqual(raced_card["events"], first_card["events"])
+		self.assertEqual(raced_card["action_items"], first_card["action_items"])
+		mock_publish.assert_not_called()
+
+		self._track_ro_board_artifacts(ro.name)
+
+	def test_reveal_ro_phone_key_rejects_technician_and_allows_advisor(self):
+		"""CH-937: reveal_ro_phone_key enforces Advisor/Manager-only role gate at API boundary."""
+		tech_email = self._create_user_with_roles("board_pk_tech@example.test", ["ISM Technician"])
+		advisor_email = self._create_user_with_roles("board_pk_advisor@example.test", ["ISM Service Advisor"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Board PK Tech",
+				"employee_name": "Board PK Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=tech_emp.name,
+			status="Confirmed",
+		)
+
+		frappe.set_user(tech_email)
+		with self.assertRaises(frappe.PermissionError):
+			board_api.reveal_ro_phone_key(ro.name)
+
+		frappe.set_user(advisor_email)
+		with patch(
+			"ism.portal.phone_key_vault.get_ro_phone_key_for_staff",
+			return_value={"available": False, "repair_order": ro.name},
+		):
+			res = board_api.reveal_ro_phone_key(ro.name)
+		self.assertTrue(res["ok"])
+		self.assertTrue(res["phone_key_feature_installed"])

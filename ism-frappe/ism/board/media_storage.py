@@ -890,13 +890,19 @@ def _extract_media_refs(event_doc_or_name: Any) -> list[dict[str, Any]]:
 	if isinstance(event_doc_or_name, str):
 		if not frappe.db.exists("DocType", "Shop Board Event"):
 			frappe.throw(_("Board event not found."), frappe.PermissionError)
-		raw_refs = frappe.db.get_value("Shop Board Event", event_doc_or_name, "media_refs_json")
-		if raw_refs is None:
+		if not frappe.db.exists("Shop Board Event", event_doc_or_name):
 			frappe.throw(_("Board event not found."), frappe.PermissionError)
+		raw_refs = frappe.db.get_value("Shop Board Event", event_doc_or_name, "media_attachments")
 	elif isinstance(event_doc_or_name, dict):
-		raw_refs = event_doc_or_name.get("media_refs_json") or event_doc_or_name.get("media_refs")
+		raw_refs = (
+			event_doc_or_name.get("media_attachments")
+			or event_doc_or_name.get("media_refs_json")
+			or event_doc_or_name.get("media_refs")
+		)
 	else:
-		raw_refs = getattr(event_doc_or_name, "media_refs_json", None)
+		raw_refs = getattr(event_doc_or_name, "media_attachments", None) or getattr(
+			event_doc_or_name, "media_refs_json", None
+		)
 
 	if not raw_refs:
 		return []

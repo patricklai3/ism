@@ -18,6 +18,7 @@ from ism.api._validation import (
 	parse_json_arg,
 )
 from ism.api.agent_quotes import _get_ro_doc
+from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.api.agent_serializers import (
 	build_agent_envelope,
 	build_alternates_summary,
@@ -412,7 +413,8 @@ def import_tesla_procedure(
 		frappe.throw(_("Procedure data must be a JSON object."), frappe.ValidationError)
 
 	if repair_order:
-		_get_ro_doc(repair_order, ptype="write")
+		ro = _get_ro_doc(repair_order, ptype="write")
+		assert_ro_not_terminal(ro, _("import a Tesla procedure"))
 		frappe.has_permission("Service Package", "create", throw=True)
 		if parsed_data is None and not url and (procedure_title or correction_code):
 			parsed_parts = _coerce_procedure_parts_arg(parts)
@@ -708,6 +710,7 @@ def submit_procurement_orders(
 	clean_ro = optional_str(repair_order, "Repair Order")
 	if clean_ro:
 		ro = _get_ro_doc(clean_ro, ptype="read")
+		assert_ro_not_terminal(ro, _("submit procurement orders"))
 		clean_ro = ro.name
 
 	clean_company = optional_str(company, "Company")

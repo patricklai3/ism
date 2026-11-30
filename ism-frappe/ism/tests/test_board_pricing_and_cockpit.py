@@ -306,3 +306,53 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 		self.assertNotIn(vin, se1["sublabel"])
 		self.assertEqual(se1["vehicle_info"]["display"], expected)
 		self.assertEqual(se1["vehicle_info"]["compact_display"], "Ultra Red Model Y")
+
+	def test_cockpit_paid_in_full_work_completed_ro_balance_zero(self):
+		"""CH-1057: Explicit 0.0 outstanding_amount must not fall back to grand_total in checkout_ready or WIP gauge."""
+		snap = self._sample_snapshot()
+		snap["data"]["active_repair_orders"].extend(
+			[
+				{
+					"name": "RO-PAID-UNRELEASED",
+					"status": "Work Completed",
+					"approval_status": "Approved",
+					"modified": "2026-06-15 10:00:00",
+					"customer": "Cust Paid",
+					"vehicle": "2023 Model 3",
+					"grand_total": 950.0,
+					"outstanding_amount": 0.0,
+					"vehicle_released": 0,
+					"parts_summary": {},
+					"desk_url": "/app/repair-order/RO-PAID-UNRELEASED",
+				},
+				{
+					"name": "RO-NULL-OUTSTANDING",
+					"status": "Work Completed",
+					"approval_status": "Approved",
+					"modified": "2026-06-15 10:05:00",
+					"customer": "Cust Null",
+					"vehicle": "2024 Model Y",
+					"grand_total": 425.0,
+					"outstanding_amount": None,
+					"vehicle_released": 1,
+					"parts_summary": {},
+					"desk_url": "/app/repair-order/RO-NULL-OUTSTANDING",
+				},
+			]
+		)
+
+		view = build_cockpit_view(snap, thread_map={})
+
+		paid_item = next(
+			it for it in view["action_queue"] if it["id"] == "checkout_ready:RO-PAID-UNRELEASED"
+		)
+		self.assertIn("Balance $0.00", paid_item["subtitle"])
+		self.assertNotIn("$950.00", paid_item["subtitle"])
+
+		null_item = next(
+			it for it in view["action_queue"] if it["id"] == "checkout_ready:RO-NULL-OUTSTANDING"
+		)
+		self.assertIn("Balance $425.00", null_item["subtitle"])
+
+		wip_gauge = next(g for g in view["gauges"] if g["key"] == "unbilled_wip")
+		self.assertEqual(wip_gauge["value"], "2 ($425.00)")

@@ -233,6 +233,29 @@ def _parse_fields_opt(raw: Optional[str]) -> Optional[list[str]]:
 	return [col.strip() for col in text.split(",") if col.strip()] or None
 
 
+_FRAPPE_FILTER_OPS = frozenset({
+	"like",
+	"not like",
+	"in",
+	"not in",
+	"between",
+	"is",
+	"timespan",
+	"descendants of",
+	"not descendants of",
+	"ancestors of",
+	"not ancestors of",
+	"previous",
+	"next",
+	"=",
+	"!=",
+	"<",
+	">",
+	"<=",
+	">=",
+})
+
+
 def _split_filter_expr(expr: str) -> list[str]:
 	"""Split a --filter expression on the earliest comparison operator occurrence."""
 	best_idx: Optional[int] = None
@@ -254,8 +277,9 @@ def _split_filter_expr(expr: str) -> list[str]:
 		raise ValueError(f"Invalid --filter syntax '{expr}'. Missing field name.")
 	if best_op == "=" and ":" in rhs:
 		explicit_op, val = rhs.split(":", 1)
-		if explicit_op.strip():
-			return [key, explicit_op.strip(), val.strip()]
+		op_candidate = explicit_op.strip().lower()
+		if op_candidate in _FRAPPE_FILTER_OPS:
+			return [key, op_candidate, val.strip()]
 	return [key, best_op, rhs.strip()]
 
 

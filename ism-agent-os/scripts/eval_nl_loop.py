@@ -676,9 +676,9 @@ def get_scenarios(
 	*,
 	profile: Optional[str] = None,
 	tier: str = "full",
-	skill: Optional[str] = None,
-	wave: Optional[int] = None,
-	ids: Optional[list[str]] = None,
+	skill: str | None = None,
+	wave: int | None = None,
+	ids: list[str] | None = None,
 	relative_dates: bool = False,
 ) -> list[NLScenario]:
 	"""Return filtered blinded NL evaluation scenarios interpolated against manifest."""
@@ -820,7 +820,19 @@ def _collect_scenario_db_checks(
 ) -> None:
 	"""Populate DB and answer verification checks for one scenario."""
 	if manifest is not None:
-		m = manifest
+		base_date = target_date or str(((manifest.get("metadata") or {}).get("target_date")) or "") or None
+		if scenario.profile == "swarm_crunch_day":
+			m = (
+				manifest
+				if "crunch_fifo_loser" in (manifest.get("ros") or {})
+				else _merge_manifest_defaults(manifest, default_offline_crunch_manifest(target_date=base_date))
+			)
+		else:
+			m = (
+				manifest
+				if "unscheduled_ro" in (manifest.get("ros") or {})
+				else _merge_manifest_defaults(manifest, default_offline_eval_manifest(target_date=base_date))
+			)
 	elif scenario.profile == "swarm_crunch_day":
 		m = default_offline_crunch_manifest(target_date=target_date)
 	else:
@@ -1807,6 +1819,10 @@ def score_round(
 	*,
 	profile: Optional[str] = None,
 	tier: str = "full",
+	skill: str | None = None,
+	wave: int | None = None,
+	ids: list[str] | None = None,
+	relative_dates: bool = False,
 ) -> dict[str, Any]:
 	"""Verify DB state and compute Round <N> KPIs across all scenario entries."""
 	if manifest is not None:
@@ -1817,7 +1833,15 @@ def score_round(
 		resolved_manifest = default_offline_eval_manifest(target_date=target_date)
 
 	resolved_date = target_date or str(resolve_manifest_path(resolved_manifest, "metadata.target_date"))
-	all_scenarios = get_scenarios(manifest=resolved_manifest, profile=profile or "all", tier=tier)
+	all_scenarios = get_scenarios(
+		manifest=resolved_manifest,
+		profile=profile or "all",
+		tier=tier,
+		skill=skill,
+		wave=wave,
+		ids=ids,
+		relative_dates=relative_dates,
+	)
 	scenarios_by_id = {s.id: s for s in all_scenarios}
 	scored_results: list[dict[str, Any]] = []
 
@@ -2131,6 +2155,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 			manifest=manifest,
 			profile=profile_arg,
 			tier=tier_arg,
+			skill=skill_arg,
+			wave=wave_arg,
+			ids=ids_list,
+			relative_dates=relative_dates,
 		)
 		_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 		out_path = Path(args.output) if args.output else (_RESULTS_DIR / f"round_{args.round}.json")
@@ -2173,6 +2201,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 				manifest=manifest,
 				profile=profile_arg,
 				tier=tier_arg,
+				skill=skill_arg,
+				wave=wave_arg,
+				ids=ids_list,
+				relative_dates=relative_dates,
 			)
 			_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 			out_path = Path(args.output) if args.output else (_RESULTS_DIR / f"round_{args.round}.json")

@@ -450,6 +450,42 @@ class TestMonitoringTriageAndGauges(unittest.TestCase):
 		self.assertGreaterEqual(view["capacity"]["free_bay_hours"], 8.0)
 		self.assertTrue(any(item.get("dedup_key") == "quote_cold:RO-TZ" for item in view["action_queue"]))
 
+	def test_checkout_ready_and_wip_total_preserve_zero_outstanding(self) -> None:
+		snap = _base_snapshot()
+		snap["data"]["active_repair_orders"] = [
+			{
+				"name": "RO-PAID",
+				"customer": "Cust Paid",
+				"vehicle": "Model 3",
+				"status": "Work Completed",
+				"approval_status": "Approved",
+				"modified": "2026-11-17 09:30:00",
+				"grand_total": 420.0,
+				"outstanding_amount": 0.0,
+				"vehicle_released": 0,
+				"parts_summary": {"all_parts_ready": True},
+				"desk_url": "http://localhost:8000/app/repair-order/RO-PAID",
+			},
+			{
+				"name": "RO-NO-OUT",
+				"customer": "Cust Fallback",
+				"vehicle": "Model Y",
+				"status": "Work Completed",
+				"approval_status": "Approved",
+				"modified": "2026-11-17 09:35:00",
+				"grand_total": 420.0,
+				"vehicle_released": 0,
+				"parts_summary": {"all_parts_ready": True},
+				"desk_url": "http://localhost:8000/app/repair-order/RO-NO-OUT",
+			},
+		]
+		view = build_cockpit_view(snap)
+		cards = {it["dedup_key"]: it for it in view["action_queue"]}
+		self.assertIn("Balance $0.00", cards["checkout_ready:RO-PAID"]["subtitle"])
+		self.assertIn("Balance $420.00", cards["checkout_ready:RO-NO-OUT"]["subtitle"])
+		gauges = {g["key"]: g for g in view["gauges"]}
+		self.assertEqual(gauges["unbilled_wip"]["value"], "2 ($420.00)")
+
 
 class TestCockpitCLI(unittest.TestCase):
 	def test_cli_validation_for_monitoring_commands(self) -> None:

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import frappe
@@ -23,6 +22,8 @@ from ism.booking.contracts import (
 )
 from ism.booking.service import get_booking_boot_config
 from ism.comms.contracts import get_client_ip
+from ism.portal.auth import generate_portal_csrf_token, get_active_portal_session
+from ism.portal.security import safe_json_for_script as _safe_json_for_script
 from ism.utils.web_security import (
 	DEFAULT_SECURITY_HEADERS,
 	apply_page_security_headers,
@@ -39,19 +40,6 @@ _BOOK_ASSET_PATHS: tuple[str, ...] = (
 	"book/state.js",
 	"book/app.js",
 )
-
-
-def _safe_json_for_script(payload: Any) -> str:
-	"""Serialize JSON safely for inline <script type='application/json'> embedding."""
-	return (
-		json.dumps(payload, default=str, ensure_ascii=False)
-		.replace("</", "<\\/")
-		.replace("<", "\\u003c")
-		.replace(">", "\\u003e")
-		.replace("&", "\\u0026")
-		.replace("\u2028", "\\u2028")
-		.replace("\u2029", "\\u2029")
-	)
 
 
 def _compute_asset_version() -> str:
@@ -111,7 +99,11 @@ def get_context(context):
 
 	csrf_token = ""
 	try:
-		csrf_token = frappe.sessions.get_csrf_token() or ""
+		csrf_token = (
+			generate_portal_csrf_token(get_active_portal_session(touch=False))
+			if frappe.session.user == "Guest"
+			else (frappe.sessions.get_csrf_token() or "")
+		)
 	except Exception:
 		csrf_token = ""
 

@@ -444,3 +444,78 @@ class TestAuthAndRoles(ISMTestCase):
 		finally:
 			frappe.db.set_value("Employee", emp.name, "status", "Active", update_modified=False)
 
+	def test_ch1038_realtime_recipients_and_shop_action_item_query_exclude_inactive_and_cancelled(self):
+		"""CH-1038: Realtime recipients exclude inactive employees & cancelled SEs; SAI query excludes cancelled SEs."""
+		from ism.permissions import (
+			get_realtime_recipients_for_ro,
+			get_realtime_recipients_for_schedule_entry,
+		)
+
+		frappe.set_user("Administrator")
+		tech_user = self._create_test_user("ch1038_tech", "ISM Technician")
+		emp = frappe.get_doc({
+			"doctype": "Employee",
+			"first_name": "CH1038Tech",
+			"employee_name": "CH1038Tech",
+			"status": "Active",
+			"designation": "Technician",
+			"company": self.get_manifest().company,
+			"gender": "Male",
+			"date_of_birth": "1990-01-01",
+			"date_of_joining": "2020-01-01",
+			"user_id": tech_user,
+		}).insert(ignore_permissions=True)
+		self.track(emp)
+
+		ro = self._make_ro(
+			[{"service_title": "CH-1038 Brake Service", "status": "Approved", "labor_hours": 1.0, "labor_rate": 140.0}],
+			status="Authorized - In Progress",
+			approval_status="Approved",
+		)
+		se = self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=emp.name,
+			status="Confirmed",
+		)
+		sai = frappe.get_doc({
+			"doctype": "Shop Action Item",
+			"title": "CH-1038 SE Action Item",
+			"category": "General",
+			"priority": "Medium",
+			"status": "Open",
+			"reference_doctype": "Schedule Entry",
+			"reference_name": se.name,
+			"reported_by": "Administrator",
+		}).insert(ignore_permissions=True)
+		self.track(sai)
+
+		# Baseline: active employee + confirmed SE receives realtime events and sees SAI.
+		self.assertIn(tech_user, get_realtime_recipients_for_ro(ro.name))
+		self.assertIn(tech_user, get_realtime_recipients_for_schedule_entry(se.name))
+		frappe.set_user(tech_user)
+		self.assertEqual(frappe.get_list("Shop Action Item", filters={"name": sai.name}, pluck="name"), [sai.name])
+
+		try:
+			# (1) Inactive employee must not receive realtime events for RO or SE.
+			frappe.set_user("Administrator")
+			frappe.db.set_value("Employee", emp.name, "status", "Left", update_modified=False)
+			self.assertNotIn(tech_user, get_realtime_recipients_for_ro(ro.name))
+			self.assertNotIn(tech_user, get_realtime_recipients_for_schedule_entry(se.name))
+			frappe.db.set_value("Employee", emp.name, "status", "Active", update_modified=False)
+
+			# (2) & (3) Cancelled / No Show SE must not deliver realtime events or leak SAI in permission_query_conditions.
+			for inactive_status in ("Cancelled", "No Show"):
+				frappe.set_user("Administrator")
+				frappe.db.set_value("Schedule Entry", se.name, "status", inactive_status, update_modified=False)
+				self.assertNotIn(tech_user, get_realtime_recipients_for_schedule_entry(se.name))
+				frappe.set_user(tech_user)
+				self.assertEqual(
+					frappe.get_list("Shop Action Item", filters={"name": sai.name}, pluck="name"),
+					[],
+				)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value("Employee", emp.name, "status", "Active", update_modified=False)
+			frappe.db.set_value("Schedule Entry", se.name, "status", "Confirmed", update_modified=False)
+
+

@@ -991,5 +991,57 @@ Parts: 1107681-00-A
 		finally:
 			frappe.set_user("Administrator")
 
+	def test_ch477_import_tesla_procedure_rejects_closed_cancelled_or_billed_ro(self):
+		"""CH-477: import_tesla_procedure rejects immutable ROs before _upsert_service_package."""
+		cust = self.create_test_customer(f"{TEST_PREFIX}CH477Owner")
+		veh = self.create_test_vehicle(
+			vin="5YJ3E1EA1RF477001",
+			customer=cust.name,
+			license_plate="CH477-01",
+			model="Model 3",
+			model_year="2024",
+		)
+		proc_payload = {
+			"title": "CH477 Guarded Brake Inspection",
+			"correction_code": "33010477",
+			"frt": 0.5,
+		}
+
+		for blocked_status in ("Billed / Paid", "Closed / Released", "Cancelled"):
+			ro = self.create_test_repair_order(customer=cust.name, vehicle=veh.name)
+			frappe.db.set_value("Repair Order", ro.name, "status", blocked_status, update_modified=False)
+			with patch.object(tesla_api, "_upsert_service_package") as upsert_mock:
+				with self.assertRaises(frappe.ValidationError):
+					import_tesla_procedure(repair_order=ro.name, data=proc_payload)
+				upsert_mock.assert_not_called()
+
+		# Cancelled docstatus == 2
+		ro_cancelled = self.create_test_repair_order(customer=cust.name, vehicle=veh.name)
+		frappe.db.set_value("Repair Order", ro_cancelled.name, "docstatus", 2, update_modified=False)
+		with patch.object(tesla_api, "_upsert_service_package") as upsert_mock:
+			with self.assertRaises(frappe.ValidationError):
+				import_tesla_procedure(repair_order=ro_cancelled.name, data=proc_payload)
+			upsert_mock.assert_not_called()
+
+		# Linked submitted Sales Invoice even on open RO status
+		ro_invoiced = self.create_test_repair_order(
+			customer=cust.name,
+			vehicle=veh.name,
+		)
+		item = self.get_or_create_test_item()
+		si = frappe.get_doc({
+			"doctype": "Sales Invoice",
+			"customer": cust.name,
+			"company": ro_invoiced.company,
+			"items": [{"item_code": item, "qty": 1, "rate": 100.0}],
+		}).insert(ignore_permissions=True)
+		si.submit()
+		self.track(si)
+		frappe.db.set_value("Repair Order", ro_invoiced.name, "sales_invoice", si.name, update_modified=False)
+		with patch.object(tesla_api, "_upsert_service_package") as upsert_mock:
+			with self.assertRaises(frappe.ValidationError):
+				import_tesla_procedure(repair_order=ro_invoiced.name, data=proc_payload)
+			upsert_mock.assert_not_called()
+
 
 

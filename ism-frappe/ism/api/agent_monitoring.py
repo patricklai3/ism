@@ -408,26 +408,61 @@ def get_cockpit_snapshot(
 
 	leave_conflicts: list[dict[str, Any]] = []
 	try:
-		today_raw_entries = [
-			e for e in raw_entries if str(e.get("scheduled_date") or "") == target_date and e.get("assigned_technician")
+		carryover_entries = frappe.get_list(
+			"Schedule Entry",
+			filters={
+				"scheduled_date": ["<", target_date],
+				"completion_date": [">=", target_date],
+				"status": ["not in", ["Cancelled", "No Show", "Completed"]],
+				"assigned_technician": ["is", "set"],
+			},
+			fields=[
+				"name",
+				"status",
+				"scheduled_date",
+				"scheduled_time",
+				"estimated_duration",
+				"completion_date",
+				"repair_order",
+				"assigned_technician",
+				*(["assignment_locked"] if frappe.db.has_column("Schedule Entry", "assignment_locked") else []),
+			],
+			order_by="scheduled_date asc, scheduled_time asc",
+			limit_page_length=0,
+		)
+		conflict_entries = [
+			*carryover_entries,
+			*(e for e in raw_entries if e.get("assigned_technician")),
 		]
-		if today_raw_entries and raw_profiles:
+		if conflict_entries and raw_profiles:
 			emp_ids = sorted(raw_profiles.keys())
+			min_conflict_date = min(
+				[target_date]
+				+ [str(e.get("scheduled_date")) for e in conflict_entries if e.get("scheduled_date")]
+			)
 			max_conflict_date = max(
 				[target_date, next_open_date]
-				+ [str(e.get("completion_date")) for e in today_raw_entries if e.get("completion_date")]
+				+ [
+					str(e.get("completion_date") or e.get("scheduled_date"))
+					for e in conflict_entries
+					if e.get("completion_date") or e.get("scheduled_date")
+				]
 			)
-			leaves_by_emp = fetch_leaves_with_period(emp_ids, target_date, max_conflict_date)
+			leaves_by_emp = fetch_leaves_with_period(emp_ids, min_conflict_date, max_conflict_date)
 			if leaves_by_emp:
-				is_holiday_fn = build_holiday_checker(settings.get("holiday_list"), target_date)
+				is_holiday_fn = build_holiday_checker(settings.get("holiday_list"), min_conflict_date)
 				leave_conflicts = detect_leave_conflicts_for_entries(
-					today_raw_entries,
+					conflict_entries,
 					profiles=raw_profiles,
 					leaves_by_emp=leaves_by_emp,
 					settings=settings,
 					is_holiday_fn=is_holiday_fn,
 				)
 	except Exception:
+		frappe.log_error(
+			title="Cockpit Snapshot Leave Conflict Detection Failed",
+			message=frappe.get_traceback(),
+		)
 		leave_conflicts = []
 
 	active_ros_raw = frappe.get_list(
@@ -550,10 +585,14 @@ def get_cockpit_snapshot(
 			"Schedule Entry",
 			filters={
 				"repair_order": ["in", active_ro_names],
-				"scheduled_date": [">=", target_date],
 				"status": ["not in", ["Cancelled", "No Show", "Completed"]],
 			},
+			or_filters={
+				"scheduled_date": [">=", target_date],
+				"completion_date": [">=", target_date],
+			},
 			fields=["repair_order"],
+			limit_page_length=0,
 		):
 			if row.get("repair_order"):
 				ro_has_future_booking.add(row["repair_order"])

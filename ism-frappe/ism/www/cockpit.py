@@ -5,13 +5,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 import frappe
 from frappe import _
 
+from ism.portal.security import safe_json_for_script as _safe_json_for_script
 from ism.utils.web_security import apply_page_security_headers, compute_asset_version
 
 no_cache = 1
@@ -32,16 +32,6 @@ ALLOWED_COCKPIT_ROLES: frozenset[str] = frozenset(
 )
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _safe_json_for_script(payload: Any) -> str:
-	"""Serialize JSON safely for inline <script> embedding."""
-	return (
-		json.dumps(payload, default=str, ensure_ascii=False)
-		.replace("<", "\\u003c")
-		.replace(">", "\\u003e")
-		.replace("&", "\\u0026")
-	)
 
 
 def _sanitize_date(raw: Any) -> str:

@@ -726,9 +726,12 @@ def update_job_status(
 
 	parts_deficit: List[Any] = []
 	if action_key == "park":
-		if odometer_out is not None and not (isinstance(odometer_out, str) and not odometer_out.strip()):
-			ro.odometer_out = require_int(odometer_out, "Odometer Out", min_val=0)
-		ro.park_vehicle()
+		parsed_odo = (
+			require_int(odometer_out, "Odometer Out", min_val=0)
+			if odometer_out is not None and not (isinstance(odometer_out, str) and not odometer_out.strip())
+			else None
+		)
+		ro.park_vehicle(odometer_out=parsed_odo)
 		ro.reload()
 		if notes_str:
 			ro.add_comment("Comment", notes_str)

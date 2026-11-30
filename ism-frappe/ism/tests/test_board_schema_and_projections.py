@@ -822,3 +822,57 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		)
 		db_blocked_since = frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since")
 		self.assertEqual(str(db_blocked_since)[:19], str(earlier_blocked_since)[:19])
+
+	def test_recompute_thread_projection_uses_locking_reads_after_for_update(self):
+		"""CH-1016: After FOR UPDATE on thread, read events and Repair Order with LOCK IN SHARE MODE."""
+		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
+		thread_key = ensure_thread_for_ro(ro.name)
+		self.track("Shop Board Thread", thread_key)
+
+		ev = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": thread_key,
+				"repair_order": ro.name,
+				"payload_type": "ACTION_CARD",
+				"resolution_state": "PENDING",
+				"body_text": "Verify brake line torque",
+				"event_timestamp": now_datetime(),
+			}
+		)
+		ev.insert(ignore_permissions=True)
+		self.track("Shop Board Event", ev.name)
+
+		real_sql = frappe.db.sql
+		ordered_queries: list[str] = []
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if isinstance(query, str):
+				q_upper = query.upper()
+				if "FOR UPDATE" in q_upper or "LOCK IN SHARE MODE" in q_upper:
+					ordered_queries.append(query)
+			return real_sql(query, values, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=_spy_sql):
+			projection = recompute_thread_projection(thread_key, publish=False)
+
+		self.assertEqual(projection["open_action_count"], 1)
+		self.assertEqual(projection["board_status"], "NEEDS_ACTION")
+		self.assertEqual(projection["last_event_preview"], "Verify brake line torque")
+
+		self.assertGreaterEqual(len(ordered_queries), 4)
+		thread_lock_q = ordered_queries[0]
+		self.assertIn("tabShop Board Thread", thread_lock_q)
+		self.assertIn("FOR UPDATE", thread_lock_q.upper())
+		self.assertIn("repair_order", thread_lock_q.lower())
+		self.assertIn("title", thread_lock_q.lower())
+
+		share_queries = ordered_queries[1:]
+		event_share_queries = [
+			q for q in share_queries if "tabShop Board Event" in q and "LOCK IN SHARE MODE" in q.upper()
+		]
+		ro_share_queries = [
+			q for q in share_queries if "tabRepair Order" in q and "LOCK IN SHARE MODE" in q.upper()
+		]
+		self.assertGreaterEqual(len(event_share_queries), 2)
+		self.assertGreaterEqual(len(ro_share_queries), 1)

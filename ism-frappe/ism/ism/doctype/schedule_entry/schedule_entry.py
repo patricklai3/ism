@@ -395,10 +395,10 @@ class ScheduleEntry(Document):
 				frappe.ValidationError,
 			)
 
-		from ism.api.scheduling import check_bay_availability
+		from ism.api.scheduling import _check_bay_availability
 
 		duration = self.estimated_duration or 60
-		is_available = check_bay_availability(
+		is_available = _check_bay_availability(
 			service_bay=self.service_bay,
 			date=str(self.scheduled_date),
 			start_time=self.scheduled_time,
@@ -461,7 +461,7 @@ class ScheduleEntry(Document):
 		):
 			return
 
-		from ism.api.technician_availability import get_technician_pool_availability
+		from ism.api.technician_availability import _get_technician_pool_availability
 		from ism.utils.demo_mode import is_demo_mode
 
 		settings = get_shop_settings()
@@ -485,7 +485,7 @@ class ScheduleEntry(Document):
 		req_skills = self._resolve_required_skills_for_pool()
 		if req_skills and not frappe.db.exists("Technician Profile", {"is_active": 1}):
 			req_skills = []
-		pool = get_technician_pool_availability(
+		pool = _get_technician_pool_availability(
 			date=str(self.scheduled_date),
 			start_time=self.scheduled_time,
 			duration_minutes=self.estimated_duration or 60,
@@ -583,9 +583,9 @@ class ScheduleEntry(Document):
 		):
 			return
 
-		from ism.api.technician_availability import check_technician_availability
+		from ism.api.technician_availability import _check_technician_availability
 
-		check = check_technician_availability(
+		check = _check_technician_availability(
 			employee=self.assigned_technician,
 			date=str(self.scheduled_date),
 			start_time=self.scheduled_time,

@@ -471,8 +471,9 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 		healthy_conn = _HealthyConn()
 		tx._pool[key] = [healthy_conn, dead_conn]  # type: ignore[list-item]
 
-		acquired = tx._acquire_connection("http", "localhost", 8000)
+		acquired, reused = tx._acquire_connection("http", "localhost", 8000)
 		self.assertIs(acquired, healthy_conn)
+		self.assertTrue(reused)
 		self.assertTrue(dead_conn.closed)
 
 		with patch.object(tx, "_acquire_connection", side_effect=OSError("socket init failed")):
@@ -480,6 +481,94 @@ class TestIsmAgentClientAndTransport(unittest.TestCase):
 				with self.assertRaises(IsmApiError) as ctx:
 					tx.request_json("http://localhost:8000/api/method/ping", "GET")
 		self.assertEqual(ctx.exception.status_code, 503)
+
+	def test_request_json_retry_policy_respects_idempotency_and_reused_sockets(self) -> None:
+		import socket
+
+		tx = transport_mod.FrappeTransport(IsmConfig(url="http://localhost:8000", api_key="k", api_secret="s", timeout=5.0))
+
+		class _FakeResp:
+			status, will_close = 200, True
+
+			def read(self) -> bytes:
+				return b'{"ok": true}'
+
+			def getheader(self, _name: str) -> str:
+				return "close"
+
+		class _FakeConn:
+			def __init__(self, *, fail_disconnect: bool = False) -> None:
+				self.fail_disconnect = fail_disconnect
+				self.closed = False
+
+			def request(self, *_args: object, **_kwargs: object) -> None:
+				return None
+
+			def getresponse(self) -> _FakeResp:
+				if self.fail_disconnect:
+					raise http.client.RemoteDisconnected("closed")
+				return _FakeResp()
+
+			def close(self) -> None:
+				self.closed = True
+
+		with patch.object(transport_mod.urllib.request, "urlopen", transport_mod._DEFAULT_URLOPEN):
+			# 1. Option A: mutating POST/PUT NEVER retry on disconnect (fresh OR reused socket)
+			for verb, reused in (("POST", False), ("PUT", False), ("POST", True), ("PUT", True)):
+				conns = [(_FakeConn(fail_disconnect=True), reused), (_FakeConn(), False)]
+				with patch.object(tx, "_acquire_connection", side_effect=conns) as acq, self.assertRaises(IsmApiError) as ctx:
+					tx.request_json("http://localhost:8000/api/resource/Item", verb, {"a": 1})
+				self.assertEqual(ctx.exception.status_code, 503)
+				self.assertEqual(acq.call_count, 1)
+
+			# 2. GET/HEAD/OPTIONS and explicitly retryable=True POST retry once on disconnect
+			for verb, retryable in (("GET", None), ("HEAD", None), ("OPTIONS", None), ("POST", True)):
+				conns_safe = [(_FakeConn(fail_disconnect=True), False), (_FakeConn(), False)]
+				with patch.object(tx, "_acquire_connection", side_effect=conns_safe) as acq:
+					res = tx.request_json(
+						"http://localhost:8000/api/method/read_only",
+						verb,
+						{"a": 1} if verb == "POST" else None,
+						retryable=retryable,
+					)
+				self.assertEqual(res, {"ok": True})
+				self.assertEqual(acq.call_count, 2)
+
+		# 3. Pre-send stale EOF socket eviction in _acquire_connection via select()
+		sock_a, sock_b = socket.socketpair()
+		try:
+			sock_b.close()
+			stale_conn = http.client.HTTPConnection("localhost", 8000, timeout=5.0)
+			stale_conn.sock = sock_a
+			tx._pool[("http", "localhost", 8000)] = [stale_conn]
+			fresh_conn, was_reused = tx._acquire_connection("http", "localhost", 8000)
+			self.assertIsNot(fresh_conn, stale_conn)
+			self.assertFalse(was_reused)
+		finally:
+			sock_a.close()
+
+		# 4. Non-pooled urlopen path + client read-only / idempotency_key retry wiring
+		client = IsmAgentClient(IsmConfig(url="http://localhost:8000", api_key="k", api_secret="s", timeout=5.0))
+		with (
+			patch.object(transport_mod.urllib.request, "urlopen", side_effect=http.client.RemoteDisconnected("closed")) as mock_open,
+			self.assertRaises(IsmApiError) as ctx,
+		):
+			client.post_board_capture(repair_order="RO-1", text="hi")
+		self.assertEqual(ctx.exception.status_code, 503)
+		self.assertEqual(mock_open.call_count, 1)
+
+		for fn in (
+			lambda: client.get_vehicle_generation_catalog(),
+			lambda: client.list_board_threads(),
+			lambda: client.post_board_capture(repair_order="RO-1", text="hi", idempotency_key="k1"),
+		):
+			with patch.object(
+				transport_mod.urllib.request,
+				"urlopen",
+				side_effect=[http.client.RemoteDisconnected("closed"), _FakeHttpResponse({"message": {"ok": True}})],
+			) as mock_open:
+				self.assertEqual(fn(), {"ok": True})
+			self.assertEqual(mock_open.call_count, 2)
 
 
 class TestCli(unittest.TestCase):
@@ -1810,7 +1899,7 @@ class TestCli(unittest.TestCase):
 		client = IsmAgentClient(IsmConfig(url="http://localhost:8000", api_key="k", api_secret="s"))
 		with patch.object(client, "call_method", return_value={"Model Y": []}) as mock_call:
 			client.get_vehicle_generation_catalog(model="Model Y")
-		mock_call.assert_called_once_with("ism.api.tesla.get_vehicle_generation_catalog", {"model": "Model Y"})
+		mock_call.assert_called_once_with("ism.api.tesla.get_vehicle_generation_catalog", {"model": "Model Y"}, retryable=True)
 
 		# Read-only classification & dry-run schema include generation
 		self.assertIn("tesla-generations", READ_ONLY_COMMANDS)
@@ -2057,6 +2146,62 @@ class BinLocationClientAndCliTests(unittest.TestCase):
 		self.assertEqual(mock_client.check_parts_stock.call_args.kwargs["bin_location"], "A2-03")
 		self.assertEqual(mock_client.receive_purchase_order.call_args.kwargs["bin_allocations"], {"P1": "A2-03"})
 		self.assertEqual(mock_client.create_purchase_invoice.call_args.kwargs["bin_location"], "A2-03")
+
+	def test_split_filter_expr_colon_values_and_allowlist(self) -> None:
+		from tools.cli_parsing import _split_filter_expr
+
+		# Colon-containing values (times, timestamps, URLs) must not split on ':'
+		self.assertEqual(_split_filter_expr("scheduled_start=10:00:00"), ["scheduled_start", "=", "10:00:00"])
+		self.assertEqual(
+			_split_filter_expr("modified=2026-11-17 09:30:00"),
+			["modified", "=", "2026-11-17 09:30:00"],
+		)
+		self.assertEqual(
+			_split_filter_expr("url=https://example.com:8443/path"),
+			["url", "=", "https://example.com:8443/path"],
+		)
+		# Valid Frappe operators (case-insensitive) still split as explicit operators
+		self.assertEqual(_split_filter_expr("service_bay=like:%Bay%"), ["service_bay", "like", "%Bay%"])
+		self.assertEqual(_split_filter_expr("status=not in:Cancelled,Closed"), ["status", "not in", "Cancelled,Closed"])
+		self.assertEqual(_split_filter_expr("name=LIKE:%Bay%"), ["name", "like", "%Bay%"])
+
+	def test_collect_job_keys_nested_entity_prefixes(self) -> None:
+		from tools.cli_commands import _collect_job_keys
+
+		# Nested repair_order/quote on book/reschedule must keep RO prefix
+		book_res = {
+			"data": {
+				"appointment": {"name": "SE-001"},
+				"repair_order": {"name": "RO-2026-001"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("book", argparse.Namespace(), book_res),
+			["SE:SE-001", "RO:RO-2026-001"],
+		)
+
+		reschedule_custom_ro = {
+			"data": {
+				"schedule_entry": {"name": "SE-002"},
+				"repair_order": {"name": "CUSTOM-RO-1"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("reschedule", argparse.Namespace(), reschedule_custom_ro),
+			["RO:CUSTOM-RO-1", "SE:SE-002"],
+		)
+
+		# Nested appointment/schedule_entry without SE- prefix on quote must keep SE prefix
+		quote_nested_appt = {
+			"data": {
+				"quote": {"name": "RO-2026-002"},
+				"appointment": {"name": "APPT-001"},
+			}
+		}
+		self.assertEqual(
+			_collect_job_keys("quote", argparse.Namespace(), quote_nested_appt),
+			["RO:RO-2026-002", "SE:APPT-001"],
+		)
 
 
 if __name__ == "__main__":

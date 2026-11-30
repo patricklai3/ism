@@ -172,6 +172,8 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		return email
 
 	def _attach_request(self, cookie_value: str | None = None, ip: str = "198.51.100.88") -> CookieManager:
+		from ism.portal.auth import generate_portal_csrf_token
+
 		cm = CookieManager()
 		frappe.local.cookie_manager = cm
 		frappe.local.request_ip = ip
@@ -179,9 +181,14 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		frappe.local.request = SimpleNamespace(
 			cookies=cookies,
 			remote_addr=ip,
-			headers={"User-Agent": "ISM-Test-Agent"},
+			headers={
+				"User-Agent": "ISM-Test-Agent",
+				"Origin": "https://portal.example.test",
+				"X-Frappe-CSRF-Token": generate_portal_csrf_token(),
+			},
 			scheme="https",
 			host="portal.example.test",
+			method="POST",
 			path="/api/method/ism.api.portal",
 			environ={},
 		)

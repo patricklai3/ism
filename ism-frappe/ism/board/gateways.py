@@ -194,6 +194,29 @@ def _insert_board_event(
 	return doc
 
 
+def _get_event_name_by_idempotency_key(
+	idempotency_key: str, *, lock_in_share_mode: bool = False
+) -> str | None:
+	if lock_in_share_mode:
+		rows = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabShop Board Event`
+			WHERE `idempotency_key` = %s
+			LIMIT 1
+			LOCK IN SHARE MODE
+			""",
+			(idempotency_key,),
+			as_dict=True,
+		)
+		return rows[0]["name"] if rows else None
+	return frappe.db.get_value(
+		"Shop Board Event",
+		{"idempotency_key": idempotency_key},
+		"name",
+	)
+
+
 def _publish_board_event(event_doc: Any) -> None:
 	payload = {
 		"name": event_doc.name,
@@ -246,33 +269,36 @@ def dispatch_board_ai_result(source_event: Any, ai_result: dict[str, Any]) -> di
 		# 1. Plain natural-language AI follow-up question in chat (zero custom clarification card UI)
 		if followup_question and not action_items:
 			followup_idem = f"followup:{source_event.name}"
-			existing_name = frappe.db.get_value(
-				"Shop Board Event",
-				{"idempotency_key": followup_idem},
-				"name",
-			)
+			existing_name = _get_event_name_by_idempotency_key(followup_idem)
 			if existing_name:
-				ev = frappe.get_doc("Shop Board Event", existing_name)
+				ev_name = existing_name
 			else:
-				ev = _insert_board_event(
-					thread_key=thread_key,
-					thread_type=thread_type,
-					repair_order=ro_name,
-					actor_type="AI",
-					payload_type="TEXT",
-					target_role="TECH",
-					body_text=followup_question,
-					parent_event=source_event.name,
-					resolution_state="NONE",
-					idempotency_key=followup_idem,
-					ai_status="NONE",
-				)
-				_publish_board_event(ev)
+				try:
+					ev = _insert_board_event(
+						thread_key=thread_key,
+						thread_type=thread_type,
+						repair_order=ro_name,
+						actor_type="AI",
+						payload_type="TEXT",
+						target_role="TECH",
+						body_text=followup_question,
+						parent_event=source_event.name,
+						resolution_state="NONE",
+						idempotency_key=followup_idem,
+						ai_status="NONE",
+					)
+				except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
+					ev_name = _get_event_name_by_idempotency_key(followup_idem, lock_in_share_mode=True)
+					if not ev_name:
+						raise
+				else:
+					ev_name = ev.name
+					_publish_board_event(ev)
 
 			projection = recompute_thread_projection(thread_key, publish=True)
 			return {
 				"outcome": "FOLLOWUP_QUESTION",
-				"events": [ev.name],
+				"events": [ev_name],
 				"action_items": [],
 				"projection": projection,
 			}
@@ -384,33 +410,36 @@ def dispatch_board_ai_result(source_event: Any, ai_result: dict[str, Any]) -> di
 			)
 
 			card_idem = f"action_card:{sai_name}"
-			existing_card = frappe.db.get_value(
-				"Shop Board Event",
-				{"idempotency_key": card_idem},
-				"name",
-			)
+			existing_card = _get_event_name_by_idempotency_key(card_idem)
 			if existing_card:
-				card_ev = frappe.get_doc("Shop Board Event", existing_card)
+				card_ev_name = existing_card
 			else:
-				card_ev = _insert_board_event(
-					thread_key=thread_key,
-					thread_type=thread_type,
-					repair_order=ro_name,
-					actor_type="AI",
-					payload_type="ACTION_CARD",
-					target_role="MANAGER",
-					body_text=title,
-					action_item=sai_name,
-					card_schema=card_schema,
-					metadata={"action_item": sai_name, "repair_order": ro_name},
-					resolution_state="PENDING",
-					parent_event=source_event.name,
-					idempotency_key=card_idem,
-					ai_status="NONE",
-				)
-				_publish_board_event(card_ev)
+				try:
+					card_ev = _insert_board_event(
+						thread_key=thread_key,
+						thread_type=thread_type,
+						repair_order=ro_name,
+						actor_type="AI",
+						payload_type="ACTION_CARD",
+						target_role="MANAGER",
+						body_text=title,
+						action_item=sai_name,
+						card_schema=card_schema,
+						metadata={"action_item": sai_name, "repair_order": ro_name},
+						resolution_state="PENDING",
+						parent_event=source_event.name,
+						idempotency_key=card_idem,
+						ai_status="NONE",
+					)
+				except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
+					card_ev_name = _get_event_name_by_idempotency_key(card_idem, lock_in_share_mode=True)
+					if not card_ev_name:
+						raise
+				else:
+					card_ev_name = card_ev.name
+					_publish_board_event(card_ev)
 
-			created_events.append(card_ev.name)
+			created_events.append(card_ev_name)
 
 		projection = recompute_thread_projection(thread_key, publish=True)
 		return {
