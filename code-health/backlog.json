@@ -27315,7 +27315,7 @@
       "line_hint": 249,
       "symbol": "resolve_action_item",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-26T13:06:55Z",
@@ -27326,7 +27326,13 @@
       "evidence": "shop_action_item.json grants ISM Technician write=1 and create=1. Unlike update_board_action_card (board.py:1017 -> gateways.py:431), resolve_action_item (shop_action_item.py:249-261) and ShopActionItem.resolve (L71-98) only check has_permission('Shop Action Item', 'write') with no manager-role check and no assert_can_access_ro check, allowing any technician to resolve any Shop Action Item on any RO and silently mark linked manager ACTION_CARDs RESOLVED. Additionally, create_shop_action_item (L197-226) matches existing open items by dedup_key alone and overwrites their fields without checking access to the existing item's linked RO. [Verifier correction: hooks.py:142 shop_action_item_has_permission blocks cross-RO IDOR on unassigned ROs, but allows assigned ISM Technician write access on visible/terminal ROs to call resolve_action_item (silently resolving manager-only linked ACTION_CARDs) or overwrite open Board AI items via dedup_key.]",
       "proposed_fix": "Enforce manager/advisor role gating (or remove write=1 for ISM Technician on Shop Action Item) on resolve_action_item and ShopActionItem.resolve, and validate caller access to the existing item's reference_doctype/reference_name before updating a dedup_key-matched record in create_shop_action_item.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-30T13:26:50Z",
+          "text": "Approved Option A (ptype-aware write gating in shop_action_item_has_permission + manager gating for RO/SE/board/non-Manual items in shop_action_item.py + dedup_key existing-reference permission check; preserves standalone Manual tech self-service)"
+        }
+      ],
+      "updated_at": "2026-11-30T13:26:50Z"
     },
     {
       "id": "CH-934",
@@ -27795,7 +27801,7 @@
       "line_hint": 182,
       "symbol": "get_item_procurement_info",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-26T13:19:56Z",
@@ -27806,7 +27812,13 @@
       "evidence": "get_item_procurement_info (parts_procurement.py:182-217) and get_repair_order_procurement_data (L221-322) return wholesale purchase cost and supplier lists via frappe.get_all; search_service_packages (parts_catalog.py:1255-1363) returns hourly_rate/service_rate and get_component_alternates (L1058-1200) returns rate to ISM Technician; quick_create_part and quick_create_service_package return pricing/pkg.as_dict() on existing records.",
       "proposed_fix": "Block isolated ISM Technician and require Supplier/Purchase Order read on procurement info endpoints; strip pricing/cost fields for isolated ISM Technician in search_service_packages and get_component_alternates; require create/write permission upfront in quick_create_part and quick_create_service_package; add ISM Technician negative-auth tests.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_parts_management,ism.tests.test_bookable_catalog",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-30T13:26:50Z",
+          "text": "Approved Option A (block is_technician_scoped_user + require Supplier/Purchase Order read on procurement info endpoints; strip pricing fields for isolated technicians in search_service_packages and get_component_alternates; enforce upfront tech block + create/write perms in quick_create_part/quick_create_service_package)"
+        }
+      ],
+      "updated_at": "2026-11-30T13:26:50Z"
     },
     {
       "id": "CH-951",
@@ -29701,7 +29713,7 @@
       "line_hint": 1459,
       "symbol": "allocate_schedule_entry",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-11-27T18:37:00Z",
@@ -29712,7 +29724,13 @@
       "evidence": "Verified at api/scheduling.py:1016-1025,1195,1458-1462,1583-1611: L1195 loads doc before locking; _acquire_canonical_allocation_locks (called only when should_auto_assign is True at L1458, skipped on manual-override updates) selects only name from tabSchedule Entry ... FOR UPDATE without refreshing doc or doc._original_modified, so doc.save() at L1611 checks modified against a stale REPEATABLE READ snapshot and can overwrite concurrent check-in (repair_order, assignment_locked=1) or status transitions.",
       "proposed_fix": "Acquire and return SELECT * FROM `tabSchedule Entry` WHERE name = %s FOR UPDATE on all is_update paths (both auto-assign and manual override), refresh doc.update(locked_row) and doc._original_modified = locked_row.get('modified'), re-evaluate status/RO/lock invariants, and add bounded ER_CHECKREAD (1020) retry matching reschedule_self_serve_appointment.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_ro_scheduling_e2e,ism.tests.test_scheduling_capacity,ism.ism.doctype.schedule_entry.test_schedule_entry",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-11-30T13:26:49Z",
+          "text": "Approved Option A (lock-first SELECT * FOR UPDATE on all is_update paths, doc refresh + _original_modified, status/RO/assignment_locked invariants, guarded 2-attempt ER_CHECKREAD 1020 retry)"
+        }
+      ],
+      "updated_at": "2026-11-30T13:26:49Z"
     },
     {
       "id": "CH-1020",
