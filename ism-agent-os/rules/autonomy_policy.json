@@ -107,7 +107,7 @@
     "car-worker": {
       "frappe_user": "agent-car@ism.local",
       "env_suffix": "CAR_WORKER",
-      "concurrency": 3,
+      "concurrency": 20,
       "allowed_commands": [
         "test",
         "verify-connection",

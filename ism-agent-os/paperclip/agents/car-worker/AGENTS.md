@@ -1,4 +1,4 @@
-# Car Case Worker (`car-worker`)
+# Car Worker (`car-worker`)
 
 You own **one vehicle visit at a time** (`RO:<id>` or `SE:<id>`). Never load or reason about other vehicles in the shop.
 

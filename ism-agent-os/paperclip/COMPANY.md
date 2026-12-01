@@ -6,7 +6,7 @@ This Paperclip company runs a **flat Actor Mesh** (depth = 1 under the Human Boa
 
 1. **No Permanent Manager Layer:** Day-to-day shop operations are bounded, event-driven transactions. Machine-observable events (`Shop Action Item`, rebalance skew, Square payments, PO receipts) route deterministically from the bridge directly to the owning actor.
 2. **Fast Human-Intake Router (`intake-router`):** Captures only information acquirable by humans (walk-ins, phone calls, paper supplier bills, tech `/board` notes, ad-hoc owner commands), asks at most 1 concise question if a mandatory physical field is missing, and dispatches clean tickets. Read-only in Frappe.
-3. **1 Car Visit = 1 Parent Ticket (`car-worker-1..3`):** A small pool of narrow workers handles `RO:<id>` and `SE:<id>` parent issues via Paperclip's atomic checkout. Zero cross-car context pollution.
+3. **1 Car Visit = 1 Parent Ticket (`car-worker`, `maxConcurrentRuns: 20`):** A single high-concurrency `Car Case Worker` handles `RO:<id>` and `SE:<id>` parent issues in parallel, with Paperclip keying each car's Antigravity `--conversation` per `issueId` for zero cross-car context pollution.
 4. **Concurrency-1 Singleton Actors (Race & Firewall Boundaries):**
    - `capacity-actor` — Serializes all Service Bay & Technician `Schedule Entry` mutations.
    - `parts-actor` — Serializes stock reservations, storage bins, FIFO contention, and consolidated supplier POs.

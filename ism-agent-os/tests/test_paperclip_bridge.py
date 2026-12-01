@@ -118,23 +118,23 @@ class TestPaperclipBridgeAndProvisioner(unittest.TestCase):
 	def test_provision_paperclip_dry_run_and_idempotent_apply(self) -> None:
 		dry = provision_paperclip(apply=False)
 		self.assertEqual(dry["mode"], "dry_run")
-		# 1 intake-router + 3 car-workers + 4 singletons = 8 agents
-		self.assertEqual(dry["agent_count"], 8)
+		# 1 intake-router + 1 high-concurrency car-worker + 4 singletons = 6 agents
+		self.assertEqual(dry["agent_count"], 6)
 		slugs = {a["slug"] for a in dry["agents"]}
-		self.assertTrue({"intake-router", "car-worker-1", "car-worker-2", "car-worker-3", "capacity-actor", "parts-actor", "billing-actor", "comms-actor"}.issubset(slugs))
+		self.assertTrue({"intake-router", "car-worker", "capacity-actor", "parts-actor", "billing-actor", "comms-actor"}.issubset(slugs))
 
 		fake_pc = FakePaperclipClient()
 		with tempfile.TemporaryDirectory() as tmp:
 			res1 = provision_paperclip(apply=True, client=fake_pc, runtime_dir=Path(tmp))
 			self.assertEqual(res1["mode"], "applied")
-			self.assertEqual(len(fake_pc.agents), 8)
+			self.assertEqual(len(fake_pc.agents), 6)
 			self.assertTrue(all(a["action"] == "created" for a in res1["agents"]))
 			self.assertTrue(all(a["reportsTo"] is None for a in fake_pc.agents))
 			self.assertTrue((Path(tmp) / "routing_map.json").is_file())
 
 			# Re-running updates existing agents idempotently without duplicating
 			res2 = provision_paperclip(apply=True, client=fake_pc, runtime_dir=Path(tmp))
-			self.assertEqual(len(fake_pc.agents), 8)
+			self.assertEqual(len(fake_pc.agents), 6)
 			self.assertTrue(all(a["action"] == "updated" for a in res2["agents"]))
 
 	def test_deterministic_role_classification(self) -> None:

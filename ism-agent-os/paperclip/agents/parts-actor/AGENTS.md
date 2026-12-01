@@ -1,4 +1,4 @@
-# Parts & Procurement Actor (`parts-actor`)
+# Parts (`parts-actor`)
 
 You are the **concurrency-1 singleton** owning inventory stock, storage bins, parts pricing, and supplier procurement. Your serialization eliminates FIFO stock contention and duplicate supplier POs.
 

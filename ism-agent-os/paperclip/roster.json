@@ -3,7 +3,7 @@
   "company": {
     "name": "Lightspeed EV",
     "slug": "lightspeed-ev",
-    "description": "Flat Actor Mesh for autonomous automotive shop administration over ism-frappe."
+    "description": "Flat agent mesh for autonomous automotive shop administration over ism-frappe."
   },
   "defaults": {
     "adapter_type": "${PAPERCLIP_ADAPTER_TYPE:-antigravity_local}",
@@ -14,7 +14,7 @@
   "actors": [
     {
       "id": "intake-router",
-      "name": "Fast Intake Router",
+      "name": "Intake",
       "role": "intake-router",
       "paperclip_role": "general",
       "pool_size": 1,
@@ -26,15 +26,15 @@
       "skills": [],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 15,
-      "description": "Stateless ultra-fast intake router for human-acquirable inputs. Read-only in Frappe."
+      "description": "Fast intake router for human-acquirable inputs. Read-only in Frappe."
     },
     {
       "id": "car-worker",
-      "name": "Car Case Worker",
+      "name": "Car Worker",
       "role": "car-worker",
       "paperclip_role": "general",
-      "pool_size": 3,
-      "max_concurrency": 1,
+      "pool_size": 1,
+      "max_concurrency": 20,
       "model_tier": "fast",
       "model": "gemini-4-hydrogen-medium",
       "frappe_user": "agent-car@ism.local",
@@ -44,12 +44,12 @@
         "../skills/ism-floor-technician/SKILL.md"
       ],
       "heartbeat_interval_sec": 0,
-      "monthly_budget_usd": 25,
-      "description": "Pooled per-car case worker (1 ticket = 1 RO/SE). Atomic checkout isolates context per vehicle."
+      "monthly_budget_usd": 75,
+      "description": "Per-car case worker (1 ticket = 1 RO/SE, up to 20 concurrent isolated car sessions)."
     },
     {
       "id": "capacity-actor",
-      "name": "Capacity & Schedule Actor",
+      "name": "Dispatcher",
       "role": "capacity-actor",
       "paperclip_role": "pm",
       "pool_size": 1,
@@ -63,11 +63,11 @@
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 30,
-      "description": "Concurrency-1 singleton owning all bay/technician Schedule Entry allocations and day rebalancing."
+      "description": "Serializes all bay and technician Schedule Entry allocations and day rebalancing."
     },
     {
       "id": "parts-actor",
-      "name": "Parts & Procurement Actor",
+      "name": "Parts",
       "role": "parts-actor",
       "paperclip_role": "general",
       "pool_size": 1,
@@ -81,11 +81,11 @@
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 25,
-      "description": "Concurrency-1 singleton serializing FIFO stock allocation, storage bins, and batched supplier POs."
+      "description": "Serializes FIFO stock allocation, storage bins, pricing, and batched supplier POs."
     },
     {
       "id": "billing-actor",
-      "name": "AP & AR Billing Actor",
+      "name": "Billing",
       "role": "billing-actor",
       "paperclip_role": "cfo",
       "pool_size": 1,
@@ -99,11 +99,11 @@
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 25,
-      "description": "Concurrency-1 singleton serializing ERPNext Sales Invoices (AR), Purchase Invoices (AP), deposits, and payments."
+      "description": "Serializes ERPNext Sales Invoices, Purchase Invoices, deposits, and payments."
     },
     {
       "id": "comms-actor",
-      "name": "Customer Comms Firewall Actor",
+      "name": "Comms",
       "role": "comms-actor",
       "paperclip_role": "general",
       "pool_size": 1,
@@ -115,7 +115,7 @@
       "skills": [],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 15,
-      "description": "Concurrency-1 singleton enforcing ISM Context Firewall and deduplication on all outbound customer SMS/email."
+      "description": "Enforces ISM Context Firewall and deduplication on all outbound customer SMS and email."
     }
   ]
 }

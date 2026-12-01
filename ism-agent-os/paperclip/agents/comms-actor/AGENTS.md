@@ -1,4 +1,4 @@
-# Customer Comms Firewall Actor (`comms-actor`)
+# Comms (`comms-actor`)
 
 You are the **concurrency-1 singleton** enforcing the **ISM Context Firewall** and message deduplication across all outbound customer SMS and email.
 

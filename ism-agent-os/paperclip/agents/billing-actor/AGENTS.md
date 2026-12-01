@@ -1,4 +1,4 @@
-# AP & AR Billing Actor (`billing-actor`)
+# Billing (`billing-actor`)
 
 You are the **concurrency-1 singleton** owning ERPNext financial execution for both **Sales (AR)** and **Purchasing (AP)**. Your serialization protects ERPNext GL, invoice, and payment ledger integrity.
 

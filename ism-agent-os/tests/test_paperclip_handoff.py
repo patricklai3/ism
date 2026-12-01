@@ -128,6 +128,12 @@ class TestPaperclipHandoff(unittest.TestCase):
 			self.assertEqual(fake_pc.wakeups[0]["agent_id"], "ag-billing")
 			self.assertEqual(fake_pc.wakeups[0]["issue_id"], res["issue_id"])
 
+			# Short display aliases (--to dispatcher, --to billing, --to parts, --to comms, --to intake)
+			r_disp = delegate_handoff(to="dispatcher", title="Book bay", data_dir=rt, client=fake_pc)
+			self.assertEqual(r_disp["assignee_agent_id"], "ag-capacity")
+			r_bill = delegate_handoff(to="billing", title="Bill RO", data_dir=rt, client=fake_pc)
+			self.assertEqual(r_bill["assignee_agent_id"], "ag-billing")
+
 	def test_delegate_to_pooled_worker_uses_affinity_or_round_robin(self) -> None:
 		fake_pc = FakeHandoffPaperclipClient()
 		with tempfile.TemporaryDirectory() as tmp:

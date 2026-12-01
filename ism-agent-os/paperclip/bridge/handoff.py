@@ -47,6 +47,15 @@ from paperclip.bridge.paperclip_client import (
 from paperclip.scripts.provision_paperclip import load_paperclip_env
 
 _VALID_PRIORITIES = frozenset({"low", "medium", "high", "urgent"})
+_ROLE_ALIASES: dict[str, str] = {
+	"intake": "intake-router",
+	"car": "car-worker",
+	"dispatcher": "capacity-actor",
+	"capacity": "capacity-actor",
+	"parts": "parts-actor",
+	"billing": "billing-actor",
+	"comms": "comms-actor",
+}
 
 
 def load_routing_map(data_dir: Path) -> dict[str, Any]:
@@ -84,8 +93,8 @@ def resolve_target_agent(
 				role = str(entry.get("role") or normalize_actor_role(slug)).strip()
 				return (role, agent_id)
 
-	# 2. Role match (singleton or pooled)
-	role_key = normalize_actor_role(cleaned)
+	# 2. Role match (singleton or pooled), accepting short aliases (dispatcher, billing, parts, comms, intake)
+	role_key = _ROLE_ALIASES.get(cleaned) or normalize_actor_role(cleaned)
 	roles_map = routing_map.get("roles") or {}
 	candidates = [str(a).strip() for a in (roles_map.get(role_key) or []) if str(a).strip()]
 	if not candidates:
