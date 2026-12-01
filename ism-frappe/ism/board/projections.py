@@ -256,6 +256,7 @@ def _fetch_open_ro_action_item_ids(ro_name: str | None) -> list[str]:
 	"""Return open actionable Shop Action Item names for a Repair Order (excluding quiet/snoozed items)."""
 	if not ro_name or not frappe.db.exists("DocType", "Shop Action Item"):
 		return []
+	now_ts = now_datetime()
 	if frappe.db.has_column("Shop Action Item", "signal_kind"):
 		rows = frappe.db.sql(
 			"""
@@ -265,13 +266,16 @@ def _fetch_open_ro_action_item_ids(ro_name: str | None) -> list[str]:
 				AND `reference_name` = %s
 				AND `status` IN ('Open', 'In Progress')
 				AND IFNULL(`source`, '') != 'Rule Snooze'
+				AND (`snoozed_until` IS NULL OR `snoozed_until` <= %s)
 				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:phone_key:%%'
 				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment_received:%%'
 				AND IFNULL(`signal_kind`, '') NOT IN %s
 			ORDER BY `creation` ASC, `name` ASC
 			LOCK IN SHARE MODE
 			""",
-			(ro_name, _QUIET_ACTION_SIGNAL_KINDS),
+			(ro_name, now_ts, _QUIET_ACTION_SIGNAL_KINDS),
 			as_dict=True,
 		)
 	else:
@@ -283,12 +287,15 @@ def _fetch_open_ro_action_item_ids(ro_name: str | None) -> list[str]:
 				AND `reference_name` = %s
 				AND `status` IN ('Open', 'In Progress')
 				AND IFNULL(`source`, '') != 'Rule Snooze'
+				AND (`snoozed_until` IS NULL OR `snoozed_until` <= %s)
 				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:phone_key:%%'
 				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment_received:%%'
 			ORDER BY `creation` ASC, `name` ASC
 			LOCK IN SHARE MODE
 			""",
-			(ro_name,),
+			(ro_name, now_ts),
 			as_dict=True,
 		)
 	return [str(r["name"]) for r in rows if r.get("name")]
@@ -652,14 +659,12 @@ def _recompute_ro_thread_for_action_item(doc) -> None:
 
 def on_shop_action_item_after_insert(doc, method=None):
 	"""Recompute Repair Order thread Andon badge when an action item is created."""
-	_ = method
 	_recompute_ro_thread_for_action_item(doc)
 	return None
 
 
 def on_shop_action_item_on_update(doc, method=None):
 	"""Recompute Repair Order thread Andon badge when an action item status changes."""
-	_ = method
 	_recompute_ro_thread_for_action_item(doc)
 	return None
 

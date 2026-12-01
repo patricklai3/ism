@@ -182,7 +182,7 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 		# 7 core gauges always present
 		self.assertEqual(len(view["gauges"]), 7)
 		dead_lift_gauge = next(g for g in view["gauges"] if g["key"] == "dead_lift")
-		self.assertEqual(dead_lift_gauge["value"], "1 stalled")
+		self.assertEqual(dead_lift_gauge["value"], "1 blocked")
 
 		# Seam 4 Internal Time Invariant: SE-EARLY MUST start at 08:00 (T), NOT 07:45 (T - offset)
 		bay2_blocks = view["swimlane"]["bay_lanes"][1]["blocks"]

@@ -599,6 +599,7 @@ class TestBoardGateways(ISMTestCase):
 			_, kwargs = mock_emit.call_args
 			self.assertEqual(kwargs["ro_name"], ro.name)
 			self.assertEqual(kwargs["text"], "Lower control arm bushing torn")
+			self.assertEqual(kwargs["media_refs"], [])
 
 			mock_emit.reset_mock()
 			frappe.set_user(mgr_email)
@@ -606,45 +607,6 @@ class TestBoardGateways(ISMTestCase):
 			self.assertTrue(mgr_res["ok"])
 			self.assertEqual(mgr_res["event"]["ai_status"], "NONE")
 			mock_emit.assert_not_called()
-
-		self._track_ro_board_artifacts(ro.name)
-
-	def test_post_board_capture_tech_emits_signal_and_manager_does_not(self):
-		"""TECH captures set ai_status='NONE' and call ism.signals.emit_tech_capture_signal; MANAGER captures do not."""
-		tech_user = self._create_user_with_roles("sig_tech@example.test", ["ISM Technician"])
-		mgr_user = self._create_user_with_roles("sig_mgr@example.test", ["ISM Manager"])
-		emp = self.create_test_employee(user_id=tech_user)
-		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
-		self.create_test_schedule_entry(repair_order=ro.name, assigned_technician=emp.name, status="Confirmed")
-		tkey = ensure_thread_for_ro(ro.name)
-
-		fake_signals = types.ModuleType("ism.signals")
-		fake_emit = MagicMock(return_value="ACT-TEST-001")
-		fake_signals.emit_tech_capture_signal = fake_emit
-
-		with patch.dict(sys.modules, {"ism.signals": fake_signals}):
-			frappe.set_user(tech_user)
-			tech_res = board_api.post_board_capture(
-				thread_key=tkey,
-				text="Front left control arm bushing torn",
-				intent_tag="SUPPLEMENT",
-			)
-			self.assertTrue(tech_res["ok"])
-			self.assertEqual(tech_res["event"]["ai_status"], "NONE")
-			self.assertEqual(fake_emit.call_count, 1)
-			_, kwargs = fake_emit.call_args
-			self.assertEqual(kwargs["ro_name"], ro.name)
-			self.assertEqual(kwargs["text"], "Front left control arm bushing torn")
-			self.assertEqual(kwargs["media_refs"], [])
-
-			frappe.set_user(mgr_user)
-			mgr_res = board_api.post_board_capture(
-				thread_key=tkey,
-				text="Advisor reply on thread",
-			)
-			self.assertTrue(mgr_res["ok"])
-			self.assertEqual(mgr_res["event"]["ai_status"], "NONE")
-			self.assertEqual(fake_emit.call_count, 1)
 
 		frappe.set_user("Administrator")
 		self._track_ro_board_artifacts(ro.name)
