@@ -208,7 +208,19 @@ class TestUnifiedSignals(ISMTestCase):
 		frappe.db.set_value("ISM Payment Transaction", tx.name, "creation", old_dt, update_modified=False)
 
 		# 4. overdue_po (submitted PO past schedule_date & per_received < 100)
-		supplier = self.create_test_supplier()
+		supplier_group = (
+			frappe.db.get_value("Supplier Group", {"is_group": 0}, "name")
+			or frappe.db.get_value("Supplier Group", {}, "name")
+			or "All Supplier Groups"
+		)
+		supplier = frappe.get_doc(
+			{
+				"doctype": "Supplier",
+				"supplier_name": f"{TEST_PREFIX}Sig Supplier {frappe.generate_hash(length=6)}",
+				"supplier_group": supplier_group,
+			}
+		).insert(ignore_permissions=True)
+		self.track(supplier)
 		item_po = self.create_test_item(item_code=f"{TEST_PREFIX}OVD_PO_ITEM", is_stock_item=1)
 		default_wh = frappe.db.get_value("Warehouse", {"company": ro_done.company, "is_group": 0, "disabled": 0}, "name")
 		po = frappe.get_doc(
@@ -312,9 +324,28 @@ class TestUnifiedSignals(ISMTestCase):
 		)
 
 		# 1. tech_capture via emit_tech_capture_signal
-		fake_ev = SimpleNamespace(name=f"BE-TEST-{frappe.generate_hash(length=6)}", actor_user="Administrator")
+		from ism.board.projections import ensure_thread_for_ro
+
+		tkey = ensure_thread_for_ro(ro.name)
+		self.track("Shop Board Thread", tkey)
+		board_ev = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro.name,
+				"actor_type": "TECH",
+				"actor_user": "Administrator",
+				"payload_type": "TEXT",
+				"body_text": "Front pads at 2mm",
+				"event_timestamp": now_datetime(),
+				"ai_status": "NONE",
+				"resolution_state": "NONE",
+			}
+		).insert(ignore_permissions=True)
+		self.track(board_ev)
 		media = [{"file_ref": "file_abc", "filename": "pad.jpg", "content_type": "image/jpeg", "media_type": "image"}]
-		tc_sai = emit_tech_capture_signal(fake_ev, ro_name=ro.name, text="Front pads at 2mm", media_refs=media)
+		tc_sai = emit_tech_capture_signal(board_ev, ro_name=ro.name, text="Front pads at 2mm", media_refs=media)
 		self.assertTrue(tc_sai)
 		self.track("Shop Action Item", tc_sai)
 
@@ -443,10 +474,10 @@ class TestUnifiedSignals(ISMTestCase):
 			self.track("SMS Opt Out", "+14165550188")
 
 		# Check tech_capture
-		tc_sig = by_key[f"tech_capture:{fake_ev.name}"]
+		tc_sig = by_key[f"tech_capture:{board_ev.name}"]
 		self.assertEqual(tc_sig["owner_role"], "car-worker")
 		self.assertEqual(tc_sig["delivery_mode"], "task")
-		self.assertEqual(tc_sig["board_event"], fake_ev.name)
+		self.assertEqual(tc_sig["board_event"], board_ev.name)
 		self.assertEqual(len(tc_sig["media_refs"]), 1)
 		self.assertEqual(tc_sig["media_refs"][0]["file_ref"], "file_abc")
 
@@ -495,7 +526,7 @@ class TestUnifiedSignals(ISMTestCase):
 
 		# Dismissed items no longer appear in get_open_signals
 		after_keys = {s["signal_key"] for s in get_open_signals(limit=500)["data"]["signals"]}
-		self.assertNotIn(f"tech_capture:{fake_ev.name}", after_keys)
+		self.assertNotIn(f"tech_capture:{board_ev.name}", after_keys)
 		self.assertNotIn("square:amount_mismatch:sq_err_1", after_keys)
 
 	def test_nudge_paperclip_bridge_signing_and_fail_open(self):
