@@ -1,19 +1,20 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
+from __future__ import annotations
+
 import json
+from typing import Any
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
-from ism.ism.doctype.shop_action_item.clearing import CLEARING_CONDITION_TYPES
-
-_VALID_SOURCES = ("Manual", "Agent", "Board AI", "Rule Snooze")
+_VALID_SOURCES = ("Manual", "Agent", "Board AI")
 
 
-def _normalize_json_field(value, field_label):
+def _normalize_json_field(value: Any, field_label: str) -> str | None:
 	if value is None:
 		return None
 	if isinstance(value, (dict, list)):
@@ -31,13 +32,13 @@ def _normalize_json_field(value, field_label):
 
 
 class ShopActionItem(Document):
-	def validate(self):
+	def validate(self) -> None:
 		if self.status in ("Resolved", "Dismissed"):
 			if not self.resolved_by:
 				self.resolved_by = frappe.session.user
 			if not self.resolved_at:
 				self.resolved_at = now_datetime()
-		elif self.status in ["Open", "In Progress"]:
+		elif self.status in ("Open", "In Progress"):
 			self.resolved_by = None
 			self.resolved_at = None
 			if hasattr(self, "auto_cleared"):
@@ -49,15 +50,6 @@ class ShopActionItem(Document):
 				frappe.ValidationError,
 			)
 
-		if hasattr(self, "clearing_condition_type"):
-			ctype = (self.clearing_condition_type or "").strip() or "manual"
-			if ctype not in CLEARING_CONDITION_TYPES:
-				frappe.throw(
-					_("Invalid Clearing Condition Type: {0}.").format(ctype),
-					frappe.ValidationError,
-				)
-			self.clearing_condition_type = ctype
-
 		if hasattr(self, "action_payload_json") and self.action_payload_json is not None:
 			self.action_payload_json = _normalize_json_field(
 				self.action_payload_json, "Action Payload JSON"
@@ -68,8 +60,8 @@ class ShopActionItem(Document):
 				self.clearing_condition_json, "Clearing Condition JSON"
 			)
 
-	@frappe.whitelist()
-	def resolve(self, resolution_notes=None):
+	@frappe.whitelist(methods=["POST"])
+	def resolve(self, resolution_notes: str | None = None) -> dict[str, Any]:
 		self.check_permission("write")
 		if resolution_notes is not None and not isinstance(resolution_notes, str):
 			frappe.throw(_("Resolution Notes must be a string."), frappe.ValidationError)
@@ -97,26 +89,56 @@ class ShopActionItem(Document):
 			"message": _("Action item marked as Resolved."),
 		}
 
+	@frappe.whitelist(methods=["POST"])
+	def dismiss(self, reason: str | None = None) -> dict[str, Any]:
+		self.check_permission("write")
+		if reason is not None and not isinstance(reason, str):
+			frappe.throw(_("Reason must be a string."), frappe.ValidationError)
+		if self.status == "Dismissed":
+			return {
+				"status": "success",
+				"already_dismissed": True,
+				"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
+				"resolved_by": self.resolved_by,
+				"resolved_at": self.resolved_at,
+				"message": _("Action item is already Dismissed."),
+			}
+		self.status = "Dismissed"
+		if reason:
+			self.resolution_notes = reason
+		self.resolved_by = frappe.session.user
+		self.resolved_at = now_datetime()
+		self.save()
+		return {
+			"status": "success",
+			"already_dismissed": False,
+			"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
+			"resolved_by": self.resolved_by,
+			"resolved_at": self.resolved_at,
+			"message": _("Action item marked as Dismissed."),
+		}
 
-@frappe.whitelist()
+
+@frappe.whitelist(methods=["POST"])
 def create_shop_action_item(
-	title,
-	category="Shop Floor Discrepancy",
-	priority="High",
-	reference_doctype=None,
-	reference_name=None,
-	item_code=None,
-	details=None,
-	reported_by=None,
-	dedup_key=None,
-	source=None,
-	snoozed_until=None,
-	board_event=None,
-	action_payload_json=None,
-	clearing_condition_type=None,
-	clearing_condition_json=None,
-	**kwargs,
-):
+	title: str,
+	category: str = "Shop Floor Discrepancy",
+	priority: str = "High",
+	reference_doctype: str | None = None,
+	reference_name: str | None = None,
+	item_code: str | None = None,
+	details: str | None = None,
+	reported_by: str | None = None,
+	dedup_key: str | None = None,
+	source: str | None = None,
+	snoozed_until: str | None = None,
+	board_event: str | None = None,
+	action_payload_json: str | dict[str, Any] | None = None,
+	clearing_condition_type: str | None = None,
+	clearing_condition_json: str | dict[str, Any] | None = None,
+	**kwargs: Any,
+) -> str:
+	_ = kwargs
 	frappe.has_permission("Shop Action Item", "create", throw=True)
 	if not title or not isinstance(title, str) or not title.strip():
 		frappe.throw(_("Action Item title is required."), frappe.ValidationError)
@@ -146,11 +168,6 @@ def create_shop_action_item(
 		if isinstance(clearing_condition_type, str) and clearing_condition_type.strip()
 		else None
 	)
-	if clean_clearing_type and clean_clearing_type not in CLEARING_CONDITION_TYPES:
-		frappe.throw(
-			_("Invalid Clearing Condition Type: {0}.").format(clean_clearing_type),
-			frappe.ValidationError,
-		)
 
 	clean_board_event = (
 		board_event.strip() if isinstance(board_event, str) and board_event.strip() else None
@@ -223,6 +240,9 @@ def create_shop_action_item(
 			if clearing_condition_json is not None:
 				doc.clearing_condition_json = clean_clearing_json
 			doc.save()
+			from ism.signals import nudge_paperclip_bridge
+
+			nudge_paperclip_bridge(reason="manual_action")
 			return doc.name
 
 	doc = frappe.new_doc("Shop Action Item")
@@ -240,22 +260,56 @@ def create_shop_action_item(
 	doc.reported_by = resolved_reported_by
 	doc.details = clean_details
 	doc.action_payload_json = clean_action_payload
-	doc.clearing_condition_type = clean_clearing_type or "manual"
+	if clean_clearing_type is not None:
+		doc.clearing_condition_type = clean_clearing_type
 	doc.clearing_condition_json = clean_clearing_json
 	doc.insert()
+	from ism.signals import nudge_paperclip_bridge
+
+	nudge_paperclip_bridge(reason="manual_action")
 	return doc.name
 
 
-@frappe.whitelist()
-def resolve_action_item(name, resolution_notes=None, **kwargs):
+@frappe.whitelist(methods=["POST"])
+def resolve_action_item(
+	name: str,
+	resolution_notes: str | None = None,
+	status: str = "Resolved",
+	**kwargs: Any,
+) -> dict[str, Any]:
+	_ = kwargs
 	frappe.has_permission("Shop Action Item", "write", throw=True)
 	if not name or not isinstance(name, str) or not name.strip():
 		frappe.throw(_("Valid Shop Action Item name is required."), frappe.ValidationError)
 	if resolution_notes is not None and not isinstance(resolution_notes, str):
 		frappe.throw(_("Resolution Notes must be a string."), frappe.ValidationError)
+	if not isinstance(status, str) or status.strip() not in ("Resolved", "Dismissed"):
+		frappe.throw(_("Status must be 'Resolved' or 'Dismissed'."), frappe.ValidationError)
 	name = name.strip()
 	if not frappe.db.exists("Shop Action Item", name):
 		frappe.throw(_("Action Item {0} not found").format(name), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Shop Action Item", name)
 	doc.check_permission("write")
+	if status.strip() == "Dismissed":
+		return doc.dismiss(reason=resolution_notes)
 	return doc.resolve(resolution_notes=resolution_notes)
+
+
+@frappe.whitelist(methods=["POST"])
+def dismiss_action_item(
+	name: str,
+	reason: str | None = None,
+	**kwargs: Any,
+) -> dict[str, Any]:
+	_ = kwargs
+	frappe.has_permission("Shop Action Item", "write", throw=True)
+	if not name or not isinstance(name, str) or not name.strip():
+		frappe.throw(_("Valid Shop Action Item name is required."), frappe.ValidationError)
+	if reason is not None and not isinstance(reason, str):
+		frappe.throw(_("Reason must be a string."), frappe.ValidationError)
+	name = name.strip()
+	if not frappe.db.exists("Shop Action Item", name):
+		frappe.throw(_("Action Item {0} not found").format(name), frappe.DoesNotExistError)
+	doc = frappe.get_doc("Shop Action Item", name)
+	doc.check_permission("write")
+	return doc.dismiss(reason=reason)

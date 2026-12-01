@@ -473,6 +473,111 @@ def _resolve_next_delivery_status(current_status: str, mapped_status: str | None
 	return mapped_status
 
 
+def _resolve_sms_signal_reference(
+	*,
+	phone_e164: str | None,
+	audit_doc: Any,
+) -> tuple[str | None, str | None]:
+	"""Resolve Repair Order / Schedule Entry reference for an SMS webhook signal, falling back to SMS Audit Log."""
+	ref_dt = str(getattr(audit_doc, "reference_doctype", None) or "").strip()
+	ref_nm = str(getattr(audit_doc, "reference_name", None) or "").strip()
+	if ref_dt in ("Repair Order", "Schedule Entry") and ref_nm and frappe.db.exists(ref_dt, ref_nm):
+		return ref_dt, ref_nm
+
+	clean_phone = (phone_e164 or "").strip()
+	if clean_phone:
+		try:
+			recent_ref = frappe.db.sql(
+				"""
+				SELECT `reference_doctype`, `reference_name`
+				FROM `tabSMS Audit Log`
+				WHERE `phone_e164` = %s
+				  AND `reference_doctype` IN ('Repair Order', 'Schedule Entry')
+				  AND IFNULL(`reference_name`, '') != ''
+				ORDER BY `creation` DESC
+				LIMIT 1
+				""",
+				(clean_phone,),
+				as_dict=True,
+			)
+			if recent_ref:
+				cand_dt = str(recent_ref[0].get("reference_doctype") or "").strip()
+				cand_nm = str(recent_ref[0].get("reference_name") or "").strip()
+				if cand_dt and cand_nm and frappe.db.exists(cand_dt, cand_nm):
+					return cand_dt, cand_nm
+		except Exception:
+			pass
+
+		try:
+			customers = frappe.get_all(
+				"Customer",
+				filters={"mobile_no": clean_phone},
+				pluck="name",
+				limit_page_length=5,
+			)
+			if customers and frappe.db.exists("DocType", "Repair Order"):
+				active_ro = frappe.db.get_value(
+					"Repair Order",
+					{
+						"customer": ["in", customers],
+						"status": ["not in", ["Closed / Released", "Cancelled"]],
+					},
+					"name",
+					order_by="modified desc",
+				)
+				if active_ro:
+					return "Repair Order", str(active_ro)
+		except Exception:
+			pass
+
+	audit_name = str(getattr(audit_doc, "name", None) or "").strip()
+	if audit_name:
+		return "SMS Audit Log", audit_name
+	return None, None
+
+
+def _emit_telnyx_signal(
+	signal_kind: str,
+	*,
+	title: str,
+	details: str,
+	dedup_key: str,
+	phone_e164: str | None,
+	audit_doc: Any,
+	priority: str | None = None,
+	action_payload: dict[str, Any] | None = None,
+) -> None:
+	try:
+		from ism.signals import upsert_system_action_item
+
+		ref_dt, ref_nm = _resolve_sms_signal_reference(phone_e164=phone_e164, audit_doc=audit_doc)
+		payload = dict(action_payload or {})
+		if phone_e164:
+			payload.setdefault("phone_e164", phone_e164)
+		if getattr(audit_doc, "name", None):
+			payload.setdefault("sms_audit_log", audit_doc.name)
+
+		upsert_system_action_item(
+			signal_kind,
+			title=title,
+			details=details,
+			reference_doctype=ref_dt,
+			reference_name=ref_nm,
+			dedup_key=dedup_key,
+			priority=priority,
+			category="Customer Comms",
+			source="Agent",
+			reported_by="Administrator",
+			action_payload=payload,
+			nudge=True,
+		)
+	except Exception:
+		frappe.log_error(
+			title=f"Telnyx Outbox Signal Failed ({signal_kind})",
+			message=frappe.get_traceback(),
+		)
+
+
 def _process_outbound_status_event(
 	payload: dict[str, Any],
 	event_id: str,
@@ -566,6 +671,47 @@ def _process_outbound_status_event(
 	should_redact = audit_doc.message_type == "OTP" or bool(cint(audit_doc.is_redacted))
 	audit_doc.webhook_payload_sanitized = _sanitize_webhook_payload(payload, redact_text=should_redact)
 	audit_doc.save(ignore_permissions=True)
+
+	if is_opt_out:
+		opt_phone = audit_doc.phone_e164 or ""
+		_emit_telnyx_signal(
+			"sms_opt_out",
+			title=f"SMS Carrier Opt-Out ({opt_phone or audit_doc.name})",
+			details=(
+				f"Carrier reported opt-out error ({err_code or 'OPT_OUT'}) for {opt_phone or 'recipient'}: "
+				f"{err_detail or 'Recipient opted out of SMS.'}"
+			),
+			dedup_key=f"sms:opt_out:{opt_phone or audit_doc.name}",
+			phone_e164=opt_phone or None,
+			audit_doc=audit_doc,
+			priority="High",
+			action_payload={
+				"event_id": event_id,
+				"event_type": event_type,
+				"error_code": err_code,
+				"source": "Carrier Opt-Out Error",
+			},
+		)
+	elif next_status == "Failed":
+		fail_phone = audit_doc.phone_e164 or ""
+		_emit_telnyx_signal(
+			"sms_delivery_failed",
+			title=f"SMS Delivery Failed ({fail_phone or audit_doc.name})",
+			details=(
+				f"Outbound SMS ({audit_doc.message_type or 'Notification'}) to {fail_phone or 'recipient'} "
+				f"failed ({err_code or raw_status or 'failed'}): {err_detail or 'Delivery failed.'}"
+			),
+			dedup_key=f"sms:delivery_failed:{audit_doc.name}",
+			phone_e164=fail_phone or None,
+			audit_doc=audit_doc,
+			priority="High",
+			action_payload={
+				"event_id": event_id,
+				"event_type": event_type,
+				"error_code": err_code,
+				"raw_status": raw_status,
+			},
+		)
 
 	return {
 		"action": "status_updated",
@@ -662,6 +808,20 @@ def _process_inbound_message_event(
 			event_id=event_id or None,
 		)
 		response_payload["action"] = "opted_out"
+		_emit_telnyx_signal(
+			"sms_opt_out",
+			title=f"Customer SMS STOP Opt-Out ({phone_e164})",
+			details=f"Inbound SMS keyword '{keyword}' from {phone_e164}. Customer has been opted out of SMS notifications.",
+			dedup_key=f"sms:opt_out:{phone_e164}:{event_id or inbound_doc.name}",
+			phone_e164=phone_e164,
+			audit_doc=inbound_doc,
+			priority="High",
+			action_payload={
+				"event_id": event_id,
+				"keyword": keyword,
+				"source": "Telnyx STOP Keyword",
+			},
+		)
 	elif keyword in START_KEYWORDS:
 		upsert_sms_opt_out(
 			phone_e164,
@@ -684,6 +844,21 @@ def _process_inbound_message_event(
 		)
 		response_payload["action"] = "help_replied"
 		response_payload["reply_result"] = reply_res.to_dict()
+	else:
+		preview = raw_text[:240] or "(empty message)"
+		_emit_telnyx_signal(
+			"sms_inbound",
+			title=f"Inbound SMS from {phone_e164}",
+			details=f"Customer SMS reply from {phone_e164}: {preview}",
+			dedup_key=f"sms:inbound:{event_id or inbound_doc.name}",
+			phone_e164=phone_e164,
+			audit_doc=inbound_doc,
+			priority="Medium",
+			action_payload={
+				"event_id": event_id,
+				"message_preview": preview,
+			},
+		)
 
 	return response_payload
 

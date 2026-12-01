@@ -149,8 +149,6 @@ website_route_rules = [
 	{"from_route": "/portal", "to_route": "portal"},
 	{"from_route": "/tech/<ro_name>", "to_route": "tech"},
 	{"from_route": "/tech", "to_route": "tech"},
-	{"from_route": "/board/<thread_key>", "to_route": "board"},
-	{"from_route": "/board", "to_route": "board"},
 	{"from_route": "/cockpit", "to_route": "cockpit"},
 	{"from_route": "/book", "to_route": "book"},
 ]
@@ -166,15 +164,9 @@ doc_events = {
 		"on_update": "ism.scheduling.time_utils.invalidate_holiday_cache",
 		"on_trash": "ism.scheduling.time_utils.invalidate_holiday_cache",
 	},
-	"Purchase Order": {
-		"on_submit": [
-			"ism.ism.doctype.shop_action_item.clearing.on_purchase_order_submit_clear_actions",
-		],
-	},
 	"Purchase Receipt": {
 		"on_submit": [
 			"ism.ism.doctype.repair_order.repair_order.on_stock_update_event",
-			"ism.ism.doctype.shop_action_item.clearing.on_purchase_receipt_submit_clear_actions",
 		],
 	},
 	"Purchase Invoice": {
@@ -194,29 +186,21 @@ doc_events = {
 		"on_cancel": "ism.ism.doctype.repair_order.billing.on_payment_entry_cancel",
 	},
 	"Repair Order": {
-		"after_insert": "ism.board.projections.on_repair_order_after_insert",
+		"after_insert": [
+			"ism.board.projections.on_repair_order_after_insert",
+			"ism.signals.on_repair_order_inspection_findings",
+		],
 		"on_update": [
 			"ism.board.projections.on_repair_order_update",
 			"ism.portal.pin_vault.on_repair_order_update_purge_pin",
-			"ism.ism.doctype.shop_action_item.clearing.on_repair_order_update_clear_actions",
 			"ism.scheduling.assignment.on_repair_order_lock_assignments",
+			"ism.signals.on_repair_order_inspection_findings",
 		],
 	},
 	"Schedule Entry": {
 		"on_update": [
 			"ism.board.projections.on_schedule_entry_update",
 			"ism.portal.pin_vault.on_schedule_entry_update_sync_pin",
-			"ism.ism.doctype.shop_action_item.clearing.on_schedule_entry_update_clear_actions",
-		],
-	},
-	"SMS Audit Log": {
-		"after_insert": [
-			"ism.ism.doctype.shop_action_item.clearing.on_sms_audit_after_insert_clear_actions",
-		],
-	},
-	"Communication": {
-		"after_insert": [
-			"ism.ism.doctype.shop_action_item.clearing.on_communication_after_insert_clear_actions",
 		],
 	},
 	"Shop Action Item": {

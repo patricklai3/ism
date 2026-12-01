@@ -457,43 +457,39 @@ def _emit_payment_alert(
 	square_payment_id: str | None = None,
 	publish_realtime: bool = True,
 ) -> str | None:
-	"""Upsert a Seam 5 Shop Action Item (Guest-safe) and publish sanitized realtime event."""
+	"""Upsert a unified outbox Shop Action Item (Guest-safe) and publish sanitized realtime event."""
+	from ism.signals import upsert_system_action_item
+
 	dedup_key = f"square:{kind}:{square_payment_id or tx_name}"
 	clean_title = _sanitize_error_message(title, max_len=140)
 	clean_details = _sanitize_error_message(details, max_len=1000)
+	signal_kind = "square_payment_received" if kind == "payment_received" else "square_payment_exception"
+	session_user = getattr(frappe.session, "user", None)
+	reported_by = session_user if session_user and session_user != "Guest" else "Administrator"
 
-	existing_name = frappe.db.get_value(
-		"Shop Action Item",
-		{"dedup_key": dedup_key, "status": ["in", ["Open", "In Progress"]]},
-		"name",
+	action_item_name = upsert_system_action_item(
+		signal_kind,
+		title=clean_title,
+		details=clean_details,
+		reference_doctype="Repair Order",
+		reference_name=ro_name,
+		dedup_key=dedup_key,
+		priority=priority,
+		category="General",
+		source="Agent",
+		reported_by=reported_by,
+		action_payload={
+			"event_kind": kind,
+			"transaction": tx_name,
+			"payment_intent": payment_intent,
+			"tx_status": tx_status,
+			"amount": flt(amount, 2),
+			"currency": SQUARE_CURRENCY,
+			"payment_entry": payment_entry,
+			"square_payment_id": square_payment_id,
+		},
+		nudge=True,
 	)
-	if existing_name:
-		item_doc = frappe.get_doc("Shop Action Item", existing_name)
-		item_doc.title = clean_title
-		item_doc.category = "General"
-		item_doc.priority = priority
-		item_doc.source = "Agent"
-		item_doc.reference_doctype = "Repair Order"
-		item_doc.reference_name = ro_name
-		item_doc.details = clean_details
-		item_doc.save(ignore_permissions=True)
-		action_item_name = item_doc.name
-	else:
-		session_user = getattr(frappe.session, "user", None)
-		reported_by = session_user if session_user and session_user != "Guest" else "Administrator"
-		item_doc = frappe.new_doc("Shop Action Item")
-		item_doc.title = clean_title
-		item_doc.category = "General"
-		item_doc.priority = priority
-		item_doc.status = "Open"
-		item_doc.source = "Agent"
-		item_doc.reference_doctype = "Repair Order"
-		item_doc.reference_name = ro_name
-		item_doc.dedup_key = dedup_key
-		item_doc.reported_by = reported_by
-		item_doc.details = clean_details
-		item_doc.insert(ignore_permissions=True)
-		action_item_name = item_doc.name
 
 	if publish_realtime:
 		frappe.publish_realtime(
