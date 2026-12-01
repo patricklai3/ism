@@ -19,7 +19,9 @@ This Paperclip company runs a **flat Actor Mesh** (depth = 1 under the Human Boa
 - Parent Car Ticket: `RO:<ro_name>` (or `SE:<se_name>` before RO conversion; merged automatically on conversion).
 - Rebalance Ticket: `REBALANCE:<YYYY-MM-DD>` (owned by `capacity-actor`).
 - AP Bill Ticket: `AP:<supplier>:<bill_no>` (owned by `billing-actor`).
-- Child Sub-Issue Handoff: When a `car-worker` hits a shared-resource or firewall boundary, it creates a child sub-issue assigned directly to the owning singleton (`capacity-actor`, `parts-actor`, `billing-actor`, or `comms-actor`) with a compact JSON fact block in the description.
+- Child Sub-Issue Handoff: When any actor hits a shared-resource or firewall boundary, use the shared handoff CLI (never raw `curl` or manual UUID lookups):
+  - Delegate: `python -m paperclip.bridge.handoff --to <role> --title "<summary>" --payload-json @payload.json` (resolves UUID from `routing_map.json`, links `parentId=$PAPERCLIP_TASK_ID`, validates Context Firewall for `comms-actor`, and wakes the target actor).
+  - Reply to parent: `python -m paperclip.bridge.handoff --reply-parent --body "<summary>" [--payload-json @result.json]` (comments on parent issue, closes current sub-issue, and wakes the parent owner).
 
 ## Per-Actor Frappe Attribution & Guardrails
 

@@ -138,6 +138,10 @@ class PaperclipClient:
 		res = self.request("GET", f"/api/companies/{company_id}/issues", params={"status": status})
 		return _unwrap_list(res)
 
+	def get_issue(self, issue_id: str) -> dict[str, Any]:
+		res = self.request("GET", f"/api/issues/{issue_id}")
+		return _unwrap_obj(res)
+
 	def create_issue(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
 		res = self.request("POST", f"/api/companies/{company_id}/issues", body=payload)
 		return _unwrap_obj(res)
