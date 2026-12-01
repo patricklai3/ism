@@ -1059,7 +1059,9 @@ def _maybe_send_ready_for_pickup_sms(ro) -> None:
 
 
 def _notify_ro_parts_ready(ro) -> None:
-	"""Emit realtime alert and create/update a Shop Action Item when stock unlocks an RO."""
+	"""Emit realtime alert and upsert a unified parts_ready outbox signal when stock unlocks an RO."""
+	from ism.signals import upsert_system_action_item
+
 	frappe.publish_realtime(
 		"ism_ro_parts_ready",
 		{
@@ -1077,54 +1079,46 @@ def _notify_ro_parts_ready(ro) -> None:
 		"All required parts are now in stock for Repair Order {0}. "
 		"Status transitioned from Waiting on Parts to Authorized - In Progress."
 	).format(ro.name)
+	dedup_key = f"parts_ready:{ro.name}"
 
-	from ism.ism.doctype.shop_action_item.clearing import build_clearing_condition_for_ro
-
-	clearing_type, clearing_params = build_clearing_condition_for_ro(
-		"ro_status_in",
-		ro.name,
-		overrides={
-			"statuses": ["Work Completed", "Billed / Paid", "Closed / Released", "Cancelled"],
-			"description": "When work completes or RO closes",
-		},
-	)
-	clearing_json = json.dumps(clearing_params)
-
-	existing = frappe.get_all(
+	if not frappe.db.get_value(
 		"Shop Action Item",
-		filters={
-			"reference_doctype": "Repair Order",
-			"reference_name": ro.name,
-			"category": "Inventory / Parts",
-			"status": ["in", ["Open", "In Progress"]],
+		{"dedup_key": dedup_key, "status": ["in", ["Open", "In Progress"]]},
+		"name",
+	):
+		legacy = frappe.get_all(
+			"Shop Action Item",
+			filters={
+				"reference_doctype": "Repair Order",
+				"reference_name": ro.name,
+				"category": "Inventory / Parts",
+				"status": ["in", ["Open", "In Progress"]],
+			},
+			fields=["name", "dedup_key"],
+			order_by="modified desc",
+			limit_page_length=5,
+		)
+		for row in legacy:
+			if not (row.get("dedup_key") or "").strip():
+				frappe.db.set_value("Shop Action Item", row["name"], "dedup_key", dedup_key, update_modified=False)
+				break
+
+	upsert_system_action_item(
+		"parts_ready",
+		title=title,
+		details=details,
+		reference_doctype="Repair Order",
+		reference_name=ro.name,
+		dedup_key=dedup_key,
+		priority="High",
+		category="Inventory / Parts",
+		source="Agent",
+		action_payload={
+			"previous_status": "Waiting on Parts",
+			"status": ro.status,
 		},
-		order_by="modified desc",
-		limit_page_length=1,
-		pluck="name",
+		nudge=True,
 	)
-	if existing:
-		item_doc = frappe.get_doc("Shop Action Item", existing[0])
-		item_doc.title = title
-		item_doc.priority = "High"
-		item_doc.details = details
-		if not (item_doc.dedup_key or "").strip():
-			item_doc.dedup_key = f"parts_ready:{ro.name}"
-		item_doc.clearing_condition_type = clearing_type
-		item_doc.clearing_condition_json = clearing_json
-		item_doc.save(ignore_permissions=True)
-	else:
-		item_doc = frappe.new_doc("Shop Action Item")
-		item_doc.title = title
-		item_doc.category = "Inventory / Parts"
-		item_doc.priority = "High"
-		item_doc.status = "Open"
-		item_doc.dedup_key = f"parts_ready:{ro.name}"
-		item_doc.reference_doctype = "Repair Order"
-		item_doc.reference_name = ro.name
-		item_doc.details = details
-		item_doc.clearing_condition_type = clearing_type
-		item_doc.clearing_condition_json = clearing_json
-		item_doc.insert(ignore_permissions=True)
 
 
 def _process_stock_update_event(item_codes: Optional[List[str]] = None) -> None:

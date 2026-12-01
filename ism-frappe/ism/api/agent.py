@@ -21,6 +21,7 @@ from ism.api.agent_fleet import (
 	apply_inspection_template as _apply_inspection_template_impl,
 	create_shop_action_item as _create_shop_action_item_impl,
 	decode_vehicle_vin as _decode_vehicle_vin_impl,
+	dismiss_shop_action_item as _dismiss_shop_action_item_impl,
 	fetch_tesla_manual as _fetch_tesla_manual_impl,
 	get_check_in_inspection as _get_check_in_inspection_impl,
 	get_inspection_template as _get_inspection_template_impl,
@@ -35,6 +36,7 @@ from ism.api.agent_fleet import (
 )
 from ism.api.agent_monitoring import (
 	get_cockpit_snapshot as _get_cockpit_snapshot_impl,
+	get_open_signals as _get_open_signals_impl,
 	get_pnl_digest_inputs as _get_pnl_digest_inputs_impl,
 	publish_health_snapshot as _publish_health_snapshot_impl,
 )
@@ -159,6 +161,7 @@ __all__ = [
 	"create_ro_from_appointment",
 	"create_shop_action_item",
 	"decode_vehicle_vin",
+	"dismiss_shop_action_item",
 	"duplicate_service_for_opposite_side",
 	"estimate_duration",
 	"fetch_and_parse_tesla_procedure",
@@ -169,6 +172,7 @@ __all__ = [
 	"get_component_alternates",
 	"get_deferred_services",
 	"get_inspection_template",
+	"get_open_signals",
 	"get_pnl_digest_inputs",
 	"get_rebalance_inputs",
 	"get_shop_floor_status",
@@ -953,16 +957,46 @@ def publish_health_snapshot(
 	)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
+def get_open_signals(
+	date: str | None = None,
+	limit: int = 200,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Return unified derived ERP signals, persisted outbox items, and recently closed parent keys."""
+	return _get_open_signals_impl(
+		date=date,
+		limit=limit,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
 def resolve_shop_action_item(
 	action_item: str,
-	resolution_notes: Optional[str] = None,
+	resolution_notes: str | None = None,
+	status: str = "Resolved",
 	include_summary: Any = False,
-) -> Dict[str, Any]:
-	"""Resolve an open Shop Action Item with resolution notes."""
+) -> dict[str, Any]:
+	"""Resolve or dismiss an open Shop Action Item with resolution notes."""
 	return _resolve_shop_action_item_impl(
 		action_item=action_item,
 		resolution_notes=resolution_notes,
+		status=status,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def dismiss_shop_action_item(
+	action_item: str,
+	reason: str | None = None,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Dismiss an open Shop Action Item (e.g., syncing a Paperclip cancellation back to Frappe)."""
+	return _dismiss_shop_action_item_impl(
+		action_item=action_item,
+		reason=reason,
 		include_summary=include_summary,
 	)
 

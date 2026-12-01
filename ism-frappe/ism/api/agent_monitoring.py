@@ -13,6 +13,7 @@ from frappe.utils import add_days, add_to_date, cint, flt, get_url, getdate, now
 
 from ism.api._validation import (
 	get_active_company,
+	optional_int,
 	optional_str,
 	parse_json_arg,
 	require_int,
@@ -1081,5 +1082,46 @@ def publish_health_snapshot(
 			f"### Health Score Published: `{doc.metric_key}`\n"
 			f"- **Score**: `{doc.score}/100` ({doc.grade})\n"
 			f"- **Verdict**: {doc.verdict}"
+		),
+	)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_open_signals(
+	date: str | None = None,
+	limit: int = 200,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Return unified derived ERP signals, persisted outbox items, and recently closed parent keys."""
+	from ism.signals import get_open_signals_payload
+
+	require_manager_or_advisor()
+	for dt in ("Repair Order", "Schedule Entry", "Shop Action Item"):
+		frappe.has_permission(dt, "read", throw=True)
+
+	raw_date = optional_str(date, "Date")
+	target_date = normalize_date(raw_date) if raw_date else None
+	safe_limit = optional_int(limit, "Limit", min_val=1, max_val=500, default=200)
+	payload = get_open_signals_payload(date=target_date, limit=safe_limit)
+	signals = payload.get("signals") or []
+	closed_parents = payload.get("closed_parent_keys") or []
+
+	return build_agent_envelope(
+		success=True,
+		urls={"action_items": f"{get_url()}/app/shop-action-item"},
+		data=payload,
+		message=_("Retrieved {0} open signal(s) and {1} closed parent key(s).").format(
+			len(signals), len(closed_parents)
+		),
+		include_summary=include_summary,
+		summary_builder=lambda: (
+			f"### Open Operational Signals ({len(signals)})\n"
+			+ (
+				"\n".join(
+					f"- [{s['priority']}] `{s['signal_key']}` -> `{s['owner_role'] or 'comment'}`: {s['title']}"
+					for s in signals[:20]
+				)
+				or "_No open operational signals._"
+			)
 		),
 	)

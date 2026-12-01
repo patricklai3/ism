@@ -93,7 +93,7 @@
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Source",
-   "options": "Manual\nAgent\nBoard AI\nRule Snooze"
+   "options": "Manual\nAgent\nBoard AI"
   },
   {
    "fieldname": "col_break_ref",
@@ -169,20 +169,19 @@
   {
    "fieldname": "sec_clearing",
    "fieldtype": "Section Break",
-   "label": "Auto-Clearing Condition"
+   "hidden": 1,
+   "label": "Legacy Clearing Metadata"
   },
   {
-   "default": "manual",
    "fieldname": "clearing_condition_type",
-   "fieldtype": "Select",
-   "in_standard_filter": 1,
-   "label": "Clearing Condition Type",
-   "options": "manual\nro_status_in\nro_approval_status_in\nro_has_supplement_or_service\nro_parts_covered\nro_parts_hold_cleared\nro_schedule_updated\nro_sms_or_email_sent\npo_submitted_or_received\nschedule_converted_to_ro\nro_closed",
-   "search_index": 1
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Clearing Condition Type"
   },
   {
    "fieldname": "clearing_condition_json",
    "fieldtype": "Code",
+   "hidden": 1,
    "label": "Clearing Condition JSON",
    "options": "JSON"
   },

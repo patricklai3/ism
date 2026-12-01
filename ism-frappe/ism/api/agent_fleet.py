@@ -41,6 +41,7 @@ from ism.api.tesla import (
 from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.ism.doctype.shop_action_item.shop_action_item import (
 	create_shop_action_item as _create_shop_action_item_impl,
+	dismiss_action_item as _dismiss_action_item_impl,
 	resolve_action_item as _resolve_action_item_impl,
 )
 from ism.permissions import require_manager_or_advisor
@@ -337,7 +338,7 @@ def sync_action_item_state(
 			doc.title = title or f"Synced rule {dedup_key}"
 			doc.category = "Analytics Threshold"
 			doc.priority = "Medium"
-			doc.source = "Rule Snooze"
+			doc.source = "Agent"
 			doc.status = "Open"
 			doc.reference_doctype = reference_doctype
 			doc.reference_name = reference_name
@@ -390,16 +391,20 @@ def sync_action_item_state(
 	)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def resolve_shop_action_item(
 	action_item: str,
 	resolution_notes: Optional[str] = None,
+	status: str = "Resolved",
 	include_summary: Any = False,
 ) -> Dict[str, Any]:
-	"""Resolve an open Shop Action Item with resolution notes."""
+	"""Resolve or dismiss an open Shop Action Item with resolution notes."""
 	require_manager_or_advisor()
 	action_item = require_str(action_item, "Shop Action Item")
 	resolution_notes = optional_str(resolution_notes, "Resolution Notes")
+	clean_status = require_str(status, "Status")
+	if clean_status not in ("Resolved", "Dismissed"):
+		frappe.throw(_("Status must be 'Resolved' or 'Dismissed'."), frappe.ValidationError)
 	frappe.has_permission("Shop Action Item", "write", throw=True)
 	if not frappe.db.exists("Shop Action Item", action_item):
 		frappe.throw(
@@ -408,16 +413,30 @@ def resolve_shop_action_item(
 		)
 	frappe.has_permission("Shop Action Item", "write", doc=action_item, throw=True)
 
-	resolve_res = _resolve_action_item_impl(name=action_item, resolution_notes=resolution_notes)
-	already_resolved = bool(resolve_res.get("already_resolved")) if isinstance(resolve_res, dict) else False
+	resolve_res = _resolve_action_item_impl(
+		name=action_item,
+		resolution_notes=resolution_notes,
+		status=clean_status,
+	)
+	already_resolved = bool(
+		isinstance(resolve_res, dict)
+		and (resolve_res.get("already_resolved") or resolve_res.get("already_dismissed"))
+	)
 	doc = frappe.get_doc("Shop Action Item", action_item)
 	doc.check_permission("read")
 	auto_cleared = cint(getattr(doc, "auto_cleared", 0))
-	msg = (
-		_("Shop Action Item {0} was already Resolved.").format(doc.name)
-		if already_resolved
-		else _("Resolved Shop Action Item {0}.").format(doc.name)
-	)
+	if clean_status == "Dismissed":
+		msg = (
+			_("Shop Action Item {0} was already Dismissed.").format(doc.name)
+			if already_resolved
+			else _("Dismissed Shop Action Item {0}.").format(doc.name)
+		)
+	else:
+		msg = (
+			_("Shop Action Item {0} was already Resolved.").format(doc.name)
+			if already_resolved
+			else _("Resolved Shop Action Item {0}.").format(doc.name)
+		)
 	return build_agent_envelope(
 		success=True,
 		urls=_action_item_urls(doc.name, doc.reference_doctype, doc.reference_name),
@@ -427,7 +446,6 @@ def resolve_shop_action_item(
 			"status": doc.status,
 			"already_resolved": already_resolved,
 			"auto_cleared": auto_cleared,
-			"clearing_condition_type": getattr(doc, "clearing_condition_type", None),
 			"resolution_notes": doc.resolution_notes,
 			"resolved_by": doc.resolved_by,
 			"resolved_at": doc.resolved_at,
@@ -435,9 +453,58 @@ def resolve_shop_action_item(
 		message=msg,
 		include_summary=include_summary,
 		summary_builder=lambda: (
-			f"### Resolved Shop Action Item: `{doc.name}`"
-			+ (" (already resolved)" if already_resolved else "")
+			f"### {doc.status} Shop Action Item: `{doc.name}`"
+			+ (" (unchanged)" if already_resolved else "")
 			+ f"\n- **Notes**: {doc.resolution_notes or 'None'}"
+		),
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def dismiss_shop_action_item(
+	action_item: str,
+	reason: str | None = None,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Dismiss an open Shop Action Item (e.g., syncing a Paperclip cancellation back to Frappe)."""
+	require_manager_or_advisor()
+	action_item = require_str(action_item, "Shop Action Item")
+	clean_reason = optional_str(reason, "Reason")
+	frappe.has_permission("Shop Action Item", "write", throw=True)
+	if not frappe.db.exists("Shop Action Item", action_item):
+		frappe.throw(
+			_("Shop Action Item {0} does not exist.").format(action_item),
+			frappe.DoesNotExistError,
+		)
+	frappe.has_permission("Shop Action Item", "write", doc=action_item, throw=True)
+
+	res = _dismiss_action_item_impl(name=action_item, reason=clean_reason)
+	already_dismissed = bool(res.get("already_dismissed")) if isinstance(res, dict) else False
+	doc = frappe.get_doc("Shop Action Item", action_item)
+	doc.check_permission("read")
+	msg = (
+		_("Shop Action Item {0} was already Dismissed.").format(doc.name)
+		if already_dismissed
+		else _("Dismissed Shop Action Item {0}.").format(doc.name)
+	)
+	return build_agent_envelope(
+		success=True,
+		urls=_action_item_urls(doc.name, doc.reference_doctype, doc.reference_name),
+		data={
+			"name": doc.name,
+			"title": doc.title,
+			"status": doc.status,
+			"already_dismissed": already_dismissed,
+			"resolution_notes": doc.resolution_notes,
+			"resolved_by": doc.resolved_by,
+			"resolved_at": doc.resolved_at,
+		},
+		message=msg,
+		include_summary=include_summary,
+		summary_builder=lambda: (
+			f"### Dismissed Shop Action Item: `{doc.name}`"
+			+ (" (already dismissed)" if already_dismissed else "")
+			+ f"\n- **Reason**: {doc.resolution_notes or 'None'}"
 		),
 	)
 

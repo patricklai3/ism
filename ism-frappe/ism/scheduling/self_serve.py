@@ -1198,56 +1198,36 @@ def emit_scheduling_domain_event(
 	if create_action_item:
 		try:
 			if frappe.db.exists("DocType", "Shop Action Item"):
+				from ism.signals import upsert_system_action_item
+
 				title, details, dedup_key = _build_action_item_content(event_type, safe_payload)
 				has_ref = bool(se_name and frappe.db.exists("Schedule Entry", se_name))
-				existing_name = frappe.db.get_value(
-					"Shop Action Item",
-					{"dedup_key": dedup_key, "status": ["in", ["Open", "In Progress"]]},
-					"name",
-				)
-				clearing_type = "schedule_converted_to_ro" if event_type == "self_serve_booking_created" else "manual"
-				clearing_json = (
-					json.dumps(
-						{
-							"baseline_timestamp": now_datetime().strftime("%Y-%m-%d %H:%M:%S.%f"),
-							"description": "When provisional booking is converted to a Repair Order or cancelled",
-						}
-					)
-					if event_type == "self_serve_booking_created"
-					else None
-				)
-				if existing_name:
-					doc = frappe.get_doc("Shop Action Item", existing_name)
-					doc.title = title
-					doc.category = "General"
-					doc.priority = "Medium"
-					doc.source = "Agent"
-					doc.reference_doctype = "Schedule Entry" if has_ref else None
-					doc.reference_name = se_name if has_ref else None
-					doc.details = details
-					if clearing_type:
-						doc.clearing_condition_type = clearing_type
-					if clearing_json is not None:
-						doc.clearing_condition_json = clearing_json
-					doc.save(ignore_permissions=True)
-					action_item_name = doc.name
+				if event_type == "self_serve_booking_created":
+					signal_kind = "self_serve_booking"
+				elif event_type == "self_serve_appointment_rescheduled":
+					signal_kind = "self_serve_reschedule"
 				else:
-					doc = frappe.new_doc("Shop Action Item")
-					doc.title = title
-					doc.category = "General"
-					doc.priority = "Medium"
-					doc.status = "Open"
-					doc.source = "Agent"
-					doc.reference_doctype = "Schedule Entry" if has_ref else None
-					doc.reference_name = se_name if has_ref else None
-					doc.dedup_key = dedup_key
-					doc.reported_by = "Administrator"
-					doc.details = details
-					doc.clearing_condition_type = clearing_type
-					if clearing_json is not None:
-						doc.clearing_condition_json = clearing_json
-					doc.insert(ignore_permissions=True)
-					action_item_name = doc.name
+					signal_kind = "manual_action"
+
+				action_item_name = upsert_system_action_item(
+					signal_kind,
+					title=title,
+					details=details,
+					reference_doctype="Schedule Entry" if has_ref else None,
+					reference_name=se_name if has_ref else None,
+					dedup_key=dedup_key,
+					priority="Medium",
+					category="General",
+					source="Agent",
+					reported_by="Administrator",
+					action_payload={
+						"event_type": event_type,
+						"schedule_entry": se_name or None,
+						"scheduled_date": safe_payload.get("scheduled_date"),
+						"service_bay": safe_payload.get("service_bay"),
+					},
+					nudge=True,
+				)
 		except Exception:
 			frappe.log_error(
 				title=f"Scheduling Domain Event Action Item Failed: {event_type}",
