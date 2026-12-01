@@ -847,8 +847,11 @@ def submit_schedule_entry_pin(
 	pin = validate_pin_format(raw_pin)
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		return submit_ro_pin(linked_ro, pin, actor_label=actor_label)
+	if linked_ro:
+		try:
+			return submit_ro_pin(linked_ro, pin, actor_label=actor_label)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
 
 	_assert_customer_se_pin_mutable(se)
 
@@ -895,8 +898,11 @@ def opt_out_schedule_entry_pin(
 	"""Record customer 1-tap 'No PIN-to-Drive enabled' opt-out on a Schedule Entry and erase ciphertext."""
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		return opt_out_ro_pin(linked_ro, actor_label=actor_label)
+	if linked_ro:
+		try:
+			return opt_out_ro_pin(linked_ro, actor_label=actor_label)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
 
 	_assert_customer_se_pin_mutable(se)
 
@@ -939,10 +945,14 @@ def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Des
 
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		ro_res = get_ro_pin_for_staff(linked_ro, channel=channel)
-		ro_res["schedule_entry"] = se.name
-		return ro_res
+	if linked_ro:
+		try:
+			ro_res = get_ro_pin_for_staff(linked_ro, channel=channel)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
+		else:
+			ro_res["schedule_entry"] = se.name
+			return ro_res
 
 	if not frappe.has_permission("Schedule Entry", ptype="read", doc=se.name, user=user):
 		frappe.throw(
@@ -1050,11 +1060,12 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 	"""Atomically re-encrypt a Schedule Entry PIN into an RO-bound envelope and erase the SE copy."""
 	se_name = _normalize_se_name(schedule_entry)
 	ro_name = _normalize_ro_name(repair_order)
-	if not frappe.db.exists("Schedule Entry", se_name) or not frappe.db.exists("Repair Order", ro_name):
+	try:
+		se = _lock_schedule_entry_row(se_name)
+		ro = _lock_repair_order_row(ro_name)
+	except frappe.DoesNotExistError:
+		frappe.clear_last_message()
 		return False
-
-	se = _lock_schedule_entry_row(se_name)
-	ro = _lock_repair_order_row(ro_name)
 
 	if ro.get("status") in RO_PIN_PURGE_STATUSES:
 		purge_schedule_entry_pin(se.name, reason=ro.get("status") or "Closed / Released")
@@ -1248,6 +1259,22 @@ def on_schedule_entry_update_sync_pin(doc: Any, method: str | None = None) -> No
 			transfer_schedule_entry_phone_key_to_ro(doc.name, linked_ro)
 		doc.pin_to_drive_encrypted = None
 		doc.tesla_phone_key_encrypted = None
+		se_meta = frappe.db.get_value(
+			"Schedule Entry",
+			doc.name,
+			[
+				"pin_to_drive_status",
+				"pin_to_drive_purged_at",
+				"tesla_phone_key_status",
+				"tesla_phone_key_purged_at",
+			],
+			as_dict=True,
+		)
+		if se_meta:
+			doc.pin_to_drive_status = se_meta.get("pin_to_drive_status")
+			doc.pin_to_drive_purged_at = se_meta.get("pin_to_drive_purged_at")
+			doc.tesla_phone_key_status = se_meta.get("tesla_phone_key_status")
+			doc.tesla_phone_key_purged_at = se_meta.get("tesla_phone_key_purged_at")
 		return
 
 	status = getattr(doc, "status", None)

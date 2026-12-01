@@ -930,7 +930,9 @@ def request_portal_login_otp(
 			error_code="LOCKED_OUT",
 		).to_dict()
 
-	if cint(getattr(settings, "sms_enforce_opt_out", 1)) and is_phone_opted_out(
+	raw_enforce = getattr(settings, "sms_enforce_opt_out", 1)
+	enforce_opt_out = raw_enforce is None or cint(raw_enforce) != 0
+	if enforce_opt_out and is_phone_opted_out(
 		phone_e164, default_country_code=default_cc
 	):
 		return OTPChallengeResult(
