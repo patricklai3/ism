@@ -141,8 +141,18 @@ class PaperclipClient:
 		res = self.request("PATCH", f"/api/agents/{agent_id}", body=payload)
 		return _unwrap_obj(res)
 
-	def list_issues(self, company_id: str, *, status: str | None = None) -> list[dict[str, Any]]:
-		res = self.request("GET", f"/api/companies/{company_id}/issues", params={"status": status})
+	def list_issues(
+		self,
+		company_id: str,
+		*,
+		status: str | None = None,
+		parent_id: str | None = None,
+	) -> list[dict[str, Any]]:
+		res = self.request(
+			"GET",
+			f"/api/companies/{company_id}/issues",
+			params={"status": status, "parentId": parent_id},
+		)
 		return _unwrap_list(res)
 
 	def get_issue(self, issue_id: str) -> dict[str, Any]:
@@ -170,6 +180,63 @@ class PaperclipClient:
 
 	def create_approval(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
 		res = self.request("POST", f"/api/companies/{company_id}/approvals", body=payload)
+		return _unwrap_obj(res)
+
+	def list_company_skills(self, company_id: str) -> list[dict[str, Any]]:
+		res = self.request("GET", f"/api/companies/{company_id}/skills")
+		return _unwrap_list(res)
+
+	def get_company_skill_file(self, company_id: str, skill_id: str, path: str = "SKILL.md") -> dict[str, Any]:
+		res = self.request(
+			"GET",
+			f"/api/companies/{company_id}/skills/{skill_id}/files",
+			params={"path": path},
+		)
+		return _unwrap_obj(res)
+
+	def create_company_skill(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+		res = self.request("POST", f"/api/companies/{company_id}/skills", body=payload)
+		return _unwrap_obj(res)
+
+	def update_company_skill(
+		self,
+		company_id: str,
+		skill_id: str,
+		payload: Mapping[str, Any],
+	) -> dict[str, Any]:
+		res = self.request("PATCH", f"/api/companies/{company_id}/skills/{skill_id}", body=payload)
+		return _unwrap_obj(res)
+
+	def update_company_skill_file(
+		self,
+		company_id: str,
+		skill_id: str,
+		path: str,
+		content: str,
+	) -> dict[str, Any]:
+		res = self.request(
+			"PATCH",
+			f"/api/companies/{company_id}/skills/{skill_id}/files",
+			body={"path": path, "content": content},
+		)
+		return _unwrap_obj(res)
+
+	def get_agent_skills(self, agent_id: str) -> dict[str, Any]:
+		res = self.request("GET", f"/api/agents/{agent_id}/skills")
+		return _unwrap_obj(res)
+
+	def sync_agent_skills(
+		self,
+		agent_id: str,
+		desired_skills: list[str],
+		*,
+		mode: str = "replace",
+	) -> dict[str, Any]:
+		res = self.request(
+			"POST",
+			f"/api/agents/{agent_id}/skills/sync",
+			body={"mode": mode, "desiredSkills": list(desired_skills)},
+		)
 		return _unwrap_obj(res)
 
 	def wake_agent(
@@ -203,7 +270,7 @@ def _unwrap_list(res: Any) -> list[dict[str, Any]]:
 	if isinstance(res, list):
 		return [r for r in res if isinstance(r, dict)]
 	if isinstance(res, dict):
-		for key in ("data", "items", "companies", "agents", "issues"):
+		for key in ("data", "items", "companies", "agents", "issues", "skills"):
 			val = res.get(key)
 			if isinstance(val, list):
 				return [r for r in val if isinstance(r, dict)]
@@ -212,7 +279,7 @@ def _unwrap_list(res: Any) -> list[dict[str, Any]]:
 
 def _unwrap_obj(res: Any) -> dict[str, Any]:
 	if isinstance(res, dict):
-		for key in ("data", "company", "agent", "issue", "comment", "interaction", "approval"):
+		for key in ("data", "company", "agent", "issue", "comment", "interaction", "approval", "skill"):
 			val = res.get(key)
 			if isinstance(val, dict):
 				return val

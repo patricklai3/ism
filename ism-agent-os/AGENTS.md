@@ -7,7 +7,7 @@ See [Core Operational Rules](rules/AGENTS.md) for required safety invariants and
 ## Repository Layout
 
 - `rules/AGENTS.md`: Mandatory shop invariants, status values, and CLI rules.
-- `skills/`: Role-based Standard Operating Procedures (`ism-service-advisor`, `ism-shop-dispatcher`, `ism-parts-specialist`, `ism-floor-technician`, `ism-shop-executive`).
+- `skills/`: Paperclip actor-scoped Standard Operating Procedures (`ism-intake-router`, `ism-car-worker`, `ism-capacity-dispatcher`, `ism-parts-specialist`, `ism-billing-finance`, `ism-customer-comms`, `ism-project-orchestrator`).
 - `tools/cli.py`: Zero-dependency CLI (`python -m tools.cli` / `ism-agent-os`) exposing all curated shop workflows (quotes, scheduling, vehicle intelligence, check-in inspections, parts/alternates/Tesla ingestion, floor control, checkout) and generic Frappe REST commands.
 - `tools/client.py`: Programmatic Python client (`IsmAgentClient`) talking directly to Frappe REST (`/api/method/*` and `/api/resource/*`).
 - `ingestion/`: Normalizers and parsers for supplier catalogs and Tesla service manuals.

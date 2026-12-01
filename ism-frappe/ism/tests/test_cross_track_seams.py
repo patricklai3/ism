@@ -575,11 +575,12 @@ class TestCrossTrackSeams(ISMTestCase):
 		booking_sais = frappe.get_all(
 			"Shop Action Item",
 			filters={"reference_doctype": "Schedule Entry", "reference_name": se_name},
-			fields=["name", "clearing_condition_type", "status"],
+			fields=["name", "dedup_key", "source", "status"],
 		)
 		self.assertEqual(len(booking_sais), 1)
 		self._track_action_item_and_events(booking_sais[0]["name"])
-		self.assertEqual(booking_sais[0]["clearing_condition_type"], "schedule_converted_to_ro")
+		self.assertEqual(booking_sais[0]["dedup_key"], f"self_serve_booking:{se_name}")
+		self.assertEqual(booking_sais[0]["source"], "Agent")
 		self.assertEqual(booking_sais[0]["status"], "Open")
 
 		# Zero board thread or event created for unlinked self-serve booking
@@ -591,20 +592,6 @@ class TestCrossTrackSeams(ISMTestCase):
 			)
 		)
 		self.assertFalse(frappe.db.exists("Shop Board Thread", "SHOP:INTAKE"))
-
-		# Linking the Schedule Entry to an RO auto-clears the booking Shop Action Item!
-		converted_ro, _, _ = self._create_ro(phone="+14165550914", email="seam5conv@example.test")
-		se_doc = frappe.get_doc("Schedule Entry", se_name)
-		se_doc.repair_order = converted_ro.name
-		se_doc.save(ignore_permissions=True)
-		self.assertEqual(
-			frappe.db.get_value("Shop Action Item", booking_sais[0]["name"], "status"),
-			"Resolved",
-		)
-		self.assertEqual(
-			int(frappe.db.get_value("Shop Action Item", booking_sais[0]["name"], "auto_cleared")),
-			1,
-		)
 
 		# 2. P4 quote approval + PIN submit + repeat PIN opt-out -> Shop Action Items in /cockpit,
 		# ZERO routine STATE_MUTATION events on RO:<id> and ZERO items in /board Action Feed
@@ -669,23 +656,10 @@ class TestCrossTrackSeams(ISMTestCase):
 			0,
 		)
 
-		# 3. Manager /board Action Feed excludes routine portal items while /cockpit keeps them
-		mgr_user = self._create_user_with_roles("seam5_mgr", ["ISM Manager"])
-		frappe.set_user(mgr_user)
-		board_feed = board_api.list_board_action_feed(status="Open", repair_order=ro.name)
-		self.assertEqual(board_feed["items"], [])
-
-		board_api.sync_cockpit_action(
-			dedup_key=pin_sai["dedup_key"],
-			action="snooze",
-			snooze_minutes=30,
-			notes="Advisor checked PIN",
-		)
-		board_api.sync_cockpit_action(
-			dedup_key=pin_sai["dedup_key"],
-			action="dismiss",
-			notes="Done checking",
-		)
+		# 3. Retired /board Action Feed & sync_cockpit_action endpoints are absent;
+		#    routine portal PIN items stay quiet (do not trigger NEEDS_ACTION or SYSTEM board events)
+		self.assertFalse(hasattr(board_api, "list_board_action_feed"))
+		self.assertFalse(hasattr(board_api, "sync_cockpit_action"))
 		self.assertEqual(
 			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
 			0,

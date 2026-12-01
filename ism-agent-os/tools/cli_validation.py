@@ -31,13 +31,13 @@ READ_ONLY_COMMANDS = frozenset({
 	"get-inspection",
 	"deferred",
 	"action-items",
+	"open-signals",
 	"cockpit",
 	"pnl-digest",
 	"calibrate-times",
 	"rebalance-day",
 	"list-docs",
 	"get-doc",
-	"action-cards",
 	"board-threads",
 	"board-thread",
 })
@@ -257,30 +257,6 @@ def _validate_publish_score(
 		missing.append("--score (must be 0..100)")
 
 
-def _validate_sync_action(
-	args: argparse.Namespace,
-	missing: list[str],
-	*,
-	allow_step_refs: bool = False,
-) -> None:
-	action_val = getattr(args, "action", None)
-	if _has_value(action_val) and not (allow_step_refs and _contains_step_ref(action_val)):
-		if str(action_val).strip().lower() not in ("snooze", "dismiss", "reopen"):
-			missing.append("--action (must be snooze, dismiss, or reopen)")
-	snooze_val = getattr(args, "snooze_minutes", None)
-	if _has_value(snooze_val) and not (allow_step_refs and _contains_step_ref(snooze_val)):
-		if isinstance(snooze_val, bool):
-			missing.append("--snooze-minutes (must be 1..43200)")
-			return
-		try:
-			parsed = int(snooze_val)
-		except (TypeError, ValueError):
-			missing.append("--snooze-minutes (must be 1..43200)")
-			return
-		if parsed < 1 or parsed > 43200:
-			missing.append("--snooze-minutes (must be 1..43200)")
-
-
 def _validate_board_target(
 	args: argparse.Namespace,
 	missing: list[str],
@@ -469,12 +445,6 @@ WRITE_COMMAND_META: dict[str, dict[str, Any]] = {
 		"target": "ism.api.agent.resolve_shop_action_item -> Shop Action Item",
 		"fields": ("action_item", "notes"),
 		"required": (("action_item", "--action-item"),),
-	},
-	"sync-action": {
-		"target": "ism.api.agent.sync_action_item_state -> Shop Action Item",
-		"fields": ("dedup_key", "action", "snooze_minutes", "title", "notes", "ref_doctype", "ref_name"),
-		"required": (("dedup_key", "--dedup-key"), ("action", "--action")),
-		"custom": _validate_sync_action,
 	},
 	"publish-score": {
 		"target": "ism.api.agent.publish_health_snapshot -> Shop Health Snapshot",

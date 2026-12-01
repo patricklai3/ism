@@ -5,9 +5,8 @@
 
 Strict invariants:
 - Assignment & readiness isolation enforced via ``ism.permissions`` on every endpoint.
+- Strictly approved, ready Repair Orders ONLY (no pre-RO Schedule Entries).
 - ZERO pricing, currency, labor rate, parts total, or grand total fields exposed anywhere.
-- Schedule Entry -> Repair Order superseding: any Schedule Entry with ``repair_order``
-  populated is excluded from ``list_my_jobs`` and redirects in ``get_tech_schedule_entry``.
 - Mandatory ``odometer_out >= odometer_in`` on every lot park (final and temporary).
 """
 
@@ -31,13 +30,10 @@ from ism.board.contracts import CAPTURE_LOCKED_RO_STATUSES, ro_thread_key
 from ism.board.gateways import _as_system_user, resolve_actor_role
 from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.permissions import (
-	_INACTIVE_SCHEDULE_STATUSES,
 	TECH_VISIBLE_APPROVAL_STATUSES,
 	assert_can_access_ro,
-	assert_can_access_schedule_entry,
 	get_eligible_ro_names_for_employee,
 	get_employee_for_user,
-	is_ro_visible_to_user,
 )
 from ism.utils.tesla_manual import get_tesla_manual_details_for_vehicle
 from ism.utils.vehicle_display import build_vehicle_display_dict
@@ -45,10 +41,6 @@ from ism.utils.vehicle_display import build_vehicle_display_dict
 ACTIVE_RO_STATUSES: tuple[str, ...] = ("Authorized - In Progress",)
 COMPLETED_RO_STATUSES: tuple[str, ...] = ("Work Completed", "Billed / Paid")
 QUEUE_RO_STATUSES: tuple[str, ...] = ACTIVE_RO_STATUSES + COMPLETED_RO_STATUSES
-
-ACTIVE_SE_STATUSES: tuple[str, ...] = ("Scheduled", "Confirmed", "In Progress")
-COMPLETED_SE_STATUSES: tuple[str, ...] = ("Completed",)
-QUEUE_SE_STATUSES: tuple[str, ...] = ACTIVE_SE_STATUSES + COMPLETED_SE_STATUSES
 
 
 def _parse_json_safe(raw: Any, default: Any) -> Any:
@@ -101,67 +93,6 @@ def _format_vehicle_from_row(veh: dict[str, Any] | None) -> dict[str, Any]:
 		"trim": str(veh.get("trim") or "").strip(),
 		"drivetrain": str(veh.get("drivetrain") or "").strip(),
 		"vehicle_generation": vehicle_gen,
-		"recommended_manual_url": manual_url,
-		"vehicle_info": v_info,
-	}
-
-
-def _format_provisional_vehicle(se: dict[str, Any] | Any) -> dict[str, Any]:
-	get = se.get if isinstance(se, dict) else lambda k, d=None: getattr(se, k, d)
-	year = get("provisional_vehicle_year")
-	model = str(get("provisional_vehicle_model") or "").strip()
-	color = str(get("provisional_vehicle_color") or "").strip()
-	plate = str(get("provisional_license_plate") or "").strip()
-	info = str(get("provisional_vehicle_info") or "").strip()
-	vin_or_plate = str(get("provisional_vin_or_plate") or "").strip()
-	generation = str(get("provisional_vehicle_generation") or "").strip()
-
-	v_info = build_vehicle_display_dict(
-		{
-			"provisional_vehicle_year": year,
-			"provisional_vehicle_model": model,
-			"provisional_vehicle_color": color,
-			"provisional_license_plate": plate,
-			"provisional_vin_or_plate": vin_or_plate,
-		},
-		fallback=info,
-	)
-	manual_url = ""
-	if model or generation:
-		details = get_tesla_manual_details_for_vehicle(
-			{
-				"model": model,
-				"model_year": year,
-				"vehicle_generation": generation,
-			}
-		)
-		generation = generation or str(details.get("vehicle_generation") or "").strip()
-		manual_url = str(details.get("recommended_manual_url") or "").strip()
-
-	has_real_fields = any(
-		[
-			v_info.get("model_year"),
-			v_info.get("color"),
-			v_info.get("model"),
-			v_info.get("license_plate"),
-			v_info.get("vin"),
-			info,
-		]
-	)
-	display = v_info.get("display") if has_real_fields else ""
-	compact = v_info.get("compact_display") if has_real_fields else ""
-	return {
-		"vehicle_display": display or "",
-		"vehicle_compact_display": compact or "",
-		"vehicle_color": v_info.get("color") or "",
-		"license_plate": v_info.get("license_plate") or "",
-		"vin": v_info.get("vin") or "",
-		"model_year": str(v_info.get("model_year") or ""),
-		"manufacturer": str(v_info.get("manufacturer") or ""),
-		"model": str(v_info.get("model") or ""),
-		"trim": "",
-		"drivetrain": "",
-		"vehicle_generation": generation,
 		"recommended_manual_url": manual_url,
 		"vehicle_info": v_info,
 	}
@@ -258,7 +189,7 @@ def _parse_service_parts_no_price(
 				bin_status = "MULTI_BIN"
 				primary_bin = bins[0]["bin_location"]
 				bin_display = " · ".join(
-					f"{b['bin_location']} (×{_format_bin_qty(b['qty'])})" for b in bins
+					f"{b['bin_location']} (\u00d7{_format_bin_qty(b['qty'])})" for b in bins
 				)
 				bin_locations = bins
 			elif default_bin_location:
@@ -286,29 +217,6 @@ def _parse_service_parts_no_price(
 			}
 		)
 	return result
-
-
-def _parse_booked_packages_no_price(raw_json: Any) -> list[dict[str, str]]:
-	"""Extract strictly price-free booked package titles for pre-RO diagnostic Schedule Entries."""
-	parsed = _parse_json_safe(raw_json, [])
-	if not isinstance(parsed, list):
-		return []
-	packages: list[dict[str, str]] = []
-	for item in parsed:
-		title = ""
-		if isinstance(item, str):
-			title = item.strip()
-		elif isinstance(item, dict):
-			title = str(
-				item.get("title")
-				or item.get("package_name")
-				or item.get("service_title")
-				or item.get("name")
-				or ""
-			).strip()
-		if title:
-			packages.append({"title": title})
-	return packages
 
 
 def _parse_required_odometer(odometer_out: Any, odometer_in: Any) -> int:
@@ -368,33 +276,6 @@ def _get_ro_pin_state_safe(repair_order: str | None) -> dict[str, Any]:
 	result.pop("pin", None)
 	result.pop("plaintext_pin", None)
 	result.setdefault("repair_order", repair_order)
-	result.setdefault("pin_feature_installed", True)
-	result.setdefault("status", "Not Prompted")
-	result.setdefault("has_pin", False)
-	result.setdefault("can_reveal", False)
-	return result
-
-
-def _get_se_pin_state_safe(schedule_entry: str | None) -> dict[str, Any]:
-	absent_state = {
-		"pin_feature_installed": False,
-		"status": "Not Prompted",
-		"has_pin": False,
-		"can_reveal": False,
-	}
-	if not schedule_entry:
-		return absent_state
-	try:
-		from ism.portal.pin_vault import get_schedule_entry_pin_state
-	except ImportError:
-		return absent_state
-	state = get_schedule_entry_pin_state(schedule_entry)
-	if not isinstance(state, dict):
-		return absent_state
-	result = dict(state)
-	result.pop("pin", None)
-	result.pop("plaintext_pin", None)
-	result.setdefault("schedule_entry", schedule_entry)
 	result.setdefault("pin_feature_installed", True)
 	result.setdefault("status", "Not Prompted")
 	result.setdefault("has_pin", False)
@@ -494,16 +375,15 @@ def _fetch_thread_and_message_maps(ro_names: list[str]) -> tuple[dict[str, dict[
 	)
 	thread_map = {str(r["repair_order"]): r for r in thread_rows if r.get("repair_order")}
 
-	placeholders = ", ".join(["%s"] * len(thread_keys))
 	msg_rows = frappe.db.sql(
-		f"""
+		"""
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
-		WHERE thread IN ({placeholders})
-		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
+		WHERE thread IN %s
+		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 		GROUP BY thread
 		""",
-		tuple(thread_keys),
+		(tuple(thread_keys),),
 		as_dict=True,
 	)
 	msg_map = {str(r["thread"]): cint(r["cnt"]) for r in msg_rows if r.get("thread")}
@@ -554,14 +434,14 @@ def _fetch_customer_names(customer_ids: list[str]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def list_my_jobs(
 	include_completed: Any = False,
 	query: str | None = None,
 	technician: str | None = None,
 	limit: int = 50,
 ) -> dict[str, Any]:
-	"""Return strictly scoped, non-overlapping Repair Orders and unlinked Schedule Entries for /tech."""
+	"""Return strictly scoped, approved, ready Repair Orders for /tech."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	show_completed = coerce_bool(include_completed, default=False)
@@ -606,13 +486,13 @@ def list_my_jobs(
 
 			ro_base_where = " AND ".join(ro_base_conditions)
 			active_ro_count = cint(
-				frappe.db.sql(
+				frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
 					(*ro_base_values, ACTIVE_RO_STATUSES),
 				)[0][0]
 			)
 			completed_ro_count = cint(
-				frappe.db.sql(
+				frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
 					(*ro_base_values, COMPLETED_RO_STATUSES),
 				)[0][0]
@@ -624,7 +504,7 @@ def list_my_jobs(
 				if show_completed
 				else "modified ASC, name ASC"
 			)
-			target_ro_rows = frappe.db.sql(
+			target_ro_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 				f"""
 				SELECT name, status, vehicle_location, vehicle, customer,
 				       odometer_in, odometer_out, progress_percent,
@@ -638,62 +518,12 @@ def list_my_jobs(
 				as_dict=True,
 			)
 
-		# 2. Assigned UNLINKED Schedule Entries (IFNULL(repair_order, '') = '' — superseded SEs never returned!)
-		se_base_conditions = ["IFNULL(repair_order, '') = ''"]
-		se_base_values: list[Any] = []
-		if actor_role == "TECH":
-			se_base_conditions.append("assigned_technician = %s")
-			se_base_values.append(emp)
-		elif clean_tech:
-			se_base_conditions.append("assigned_technician = %s")
-			se_base_values.append(clean_tech)
-
-		se_base_where = " AND ".join(se_base_conditions)
-		active_se_count = cint(
-			frappe.db.sql(
-				f"SELECT COUNT(*) FROM `tabSchedule Entry` WHERE {se_base_where} AND status IN %s",
-				(*se_base_values, ACTIVE_SE_STATUSES),
-			)[0][0]
-		)
-		completed_se_count = cint(
-			frappe.db.sql(
-				f"SELECT COUNT(*) FROM `tabSchedule Entry` WHERE {se_base_where} AND status IN %s",
-				(*se_base_values, COMPLETED_SE_STATUSES),
-			)[0][0]
-		)
-
-		target_se_statuses = COMPLETED_SE_STATUSES if show_completed else ACTIVE_SE_STATUSES
-		se_order_by = (
-			"modified DESC, scheduled_date DESC, scheduled_time DESC"
-			if show_completed
-			else "scheduled_date ASC, scheduled_time ASC"
-		)
-		target_se_rows = frappe.db.sql(
-			f"""
-			SELECT name, status, entry_type, waiter_preference, repair_vehicle, customer,
-			       provisional_customer_name, provisional_vehicle_info, provisional_vehicle_model,
-			       provisional_vehicle_year, provisional_vehicle_color, provisional_license_plate,
-			       provisional_vehicle_generation, provisional_vin_or_plate, service_bay,
-			       scheduled_date, scheduled_time, estimated_duration, pin_to_drive_status, modified
-			FROM `tabSchedule Entry`
-			WHERE {se_base_where} AND status IN %s
-			ORDER BY {se_order_by}
-			LIMIT 500
-			""",
-			(*se_base_values, target_se_statuses),
-			as_dict=True,
-		)
-
-		active_count = active_ro_count + active_se_count
-		completed_count = completed_ro_count + completed_se_count
+		active_count = active_ro_count
+		completed_count = completed_ro_count
 
 		ro_names = [str(r["name"]) for r in target_ro_rows if r.get("name")]
-		vehicle_ids = [r.get("vehicle") for r in target_ro_rows if r.get("vehicle")] + [
-			r.get("repair_vehicle") for r in target_se_rows if r.get("repair_vehicle")
-		]
-		customer_ids = [r.get("customer") for r in target_ro_rows if r.get("customer")] + [
-			r.get("customer") for r in target_se_rows if r.get("customer")
-		]
+		vehicle_ids = [r.get("vehicle") for r in target_ro_rows if r.get("vehicle")]
+		customer_ids = [r.get("customer") for r in target_ro_rows if r.get("customer")]
 
 		vehicle_map = _fetch_vehicle_map(vehicle_ids)
 		customer_map = _fetch_customer_names(customer_ids)
@@ -756,55 +586,12 @@ def list_my_jobs(
 		if not clean_query or _matches_query(card, clean_query):
 			jobs.append(card)
 
-	for se in target_se_rows:
-		se_id = str(se["name"])
-		if se.get("repair_vehicle") and str(se["repair_vehicle"]) in vehicle_map:
-			v_meta = vehicle_map[str(se["repair_vehicle"])]
-		else:
-			v_meta = _format_provisional_vehicle(se)
-
-		cust_name = (
-			customer_map.get(str(se.get("customer") or ""))
-			or str(se.get("provisional_customer_name") or "").strip()
-			or str(se.get("customer") or "").strip()
-		)
-		card = {
-			"kind": "SCHEDULE_ENTRY",
-			"id": se_id,
-			"status": se.get("status") or "",
-			"entry_type": se.get("entry_type") or "",
-			"waiter_preference": se.get("waiter_preference") or "",
-			"vehicle_display": v_meta["vehicle_display"],
-			"vehicle_compact_display": v_meta["vehicle_compact_display"],
-			"vehicle_color": v_meta["vehicle_color"],
-			"license_plate": v_meta["license_plate"],
-			"vin": v_meta["vin"],
-			"model_year": v_meta["model_year"],
-			"manufacturer": v_meta["manufacturer"],
-			"model": v_meta["model"],
-			"vehicle_generation": v_meta["vehicle_generation"],
-			"recommended_manual_url": v_meta["recommended_manual_url"],
-			"vehicle_info": v_meta["vehicle_info"],
-			"customer_name": cust_name,
-			"bay": se.get("service_bay") or "",
-			"scheduled_date": str(se["scheduled_date"]) if se.get("scheduled_date") else None,
-			"scheduled_time": str(se["scheduled_time"]) if se.get("scheduled_time") else None,
-			"estimated_duration": cint(se.get("estimated_duration") or 0) or None,
-			"has_pin": bool(se.get("pin_to_drive_status") == "Provided"),
-			"_sort_modified": str(se.get("modified") or ""),
-		}
-		if not clean_query or _matches_query(card, clean_query):
-			jobs.append(card)
-
 	if show_completed:
 		jobs.sort(key=lambda c: (c.get("_sort_modified") or "", c.get("id") or ""), reverse=True)
 	else:
 		def _active_sort_key(c: dict[str, Any]) -> tuple[int, str, str, str]:
-			if c["kind"] == "REPAIR_ORDER":
-				ls = c.get("lifecycle_state")
-				prio = 0 if ls in ("IN_BAY_WORKING", "READY_FOR_DROPOFF") else 1
-			else:
-				prio = 2
+			ls = c.get("lifecycle_state")
+			prio = 0 if ls in ("IN_BAY_WORKING", "READY_FOR_DROPOFF") else 1
 			return (
 				prio,
 				c.get("scheduled_date") or "9999-12-31",
@@ -828,9 +615,9 @@ def list_my_jobs(
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
-	"""Return price-free Layer 2B execution detail for an assigned, approved, ready Repair Order."""
+	"""Return price-free execution detail for an assigned, approved, ready Repair Order."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	clean_ro = require_str(repair_order, "repair_order")
@@ -899,7 +686,7 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 				SELECT COUNT(*)
 				FROM `tabShop Board Event`
 				WHERE thread = %s
-				  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
+				  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 				""",
 				(t_key,),
 			)[0][0]
@@ -1059,108 +846,6 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 	}
 
 
-@frappe.whitelist()
-def get_tech_schedule_entry(schedule_entry: str) -> dict[str, Any]:
-	"""Return Layer 2A pre-RO diagnostic detail for an assigned Schedule Entry, or superseding RO notice."""
-	actor_role = resolve_actor_role()
-	caller_user = frappe.session.user
-	clean_se = require_str(schedule_entry, "schedule_entry")
-	assert_can_access_schedule_entry(clean_se, user=caller_user)
-
-	se = frappe.get_doc("Schedule Entry", clean_se)
-	se.check_permission("read")
-	if (se.status or "").strip() in _INACTIVE_SCHEDULE_STATUSES:
-		frappe.throw(
-			_("Schedule Entry {0} is {1} and cannot be accessed in the Tech Workbench.").format(
-				se.name, se.status
-			),
-			frappe.PermissionError,
-		)
-
-	if se.repair_order:
-		return {
-			"ok": True,
-			"actor_role": actor_role,
-			"superseded_by_ro": se.repair_order,
-			"ro_eligible": bool(is_ro_visible_to_user(se.repair_order, user=caller_user)),
-			"schedule_entry": {
-				"name": se.name,
-				"status": se.status or "",
-				"repair_order": se.repair_order,
-			},
-		}
-
-	with _as_system_user():
-		veh_row = (
-			frappe.db.get_value(
-				"Repair Vehicle",
-				se.repair_vehicle,
-				[
-					"name",
-					"display_title",
-					"color",
-					"model_year",
-					"manufacturer",
-					"model",
-					"license_plate",
-					"vin",
-					"trim",
-					"drivetrain",
-					"drive_unit",
-					"manufactured_month",
-					"vehicle_generation",
-					"recommended_manual_url",
-				],
-				as_dict=True,
-			)
-			if se.repair_vehicle
-			else None
-		)
-		v_meta = _format_vehicle_from_row(veh_row) if veh_row else _format_provisional_vehicle(se)
-
-		customer_name = (
-			(frappe.db.get_value("Customer", se.customer, "customer_name") if se.customer else None)
-			or str(getattr(se, "provisional_customer_name", "") or "").strip()
-			or str(se.customer or "").strip()
-		)
-
-	pin_state = _get_se_pin_state_safe(se.name)
-
-	return {
-		"ok": True,
-		"actor_role": actor_role,
-		"superseded_by_ro": None,
-		"ro_eligible": False,
-		"schedule_entry": {
-			"name": se.name,
-			"entry_type": se.entry_type or "",
-			"status": se.status or "",
-			"waiter_preference": getattr(se, "waiter_preference", None) or "",
-			"vehicle_display": v_meta["vehicle_display"],
-			"vehicle_compact_display": v_meta["vehicle_compact_display"],
-			"vehicle_color": v_meta["vehicle_color"],
-			"license_plate": v_meta["license_plate"],
-			"vin": v_meta["vin"],
-			"model_year": v_meta["model_year"],
-			"manufacturer": v_meta["manufacturer"],
-			"model": v_meta["model"],
-			"vehicle_generation": v_meta["vehicle_generation"],
-			"recommended_manual_url": v_meta["recommended_manual_url"],
-			"vehicle_info": v_meta["vehicle_info"],
-			"customer_name": customer_name,
-			"bay": se.service_bay or "",
-			"scheduled_date": str(se.scheduled_date) if se.scheduled_date else None,
-			"scheduled_time": str(se.scheduled_time) if se.scheduled_time else None,
-			"estimated_duration": cint(se.estimated_duration or 0) or None,
-			"notes": se.notes or "",
-			"items_summary": getattr(se, "items_summary", None) or "",
-			"booked_packages": _parse_booked_packages_no_price(getattr(se, "booked_packages_json", None)),
-			"desk_url": f"/app/schedule-entry/{quote(se.name, safe='')}",
-		},
-		"pin_state": pin_state,
-	}
-
-
 @frappe.whitelist(methods=["POST"])
 def pick_up_vehicle(repair_order: str) -> dict[str, Any]:
 	"""Move an assigned, approved Repair Order vehicle from customer lot into the bay."""
@@ -1246,46 +931,11 @@ def update_inspection_item(
 	return get_tech_repair_order(clean_ro)
 
 
-@frappe.whitelist(methods=["POST"])
-def reveal_schedule_entry_pin(schedule_entry: str) -> dict[str, Any]:
-	"""Staff-only audited reveal of a Schedule Entry PIN-to-Drive for assigned technicians/managers."""
-	resolve_actor_role()
-	clean_se = require_str(schedule_entry, "schedule_entry")
-	assert_can_access_schedule_entry(clean_se, user=frappe.session.user)
-
-	try:
-		from ism.portal.pin_vault import get_schedule_entry_pin_for_staff
-	except ImportError:
-		return {
-			"ok": True,
-			"available": False,
-			"pin_feature_installed": False,
-			"schedule_entry": clean_se,
-		}
-
-	res = get_schedule_entry_pin_for_staff(clean_se, channel="Tech Workbench")
-	if isinstance(res, dict):
-		return {
-			"ok": True,
-			"available": True,
-			"pin_feature_installed": True,
-			**res,
-		}
-	return {
-		"ok": True,
-		"available": False,
-		"pin_feature_installed": True,
-		"schedule_entry": clean_se,
-	}
-
-
 __all__ = [
 	"drop_off_vehicle",
 	"get_tech_repair_order",
-	"get_tech_schedule_entry",
 	"list_my_jobs",
 	"pick_up_vehicle",
-	"reveal_schedule_entry_pin",
 	"toggle_service_item",
 	"update_inspection_item",
 ]

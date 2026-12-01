@@ -39,7 +39,6 @@ from .cli_validation import (
 )
 from .client import IsmAgentClient, IsmApiError
 from .event_poller import record_agent_action
-from .monitoring import build_cockpit_view
 from .pricing import calculate_part_price, load_pricing_config
 from .technician_assignment import load_technician_assignment_config, run_rebalance_analysis
 from .time_calibration import load_time_calibration_config, run_time_calibration_analysis
@@ -716,7 +715,6 @@ _SIDECAR_LINK_COMMANDS = frozenset({
 	"amend-quote",
 	"add-supplement",
 	"board-post",
-	"action-cards",
 })
 
 
@@ -780,37 +778,6 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 			for row in se_rows:
 				if isinstance(row, dict):
 					_add("SE", row.get("schedule_entry"))
-
-	if cmd == "action-cards":
-		items = data.get("items") if isinstance(data.get("items"), list) else res.get("items")
-		if isinstance(items, list):
-			for item in items:
-				if not isinstance(item, dict):
-					continue
-				ref_dt = str(item.get("reference_doctype") or "").strip()
-				ref_name = item.get("reference_name")
-				if ref_dt == "Repair Order":
-					_add("RO", ref_name)
-				elif ref_dt == "Schedule Entry":
-					_add("SE", ref_name)
-		ro_collection = (
-			data.get("repair_orders")
-			if data.get("repair_orders") is not None
-			else res.get("repair_orders")
-		)
-		ro_objs: list[dict[str, Any]] = []
-		if isinstance(ro_collection, dict):
-			ro_objs = [v for v in ro_collection.values() if isinstance(v, dict)]
-		elif isinstance(ro_collection, list):
-			ro_objs = [v for v in ro_collection if isinstance(v, dict)]
-		for ro_obj in ro_objs:
-			_add("RO", ro_obj.get("name"))
-			_add("SE", ro_obj.get("origin_schedule_entry"))
-			se_rows = ro_obj.get("schedule_entries")
-			if isinstance(se_rows, list):
-				for row in se_rows:
-					if isinstance(row, dict):
-						_add("SE", row.get("schedule_entry"))
 
 	return list(dict.fromkeys(keys))
 
@@ -916,15 +883,11 @@ def _cmd_batch(
 	}
 
 
-def _cmd_cockpit(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
-	snap = c.get_cockpit_snapshot(date=getattr(a, "date", None), include_summary=s)
-	if isinstance(snap, dict) and snap.get("success") is False:
-		return snap
-	view = build_cockpit_view(snap)
-	out: dict[str, Any] = {"success": True, **view}
-	if s and isinstance(snap, dict) and snap.get("summary_card"):
-		out["summary_card"] = snap["summary_card"]
-	return out
+def _cmd_cockpit(a: argparse.Namespace, c: IsmAgentClient, _s: bool) -> dict[str, Any]:
+	res = c.get_cockpit_dashboard(date=getattr(a, "date", None))
+	if isinstance(res, dict) and "success" not in res:
+		return {"success": bool(res.get("ok", True)), **res}
+	return res
 
 
 def _cmd_publish_score(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict[str, Any]:
@@ -1158,6 +1121,11 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 		limit=a.limit,
 		include_summary=s,
 	),
+	"open-signals": lambda a, c, s: c.get_open_signals(
+		date=a.date,
+		limit=a.limit,
+		include_summary=s,
+	),
 	"create-action": lambda a, c, s: c.create_shop_action_item(
 		title=a.title,
 		category=a.category,
@@ -1173,16 +1141,6 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 	"resolve-action": lambda a, c, s: c.resolve_shop_action_item(
 		action_item=a.action_item,
 		resolution_notes=a.notes,
-		include_summary=s,
-	),
-	"sync-action": lambda a, c, s: c.sync_action_item_state(
-		dedup_key=a.dedup_key,
-		action=a.action,
-		snooze_minutes=a.snooze_minutes,
-		title=a.title,
-		notes=a.notes,
-		reference_doctype=a.ref_doctype,
-		reference_name=a.ref_name,
 		include_summary=s,
 	),
 	"cockpit": _cmd_cockpit,
@@ -1289,19 +1247,6 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 	),
 	"call-method": lambda a, c, _s: c.call_method(
 		method=a.method, args=_parse_json_opt(a.args_json, expected_type=dict)
-	),
-	"action-cards": lambda a, c, _s: c.get_action_cards_context(
-		action_items=[
-			part.strip()
-			for raw in (a.action_item or [])
-			for part in str(raw).split(",")
-			if part.strip()
-		]
-		or None,
-		repair_order=a.repair_order,
-		status=a.status,
-		include_events_limit=a.events_limit,
-		limit=a.limit,
 	),
 	"board-threads": lambda a, c, _s: c.list_board_threads(
 		status=a.status,

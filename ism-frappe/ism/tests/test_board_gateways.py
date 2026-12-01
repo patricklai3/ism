@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import importlib
 import io
-import json
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -19,8 +18,8 @@ from werkzeug.datastructures import FileStorage, ImmutableMultiDict
 from ism.api import board as board_api
 from ism.api.agent_serializers import build_ro_urls
 from ism.board.contracts import BoardContractError, ro_thread_key
-from ism.board.gateways import dispatch_board_ai_result
-from ism.board.projections import ensure_thread_for_ro
+from ism.board.projections import ensure_thread_for_ro, recompute_thread_projection
+from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
 from ism.tests.base import ISMTestCase
 
 
@@ -116,12 +115,25 @@ class TestBoardGateways(ISMTestCase):
 			self.track("Shop Board Event", ev_name)
 
 	def test_removed_endpoints_and_modules_absent(self):
-		for removed_endpoint in ("resolve_board_card", "undo_board_receipt", "price_part"):
+		for removed_endpoint in (
+			"resolve_board_card",
+			"undo_board_receipt",
+			"price_part",
+			"list_board_action_feed",
+			"update_board_action_card",
+			"get_action_cards_context",
+			"sync_cockpit_action",
+		):
 			self.assertFalse(
 				hasattr(board_api, removed_endpoint),
 				f"Removed endpoint {removed_endpoint} must not exist on ism.api.board",
 			)
-		for removed_mod in ("ism.board.comms_firewall", "ism.board.pricing"):
+		for removed_mod in (
+			"ism.board.comms_firewall",
+			"ism.board.pricing",
+			"ism.board.ai_providers",
+			"ism.board.orchestrator",
+		):
 			with self.assertRaises(ModuleNotFoundError):
 				importlib.import_module(removed_mod)
 
@@ -158,26 +170,17 @@ class TestBoardGateways(ISMTestCase):
 		self.assertIn(tkey_open, all_keys)
 		self.assertIn(tkey_closed, all_keys)
 
-		# Create an ACTION_CARD on ro_open -> status='NEEDS_ACTION' returns it
-		src = self._insert_capture_event(tkey_open, "Need supplement for front left bushing")
-		dispatch_board_ai_result(
-			src,
-			{
-				"transcript": "",
-				"summary": "Front left bushing supplement",
-				"followup_question": None,
-				"action_items": [
-					{
-						"title": "Add front left bushing supplement",
-						"details": "Cracked bushing on front left control arm.",
-						"category": "Quote / Supplement",
-						"priority": "High",
-						"suggested_action": "ADD_SUPPLEMENT",
-						"clearing_condition_type": "ro_has_supplement_or_service",
-					}
-				],
-			},
+		# Create an open Shop Action Item on ro_open -> status='NEEDS_ACTION' returns it
+		create_shop_action_item(
+			title="Add front left bushing supplement",
+			details="Cracked bushing on front left control arm.",
+			category="Quote / Supplement",
+			priority="High",
+			reference_doctype="Repair Order",
+			reference_name=ro_open.name,
+			source="Agent",
 		)
+		recompute_thread_projection(tkey_open, publish=False)
 		self._track_ro_board_artifacts(ro_open.name)
 		needs_res = board_api.list_board_threads(status="NEEDS_ACTION")
 		self.assertIn(tkey_open, {t["thread_key"] for t in needs_res["threads"]})
@@ -216,134 +219,9 @@ class TestBoardGateways(ISMTestCase):
 		open_view = board_api.get_board_thread(thread_key=tkey_open)
 		self.assertTrue(open_view["can_post"])
 
-	def test_action_feed_update_card_rbac_and_agent_context_bundle(self):
-		tech_email = self._create_user_with_roles("board_gw_tech@example.test", ["ISM Technician"])
-		mgr_email = self._create_user_with_roles("board_gw_mgr@example.test", ["ISM Manager"])
-
-		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
-		tkey = ensure_thread_for_ro(ro.name)
-
-		# Post capture with PNG attachment so get_action_cards_context can surface media proxy URLs
-		png_bytes = _make_png_bytes()
-		fake_file = FileStorage(stream=io.BytesIO(png_bytes), filename="crack.png", content_type="image/png")
-		fake_req = types.SimpleNamespace(files=ImmutableMultiDict([("files", fake_file)]), headers={})
-		with patch.object(frappe, "request", fake_req, create=True):
-			cap_res = board_api.post_board_capture(
-				repair_order=ro.name,
-				text="Front left bushing cracked and need to notify customer",
-				metadata={"skip_ai": True},
-			)
-		src_name = cap_res["event"]["name"]
-		self.track("Shop Board Event", src_name)
-		src_doc = frappe.get_doc("Shop Board Event", src_name)
-		src_doc.db_set("transcript", "Front left bushing cracked and notify customer", update_modified=False)
-		src_doc.reload()
-
-		dispatch_res = dispatch_board_ai_result(
-			src_doc,
-			{
-				"transcript": "Front left bushing cracked and notify customer",
-				"summary": "Supplement + customer update",
-				"followup_question": None,
-				"action_items": [
-					{
-						"title": "Add front left control arm supplement",
-						"details": "Bushing cracked on front left.",
-						"category": "Quote / Supplement",
-						"priority": "High",
-						"suggested_action": "ADD_SUPPLEMENT",
-						"clearing_condition_type": "ro_has_supplement_or_service",
-					},
-					{
-						"title": "Send customer ETA update",
-						"details": "Let customer know about extra hour.",
-						"category": "Customer Comms",
-						"priority": "Medium",
-						"suggested_action": "NOTIFY_CUSTOMER",
-						"clearing_condition_type": "ro_sms_or_email_sent",
-					},
-				],
-			},
-		)
-		self._track_ro_board_artifacts(ro.name)
-		act_ids = dispatch_res["action_items"]
-		self.assertEqual(len(act_ids), 2)
-		act1, act2 = act_ids[0], act_ids[1]
-
-		# 1. list_board_action_feed returns active RO open cards enriched with clearing_condition + thread_key/board_url
-		feed = board_api.list_board_action_feed(status="Open", repair_order=ro.name)
-		self.assertTrue(feed["ok"])
-		feed_by_id = {it["name"]: it for it in feed["items"]}
-		self.assertIn(act1, feed_by_id)
-		self.assertIn(act2, feed_by_id)
-		self.assertEqual(feed_by_id[act1]["thread_key"], tkey)
-		self.assertIn(ro.name, feed_by_id[act1]["board_url"])
-		self.assertEqual(feed_by_id[act1]["clearing_condition_type"], "ro_has_supplement_or_service")
-		self.assertIsInstance(feed_by_id[act1]["clearing_condition"], str)
-		self.assertIsInstance(feed_by_id[act1]["clearing_condition_params"], dict)
-
-		# 2. RBAC: ISM Technician blocked from update_board_action_card and get_action_cards_context
-		frappe.set_user(tech_email)
-		with self.assertRaises(frappe.PermissionError):
-			board_api.update_board_action_card(act1, "dismiss", notes="Tech should not dismiss")
-		with self.assertRaises(frappe.PermissionError):
-			board_api.get_action_cards_context(action_items=[act1])
-
-		# 3. Manager/Advisor get_action_cards_context: single card, multi-card, and by repair_order
-		frappe.set_user(mgr_email)
-		ctx_single = board_api.get_action_cards_context(action_items=act1)
-		self.assertTrue(ctx_single["ok"])
-		self.assertEqual(ctx_single["count"], 1)
-		item1 = ctx_single["items"][0]
-		self.assertEqual(item1["name"], act1)
-		self.assertEqual(item1["clearing_condition_type"], "ro_has_supplement_or_service")
-		self.assertIsInstance(item1["clearing_condition"], dict)
-		self.assertIsInstance(item1["clearing_condition_description"], str)
-		self.assertIn("Front left bushing cracked", item1["triggering_event"]["transcript"] or "")
-		self.assertGreaterEqual(len(item1["triggering_event"]["media_attachments"]), 1)
-		self.assertIn("ism.api.board.get_media", item1["triggering_event"]["media_attachments"][0]["url"])
-
-		ro_bundle = ctx_single["threads_by_ro"][ro.name]
-		self.assertEqual(ro_bundle["repair_order"]["name"], ro.name)
-		self.assertGreaterEqual(len(ro_bundle["services"]), 1)
-		self.assertGreaterEqual(len(ro_bundle["recent_events"]), 1)
-
-		ctx_multi = board_api.get_action_cards_context(action_items=[act1, act2])
-		self.assertEqual(ctx_multi["count"], 2)
-
-		ctx_by_ro = board_api.get_action_cards_context(repair_order=ro.name, status="Open")
-		self.assertEqual(ctx_by_ro["count"], 2)
-
-		# 4. Manager dismiss / reopen / resolve on update_board_action_card (silent, ZERO confirmation pill)
-		state_mut_before = frappe.db.count(
-			"Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}
-		)
-		dismiss_res = board_api.update_board_action_card(act2, "dismiss", notes="Not needed")
-		self.assertTrue(dismiss_res["ok"])
-		card2_name = frappe.db.get_value(
-			"Shop Board Event", {"payload_type": "ACTION_CARD", "action_item": act2}, "name"
-		)
-		self.assertEqual(frappe.db.get_value("Shop Board Event", card2_name, "resolution_state"), "REJECTED")
-		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}),
-			state_mut_before,
-		)
-
-		reopen_res = board_api.update_board_action_card(act2, "reopen")
-		self.assertTrue(reopen_res["ok"])
-		self.assertEqual(frappe.db.get_value("Shop Board Event", card2_name, "resolution_state"), "PENDING")
-
-		resolve_res = board_api.update_board_action_card(act2, "resolve", notes="Handled manually")
-		self.assertTrue(resolve_res["ok"])
-		self.assertEqual(frappe.db.get_value("Shop Board Event", card2_name, "resolution_state"), "RESOLVED")
-		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}),
-			state_mut_before,
-		)
-
 	def test_rest_api_endpoints_media_proxy_urls_and_seam6_pin_vault(self):
 		ro, _, _ = self._create_ro(approved=True)
-		tkey = ensure_thread_for_ro(ro.name)
+		ensure_thread_for_ro(ro.name)
 
 		# 1. build_ro_urls includes board_url and cockpit_url
 		urls = build_ro_urls(ro.name)
@@ -469,92 +347,6 @@ class TestBoardGateways(ISMTestCase):
 			frappe.set_user("Guest")
 			with self.assertRaises(frappe.PermissionError):
 				board_api.reveal_ro_pin(ro.name)
-
-	def test_get_thread_delta_returns_updated_cards_on_auto_clear_dismiss_and_transcript(self):
-		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
-		tkey = ensure_thread_for_ro(ro.name)
-		src = self._insert_capture_event(tkey, "Voice capture pending transcript")
-
-		res = dispatch_board_ai_result(
-			src,
-			{
-				"transcript": "",
-				"summary": "Two cards for delta test",
-				"followup_question": None,
-				"action_items": [
-					{
-						"title": "Add rear caliper supplement",
-						"details": "Rear caliper seized.",
-						"category": "Quote / Supplement",
-						"priority": "High",
-						"suggested_action": "ADD_SUPPLEMENT",
-						"clearing_condition_type": "ro_has_supplement_or_service",
-					},
-					{
-						"title": "Check customer callback",
-						"details": "Optional manual follow-up.",
-						"category": "Customer Comms",
-						"priority": "Low",
-						"suggested_action": "MANUAL_REVIEW",
-						"clearing_condition_type": "manual",
-					},
-				],
-			},
-		)
-		self._track_ro_board_artifacts(ro.name)
-		act_auto, act_dismiss = res["action_items"][0], res["action_items"][1]
-		card_auto = frappe.db.get_value(
-			"Shop Board Event", {"payload_type": "ACTION_CARD", "action_item": act_auto}, "name"
-		)
-		card_dismiss = frappe.db.get_value(
-			"Shop Board Event", {"payload_type": "ACTION_CARD", "action_item": act_dismiss}, "name"
-		)
-
-		ver_before = frappe.db.get_value("Shop Board Thread", tkey, "projection_version") or 1
-		after_event = card_dismiss
-
-		# 1. Auto-clear card_auto by adding a service row to the RO
-		ro.reload()
-		ro.append(
-			"services",
-			{
-				"service_title": "Rear Caliper Replacement",
-				"status": "Pending Approval",
-				"labor_hours": 1.0,
-				"labor_rate": 150.0,
-				"labor_amount": 150.0,
-				"parts_total": 0.0,
-				"total_amount": 150.0,
-			},
-		)
-		ro.save(ignore_permissions=True)
-
-		# 2. Dismiss card_dismiss manually
-		board_api.update_board_action_card(act_dismiss, "dismiss", notes="Handled")
-
-		# 3. Complete transcript on capture event
-		src.reload()
-		src.ai_status = "COMPLETED"
-		src.transcript = "Rear caliper is seized, need supplement"
-		src.save(ignore_permissions=True)
-
-		delta = board_api.get_thread_delta(
-			thread_key=tkey,
-			after_event=after_event,
-			known_projection_version=ver_before,
-		)
-		self.assertTrue(delta["ok"])
-		self.assertTrue(delta["changed"])
-		updated_by_name = {c["name"]: c for c in delta["updated_cards"]}
-
-		self.assertIn(card_auto, updated_by_name)
-		self.assertEqual(updated_by_name[card_auto]["resolution_state"], "RESOLVED")
-
-		self.assertIn(card_dismiss, updated_by_name)
-		self.assertEqual(updated_by_name[card_dismiss]["resolution_state"], "REJECTED")
-
-		self.assertIn(src.name, updated_by_name)
-		self.assertEqual(updated_by_name[src.name]["transcript"], "Rear caliper is seized, need supplement")
 
 	def test_get_board_thread_pricing_firewall_for_technician_vs_manager(self):
 		"""CH-932: Technician get_board_thread omits all RO pricing keys while Manager receives them."""
@@ -726,70 +518,6 @@ class TestBoardGateways(ISMTestCase):
 		self.assertEqual(dup_res["event"]["name"], ev_allowed.name)
 		self.assertEqual(dup_res["thread"]["thread_key"], tkey_allowed)
 
-	def test_dispatch_board_ai_result_handles_duplicate_entry_race(self):
-		"""CH-936: DuplicateEntryError race in dispatch_board_ai_result returns existing event without re-publishing."""
-		from ism.board import gateways as board_gateways
-
-		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
-		tkey = ensure_thread_for_ro(ro.name)
-		src_followup = self._insert_capture_event(tkey, "Need torque spec check")
-		src_card = self._insert_capture_event(tkey, "Left control arm bushing torn")
-
-		orig_lookup = board_gateways._get_event_name_by_idempotency_key
-
-		def _miss_initial_lookup(idempotency_key: str, *, lock_in_share_mode: bool = False):
-			if not lock_in_share_mode:
-				return None
-			return orig_lookup(idempotency_key, lock_in_share_mode=True)
-
-		# 1. Follow-up question branch race
-		first_followup = dispatch_board_ai_result(
-			src_followup,
-			{"followup_question": "Which wheel needs inspection?", "action_items": []},
-		)
-		self.assertEqual(first_followup["outcome"], "FOLLOWUP_QUESTION")
-		self.assertEqual(len(first_followup["events"]), 1)
-
-		with (
-			patch.object(board_gateways, "_get_event_name_by_idempotency_key", side_effect=_miss_initial_lookup),
-			patch.object(board_gateways, "_publish_board_event") as mock_publish,
-		):
-			raced_followup = dispatch_board_ai_result(
-				src_followup,
-				{"followup_question": "Which wheel needs inspection?", "action_items": []},
-			)
-		self.assertEqual(raced_followup["outcome"], "FOLLOWUP_QUESTION")
-		self.assertEqual(raced_followup["events"], first_followup["events"])
-		mock_publish.assert_not_called()
-
-		# 2. Action card branch race
-		card_payload = {
-			"action_items": [
-				{
-					"title": "Quote front left control arm replacement",
-					"details": "Torn bushing observed on lift",
-					"category": "Quote / Supplement",
-					"priority": "High",
-					"suggested_action": "add_supplement",
-				}
-			]
-		}
-		first_card = dispatch_board_ai_result(src_card, card_payload)
-		self.assertEqual(first_card["outcome"], "ACTION_CARDS")
-		self.assertEqual(len(first_card["events"]), 1)
-
-		with (
-			patch.object(board_gateways, "_get_event_name_by_idempotency_key", side_effect=_miss_initial_lookup),
-			patch.object(board_gateways, "_publish_board_event") as mock_publish,
-		):
-			raced_card = dispatch_board_ai_result(src_card, card_payload)
-		self.assertEqual(raced_card["outcome"], "ACTION_CARDS")
-		self.assertEqual(raced_card["events"], first_card["events"])
-		self.assertEqual(raced_card["action_items"], first_card["action_items"])
-		mock_publish.assert_not_called()
-
-		self._track_ro_board_artifacts(ro.name)
-
 	def test_reveal_ro_phone_key_rejects_technician_and_allows_advisor(self):
 		"""CH-937: reveal_ro_phone_key enforces Advisor/Manager-only role gate at API boundary."""
 		tech_email = self._create_user_with_roles("board_pk_tech@example.test", ["ISM Technician"])
@@ -829,3 +557,56 @@ class TestBoardGateways(ISMTestCase):
 			res = board_api.reveal_ro_phone_key(ro.name)
 		self.assertTrue(res["ok"])
 		self.assertTrue(res["phone_key_feature_installed"])
+
+	def test_post_board_capture_emits_tech_capture_signal_only_for_tech(self):
+		"""post_board_capture sets ai_status='NONE' and emits tech capture signal for TECH captures only."""
+		tech_email = self._create_user_with_roles("board_sig_tech@example.test", ["ISM Technician"])
+		mgr_email = self._create_user_with_roles("board_sig_mgr@example.test", ["ISM Manager"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Signal Tech",
+				"employee_name": "Signal Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=tech_emp.name,
+			status="Confirmed",
+		)
+		tkey = ensure_thread_for_ro(ro.name)
+
+		fake_signals = types.ModuleType("ism.signals")
+		mock_emit = MagicMock(return_value="ACT-TEST-001")
+		fake_signals.emit_tech_capture_signal = mock_emit
+
+		with patch.dict(sys.modules, {"ism.signals": fake_signals}):
+			frappe.set_user(tech_email)
+			tech_res = board_api.post_board_capture(thread_key=tkey, text="Lower control arm bushing torn")
+			self.assertTrue(tech_res["ok"])
+			self.assertEqual(tech_res["event"]["ai_status"], "NONE")
+			mock_emit.assert_called_once()
+			_, kwargs = mock_emit.call_args
+			self.assertEqual(kwargs["ro_name"], ro.name)
+			self.assertEqual(kwargs["text"], "Lower control arm bushing torn")
+			self.assertEqual(kwargs["media_refs"], [])
+
+			mock_emit.reset_mock()
+			frappe.set_user(mgr_email)
+			mgr_res = board_api.post_board_capture(thread_key=tkey, text="Advisor reply to tech")
+			self.assertTrue(mgr_res["ok"])
+			self.assertEqual(mgr_res["event"]["ai_status"], "NONE")
+			mock_emit.assert_not_called()
+
+		frappe.set_user("Administrator")
+		self._track_ro_board_artifacts(ro.name)

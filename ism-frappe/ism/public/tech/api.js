@@ -122,14 +122,6 @@ export async function getTechRepairOrder(repairOrder) {
 	);
 }
 
-export async function getTechScheduleEntry(scheduleEntry) {
-	return callTechEndpoint(
-		"get_tech_schedule_entry",
-		{ schedule_entry: scheduleEntry },
-		{ httpMethod: "GET" }
-	);
-}
-
 export async function pickUpVehicle(repairOrder) {
 	return callTechEndpoint("pick_up_vehicle", { repair_order: repairOrder });
 }
@@ -156,11 +148,5 @@ export async function updateInspectionItem({ repair_order, item_row_id, status, 
 		item_row_id,
 		status,
 		notes,
-	});
-}
-
-export async function revealScheduleEntryPin(scheduleEntry) {
-	return callTechEndpoint("reveal_schedule_entry_pin", {
-		schedule_entry: scheduleEntry,
 	});
 }

@@ -384,11 +384,11 @@ body.cockpit-body {
   color: var(--shop-text-muted, #94a3b8);
 }
 
-/* Main Workspace Layout */
+/* Main Workspace Layout (Full-Width) */
 .cockpit-workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 390px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
 }
 

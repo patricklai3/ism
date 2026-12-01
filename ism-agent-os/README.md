@@ -27,16 +27,18 @@
    pip install -e . --no-build-isolation
    ```
 
-## Included Shop Skills
+## Included Paperclip Actor Skills
 
-- `skills/ism-service-advisor/SKILL.md`: Vehicle intelligence, check-in walkaround inspections, customer intake, draft quotes, quote amendments, and approvals.
-- `skills/ism-shop-dispatcher/SKILL.md`: Dual-resource bay and technician scheduling, rescheduling, status updates, and ambient calendar sync.
-- `skills/ism-parts-specialist/SKILL.md`: Structured supplier catalog imports, alternate lookups, Tesla manual extraction, and procurement.
-- `skills/ism-floor-technician/SKILL.md`: Check-in inspections, shop floor transitions (`start`, `hold`, `park`, `complete`), supplements, and checkout.
-- `skills/ism-shop-executive/SKILL.md`: Daily floor telemetry, bottleneck detection, action items, and WIP reporting.
+- `skills/ism-intake-router/SKILL.md`: Read-only entity resolution, human-only physical field gate, Inbox clarification, and deterministic routing (`intake-router`).
+- `skills/ism-car-worker/SKILL.md`: Single-car Repair Order lifecycle — quotes, amendments, supplements, deferred work, check-in inspections, bay start/complete, and singleton delegation (`car-worker`).
+- `skills/ism-capacity-dispatcher/SKILL.md`: Serialized dual-resource bay & technician scheduling, 417 conflict recovery, bay holds/parks, and multi-objective day rebalancing (`capacity-actor`).
+- `skills/ism-parts-specialist/SKILL.md`: Serialized FIFO stock allocation, Tesla-offset pricing, catalog & Tesla manual ingestion, consolidated POs, stock receipts, and Storage Bins (`parts-actor`).
+- `skills/ism-billing-finance/SKILL.md`: Serialized ERPNext AR billing (`deposit`, `checkout`), AP 3-way match (`purchase-invoice`, `pay-purchase`), and EOD reconciliation (`billing-actor`).
+- `skills/ism-customer-comms/SKILL.md`: Context Firewall outbound customer SMS/email, `send-approval`, 300s dedup cooldown, Telnyx `STOP` compliance, and inbound routing (`comms-actor`).
+- `skills/ism-project-orchestrator/SKILL.md`: Ephemeral shop-wide initiatives — cockpit/P&L health scoring, operational time calibration, and WIP executive briefings (`project-orchestrator` template).
 
 ## CLI & Direct Frappe REST
 
-`tools/cli.py` (`ism-agent-os`) exposes curated shop subcommands (`quote`, `intake-slots`, `amend-quote`, `send-approval`, `slots`, `book`, `reschedule`, `appointment-status`, `create-ro-from-entry`, `estimate`, `status`, `cockpit`, `pnl-digest`, `publish-score`, `job-status`, `deposit`, `ingest-parts`, `price-part`, `alternates`, `fetch-tesla`, `tesla-generations`, `import-tesla`, `ingest-tesla`, `decode-vin`, `search-vehicles`, `vehicle-info`, `link-vehicle-customer`, `inspection-templates`, `apply-inspection`, `get-inspection`, `record-inspection`, `check-stock`, `procure`, `pay-purchase`, `purchase-invoice`, `tech-overview`, `unscheduled`, `receive-po`, `checkout`, `toggle-service`, `add-supplement`, `duplicate-side`, `deferred`, `add-deferred`, `action-items`, `action-cards`, `board-threads`, `board-thread`, `board-post`, `create-action`, `resolve-action`, `sync-action`, `batch`) plus generic Frappe REST commands (`list-docs`, `get-doc`, `create-doc`, `update-doc`, `call-method`). Parts pricing rules and thresholds are configured in `rules/parts_pricing.json` and documented in `rules/PARTS_PRICING.md`.
+`tools/cli.py` (`ism-agent-os`) exposes curated shop subcommands (`quote`, `intake-slots`, `amend-quote`, `send-approval`, `slots`, `book`, `reschedule`, `appointment-status`, `create-ro-from-entry`, `estimate`, `status`, `cockpit`, `pnl-digest`, `publish-score`, `job-status`, `deposit`, `ingest-parts`, `price-part`, `alternates`, `fetch-tesla`, `tesla-generations`, `import-tesla`, `ingest-tesla`, `decode-vin`, `search-vehicles`, `vehicle-info`, `link-vehicle-customer`, `inspection-templates`, `apply-inspection`, `get-inspection`, `record-inspection`, `check-stock`, `procure`, `pay-purchase`, `purchase-invoice`, `tech-overview`, `unscheduled`, `receive-po`, `checkout`, `toggle-service`, `add-supplement`, `duplicate-side`, `deferred`, `add-deferred`, `action-items`, `open-signals`, `board-threads`, `board-thread`, `board-post`, `create-action`, `resolve-action`, `batch`) plus generic Frappe REST commands (`list-docs`, `get-doc`, `create-doc`, `update-doc`, `call-method`). Parts pricing rules and thresholds are configured in `rules/parts_pricing.json` and documented in `rules/PARTS_PRICING.md`.
 
 All calls connect directly to Frappe REST endpoints (`/api/method/*` and `/api/resource/*`).

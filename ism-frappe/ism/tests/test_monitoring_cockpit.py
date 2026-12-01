@@ -159,7 +159,7 @@ class TestMonitoringCockpit(ISMTestCase):
 		)
 		self.assertTrue(snooze_res["success"])
 		self.track("Shop Action Item", snooze_res["data"]["name"])
-		self.assertEqual(snooze_res["data"]["source"], "Rule Snooze")
+		self.assertEqual(snooze_res["data"]["source"], "Agent")
 		self.assertTrue(bool(snooze_res["data"]["snoozed_until"]))
 
 		dismiss_res = sync_action_item_state(

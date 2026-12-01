@@ -23,7 +23,9 @@
       "model": "gemini-4-hydrogen-low",
       "frappe_user": "agent-intake@ism.local",
       "instructions_path": "agents/intake-router/AGENTS.md",
-      "skills": [],
+      "skills": [
+        "../skills/ism-intake-router/SKILL.md"
+      ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 15,
       "description": "Fast intake router for human-acquirable inputs. Read-only in Frappe."
@@ -40,8 +42,7 @@
       "frappe_user": "agent-car@ism.local",
       "instructions_path": "agents/car-worker/AGENTS.md",
       "skills": [
-        "../skills/ism-service-advisor/SKILL.md",
-        "../skills/ism-floor-technician/SKILL.md"
+        "../skills/ism-car-worker/SKILL.md"
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 75,
@@ -59,7 +60,7 @@
       "frappe_user": "agent-capacity@ism.local",
       "instructions_path": "agents/capacity-actor/AGENTS.md",
       "skills": [
-        "../skills/ism-shop-dispatcher/SKILL.md"
+        "../skills/ism-capacity-dispatcher/SKILL.md"
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 30,
@@ -95,7 +96,7 @@
       "frappe_user": "agent-billing@ism.local",
       "instructions_path": "agents/billing-actor/AGENTS.md",
       "skills": [
-        "../skills/ism-shop-executive/SKILL.md"
+        "../skills/ism-billing-finance/SKILL.md"
       ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 25,
@@ -112,10 +113,19 @@
       "model": "gemini-4-hydrogen-low",
       "frappe_user": "agent-comms@ism.local",
       "instructions_path": "agents/comms-actor/AGENTS.md",
-      "skills": [],
+      "skills": [
+        "../skills/ism-customer-comms/SKILL.md"
+      ],
       "heartbeat_interval_sec": 0,
       "monthly_budget_usd": 15,
       "description": "Enforces ISM Context Firewall and deduplication on all outbound customer SMS and email."
+    }
+  ],
+  "catalog_skills": [
+    {
+      "path": "../skills/ism-project-orchestrator/SKILL.md",
+      "role": "project-orchestrator",
+      "instructions_path": "templates/project-orchestrator/AGENTS.md"
     }
   ]
 }

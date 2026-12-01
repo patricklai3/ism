@@ -20,6 +20,7 @@ else:
 
 AGENT_ACTION_TTL_SECONDS = 30 * 86400
 AGENT_ACTION_MAX_ENTRIES = 500
+MEDIA_CACHE_TTL_SECONDS = 7 * 86400
 _LOCK_RETRY_SECONDS = 5.0
 _LOCK_RETRY_SLEEP = 0.02
 
@@ -149,6 +150,33 @@ def compute_action_fingerprint(item: Mapping[str, Any]) -> str:
 		"reference_doctype": str(item.get("reference_doctype") or ""),
 		"reference_name": str(item.get("reference_name") or ""),
 		"source": str(item.get("source") or ""),
+	}
+	encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+	return hashlib.sha256(encoded).hexdigest()
+
+
+def compute_signal_fingerprint(signal: Mapping[str, Any]) -> str:
+	"""Return the server-provided signal fingerprint or a deterministic SHA-256 fallback."""
+	existing = str(signal.get("fingerprint") or "").strip()
+	if existing:
+		return existing
+	payload = {
+		"signal_key": str(signal.get("signal_key") or ""),
+		"signal_kind": str(signal.get("signal_kind") or ""),
+		"origin": str(signal.get("origin") or ""),
+		"delivery_mode": str(signal.get("delivery_mode") or ""),
+		"owner_role": str(signal.get("owner_role") or ""),
+		"parent_key": str(signal.get("parent_key") or ""),
+		"title": str(signal.get("title") or ""),
+		"details": str(signal.get("details") or ""),
+		"priority": str(signal.get("priority") or ""),
+		"category": str(signal.get("category") or ""),
+		"reference_doctype": str(signal.get("reference_doctype") or ""),
+		"reference_name": str(signal.get("reference_name") or ""),
+		"action_item": str(signal.get("action_item") or ""),
+		"board_event": str(signal.get("board_event") or ""),
+		"media_refs": signal.get("media_refs") or [],
+		"metadata": signal.get("metadata") or {},
 	}
 	encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 	return hashlib.sha256(encoded).hexdigest()
@@ -326,20 +354,87 @@ def resolve_ticket(
 	return (None, "")
 
 
+def unbind_ticket(
+	keys: Sequence[str],
+	*,
+	data_dir: str | Path | None = None,
+) -> None:
+	"""Remove specific keys from ``ticket_map.json`` (e.g. before re-creating a re-triggered child signal)."""
+	clean_keys = {str(k or "").strip() for k in keys if str(k or "").strip()}
+	if not clean_keys:
+		return
+	base_dir = resolve_bridge_data_dir(data_dir)
+	path = base_dir / "ticket_map.json"
+	with state_lock(base_dir):
+		store = read_json_file(path, {"version": 1, "keys": {}, "updated_at": 0.0})
+		key_map = store.get("keys") if isinstance(store.get("keys"), dict) else {}
+		changed = False
+		for k in clean_keys:
+			if k in key_map:
+				key_map.pop(k, None)
+				changed = True
+		if changed:
+			store["keys"] = key_map
+			store["updated_at"] = time.time()
+			write_json_atomic(path, store)
+
+
+def prune_media_cache(
+	*,
+	data_dir: str | Path | None = None,
+	media_root: str | Path | None = None,
+	max_age_seconds: int = MEDIA_CACHE_TTL_SECONDS,
+	now_ts: float | None = None,
+) -> int:
+	"""Remove downloaded tech media files older than ``max_age_seconds`` and prune empty directories."""
+	root = Path(media_root).expanduser().resolve() if media_root is not None else (resolve_bridge_data_dir(data_dir) / "media")
+	if not root.is_dir():
+		return 0
+	cutoff = (time.time() if now_ts is None else float(now_ts)) - max(0, int(max_age_seconds))
+	removed = 0
+	for cur_root, dirs, files in os.walk(root, topdown=False):
+		root_path = Path(cur_root)
+		for fname in files:
+			fpath = root_path / fname
+			try:
+				if fpath.stat().st_mtime < cutoff:
+					fpath.unlink(missing_ok=True)
+					removed += 1
+			except OSError:
+				continue
+		for dname in dirs:
+			dpath = root_path / dname
+			try:
+				if not any(dpath.iterdir()):
+					dpath.rmdir()
+			except OSError:
+				continue
+	return removed
+
+
 def load_poller_state(*, data_dir: str | Path | None = None) -> dict[str, Any]:
 	base_dir = resolve_bridge_data_dir(data_dir)
 	path = base_dir / "bridge_state.json"
 	default = {
-		"version": 1,
+		"version": 2,
 		"initialized": False,
 		"action_fingerprints": {},
+		"seeded_fingerprints": {},
+		"active_signals": {},
+		"suppressed_signals": {},
+		"logged_comments": {},
+		"closed_parents": {},
 		"rebalance_initialized": False,
 		"rebalance_fingerprints": {},
 		"last_morning_rebalance_date": "",
 		"pool_cursor": {},
 	}
 	with state_lock(base_dir):
-		return read_json_file(path, default)
+		loaded = read_json_file(path, default)
+		for key, val in default.items():
+			if key not in loaded:
+				loaded[key] = json.loads(json.dumps(val))
+		return loaded
 
 
 def save_poller_state(state: dict[str, Any], *, data_dir: str | Path | None = None) -> None:
