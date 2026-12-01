@@ -800,9 +800,8 @@ def _evaluate_ro_derived_signals(
 		if ro_status == "Work Completed":
 			raw_out = ro.get("outstanding_amount")
 			balance = flt(raw_out) if raw_out is not None else flt(ro.get("grand_total"))
-			outstanding = flt(raw_out)
 			released = cint(ro.get("vehicle_released") or 0)
-			if outstanding > 0.01 or not released:
+			if balance > 0.01 or not released:
 				raw_signals.append(
 					{
 						"signal_key": f"checkout_ready:{ro_name}",
@@ -983,33 +982,15 @@ def _evaluate_stranded_draft_ledger_signals(ref_now: datetime) -> list[dict[str,
 	cutoff = add_to_date(ref_now, minutes=-STRANDED_DRAFT_MINUTES_THRESHOLD)
 	results: list[dict[str, Any]] = []
 
-	ro_by_si: dict[str, str] = {}
-	if frappe.db.exists("DocType", "Repair Order") and frappe.db.has_column("Repair Order", "sales_invoice"):
-		for row in frappe.get_all(
-			"Repair Order",
-			filters={"sales_invoice": ["is", "set"]},
-			fields=["name", "sales_invoice"],
-			limit_page_length=0,
-		):
-			if row.get("sales_invoice"):
-				ro_by_si[str(row["sales_invoice"])] = str(row["name"])
-
-	pe_si_links: dict[str, str] = {}
-	if frappe.db.exists("DocType", "Payment Entry Reference") and ro_by_si:
-		for row in frappe.get_all(
-			"Payment Entry Reference",
-			filters={"reference_doctype": "Sales Invoice", "reference_name": ["in", list(ro_by_si.keys())]},
-			fields=["parent", "reference_name"],
-			limit_page_length=0,
-		):
-			if row.get("parent") and row.get("reference_name") in ro_by_si:
-				pe_si_links[str(row["parent"])] = ro_by_si[str(row["reference_name"])]
-
 	ledger_specs = (
 		("Sales Invoice", "customer", "grand_total"),
 		("Purchase Invoice", "supplier", "grand_total"),
 		("Payment Entry", "party", "paid_amount"),
 	)
+	draft_batches: list[tuple[str, str, str, bool, list[dict[str, Any]]]] = []
+	draft_si_names: list[str] = []
+	draft_pe_names: list[str] = []
+
 	for dt, party_field, amount_field in ledger_specs:
 		if not frappe.db.exists("DocType", dt):
 			continue
@@ -1024,6 +1005,51 @@ def _evaluate_stranded_draft_ledger_signals(ref_now: datetime) -> list[dict[str,
 			order_by="creation asc, name asc",
 			limit_page_length=100,
 		)
+		if not rows:
+			continue
+		draft_batches.append((dt, party_field, amount_field, has_ro_col, rows))
+		if dt == "Sales Invoice":
+			for row in rows:
+				if not (has_ro_col and str(row.get("repair_order") or "").strip()):
+					draft_si_names.append(str(row["name"]))
+		elif dt == "Payment Entry":
+			for row in rows:
+				if not (has_ro_col and str(row.get("repair_order") or "").strip()):
+					draft_pe_names.append(str(row["name"]))
+
+	pe_si_refs: list[tuple[str, str]] = []
+	if draft_pe_names and frappe.db.exists("DocType", "Payment Entry Reference"):
+		for row in frappe.get_all(
+			"Payment Entry Reference",
+			filters={"parent": ["in", draft_pe_names], "reference_doctype": "Sales Invoice"},
+			fields=["parent", "reference_name"],
+			limit_page_length=0,
+		):
+			if row.get("parent") and row.get("reference_name"):
+				pe_si_refs.append((str(row["parent"]), str(row["reference_name"])))
+
+	relevant_si_names = sorted(set(draft_si_names) | {ref_si for _, ref_si in pe_si_refs})
+	ro_by_si: dict[str, str] = {}
+	if (
+		relevant_si_names
+		and frappe.db.exists("DocType", "Repair Order")
+		and frappe.db.has_column("Repair Order", "sales_invoice")
+	):
+		for row in frappe.get_all(
+			"Repair Order",
+			filters={"sales_invoice": ["in", relevant_si_names]},
+			fields=["name", "sales_invoice"],
+			limit_page_length=0,
+		):
+			if row.get("sales_invoice"):
+				ro_by_si[str(row["sales_invoice"])] = str(row["name"])
+
+	pe_si_links: dict[str, str] = {}
+	for parent_pe, ref_si in pe_si_refs:
+		if ref_si in ro_by_si:
+			pe_si_links[parent_pe] = ro_by_si[ref_si]
+
+	for dt, party_field, amount_field, has_ro_col, rows in draft_batches:
 		for row in rows:
 			doc_name = str(row["name"])
 			ro_name = str(row.get("repair_order") or "").strip() if has_ro_col else ""

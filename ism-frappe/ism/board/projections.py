@@ -19,6 +19,7 @@ from ism.board.contracts import (
 	parse_ro_from_thread_key,
 	ro_thread_key,
 )
+from ism.board.gateways import _get_event_name_by_idempotency_key
 from ism.permissions import (
 	_get_assigned_employees_for_ro,
 	_get_enabled_users_for_employees,
@@ -629,7 +630,7 @@ def project_external_domain_event(
 		ev.insert(ignore_permissions=True)
 	except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
 		if clean_idem:
-			return frappe.db.get_value("Shop Board Event", {"idempotency_key": clean_idem}, "name")
+			return _get_event_name_by_idempotency_key(clean_idem, lock_in_share_mode=True)
 		return None
 
 	recompute_thread_projection(target_thread_key, publish=True)

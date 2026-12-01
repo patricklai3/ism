@@ -427,3 +427,57 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		]
 		self.assertGreaterEqual(len(event_share_queries), 1)
 		self.assertGreaterEqual(len(ro_share_queries), 1)
+
+	def test_project_external_domain_event_duplicate_entry_uses_locking_current_read(self):
+		"""CH-1134: project_external_domain_event recovers event name via LOCK IN SHARE MODE."""
+		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
+		tkey = ensure_thread_for_ro(ro.name)
+		self.track("Shop Board Thread", tkey)
+
+		idem_key = f"ch1134-proj-{frappe.generate_hash(length=8)}"
+		existing = self._insert_event(
+			tkey,
+			repair_order=ro.name,
+			actor_type="SYSTEM",
+			payload_type="STATE_MUTATION",
+			body_text="Concurrent domain event",
+			idempotency_key=idem_key,
+		)
+
+		real_get_value = frappe.db.get_value
+		real_get_doc = frappe.get_doc
+		real_sql = frappe.db.sql
+		lock_queries: list[str] = []
+
+		def _stale_get_value(doctype, *args, **kwargs):
+			if doctype == "Shop Board Event":
+				return None
+			return real_get_value(doctype, *args, **kwargs)
+
+		def _dup_get_doc(*args, **kwargs):
+			if args and isinstance(args[0], dict) and args[0].get("doctype") == "Shop Board Event":
+				class _DupDoc:
+					def insert(self, **_kw):
+						raise frappe.DuplicateEntryError("Shop Board Event", idem_key)
+
+				return _DupDoc()
+			return real_get_doc(*args, **kwargs)
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if isinstance(query, str) and "LOCK IN SHARE MODE" in query.upper():
+				lock_queries.append(query)
+			return real_sql(query, values, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
+			patch.object(frappe, "get_doc", side_effect=_dup_get_doc),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+		):
+			resolved_name = project_external_domain_event(
+				"PORTAL_QUOTE_APPROVED",
+				{"repair_order": ro.name, "summary": "Concurrent domain event"},
+				idempotency_key=idem_key,
+			)
+
+		self.assertEqual(resolved_name, existing.name)
+		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))

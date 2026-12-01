@@ -957,3 +957,99 @@ class TestBoardGateways(ISMTestCase):
 				backend._exchange_service_account_token()
 			mock_sign.assert_not_called()
 			mock_post.assert_not_called()
+
+	def test_post_board_capture_duplicate_entry_uses_locking_current_read(self):
+		"""CH-1134: DuplicateEntryError under stale snapshot uses LOCK IN SHARE MODE without get_doc."""
+		ro_a, _, _ = self._create_ro(approved=True)
+		ro_b, _, _ = self._create_ro(approved=True)
+		tkey_a = ensure_thread_for_ro(ro_a.name)
+		tkey_b = ensure_thread_for_ro(ro_b.name)
+		self.track("Shop Board Thread", tkey_a)
+		self.track("Shop Board Thread", tkey_b)
+
+		idem_key = f"ch1134-capture-{frappe.generate_hash(length=8)}"
+		existing = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey_a,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro_a.name,
+				"event_timestamp": now_datetime(),
+				"actor_type": "MANAGER",
+				"actor_user": "Administrator",
+				"payload_type": "TEXT",
+				"body_text": "Original concurrent capture",
+				"resolution_state": "NONE",
+				"idempotency_key": idem_key,
+				"ai_status": "NONE",
+			}
+		).insert(ignore_permissions=True)
+		self.track(existing)
+
+		real_get_value = frappe.db.get_value
+		real_get_doc = frappe.get_doc
+		real_sql = frappe.db.sql
+		lock_queries: list[str] = []
+
+		def _stale_get_value(doctype, *args, **kwargs):
+			if doctype == "Shop Board Event":
+				return None
+			return real_get_value(doctype, *args, **kwargs)
+
+		def _stale_get_doc(*args, **kwargs):
+			if args and isinstance(args[0], dict) and args[0].get("doctype") == "Shop Board Event":
+				doc = MagicMock()
+				doc.insert.side_effect = frappe.DuplicateEntryError("Shop Board Event", idem_key)
+				return doc
+			if len(args) >= 2 and args[0] == "Shop Board Event":
+				raise frappe.DoesNotExistError(f"Stale snapshot cannot see {args[1]}")
+			return real_get_doc(*args, **kwargs)
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if isinstance(query, str) and "LOCK IN SHARE MODE" in query.upper():
+				lock_queries.append(query)
+			return real_sql(query, values, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
+			patch.object(frappe, "get_doc", side_effect=_stale_get_doc),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+		):
+			same_thread_res = board_api.post_board_capture(
+				thread_key=tkey_a,
+				text="Duplicate capture retry",
+				idempotency_key=idem_key,
+			)
+
+		self.assertTrue(same_thread_res["ok"])
+		self.assertTrue(same_thread_res["duplicate"])
+		self.assertEqual(same_thread_res["event"]["name"], existing.name)
+		self.assertEqual(same_thread_res["event"]["body_text"], "Original concurrent capture")
+		self.assertEqual(same_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
+
+		# Cross-thread duplicate must also read the existing thread via LOCK IN SHARE MODE
+		lock_queries.clear()
+
+		def _stale_cross_thread_get_doc(*args, **kwargs):
+			if len(args) >= 2 and args[0] == "Shop Board Thread" and args[1] == tkey_a:
+				raise frappe.DoesNotExistError(f"Stale snapshot cannot see {args[1]}")
+			return _stale_get_doc(*args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
+			patch.object(frappe, "get_doc", side_effect=_stale_cross_thread_get_doc),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+		):
+			cross_thread_res = board_api.post_board_capture(
+				thread_key=tkey_b,
+				text="Cross-thread duplicate retry",
+				idempotency_key=idem_key,
+			)
+
+		self.assertTrue(cross_thread_res["ok"])
+		self.assertTrue(cross_thread_res["duplicate"])
+		self.assertEqual(cross_thread_res["event"]["name"], existing.name)
+		self.assertEqual(cross_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
+		self.assertTrue(any("tabShop Board Thread" in q for q in lock_queries))
