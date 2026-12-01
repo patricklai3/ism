@@ -3606,6 +3606,246 @@ class TestAgentFacade(ISMTestCase):
 				parts_data=[{"item_code": "CH995-PART", "qty": 1}],
 			)
 
+	def test_ch1141_rebalance_inputs_includes_future_blockers_for_multiday_target(self):
+		"""CH-1141: get_rebalance_inputs includes future-day blockers in (iso_date, max_date_str] with frt_hours=0.0."""
+		from frappe.utils import getdate
+
+		from ism.api.agent_assignment import get_rebalance_inputs
+
+		target_date = add_days(today(), 21)
+		while getdate(target_date).weekday() != 0:
+			target_date = add_days(target_date, 1)
+		next_day = add_days(target_date, 1)
+		after_next = add_days(target_date, 2)
+
+		se_multiday = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="15:00:00",
+			estimated_duration=240,
+			status="Confirmed",
+			service_bay=None,
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_multiday.name,
+			{"scheduled_date": target_date, "completion_date": next_day},
+			update_modified=False,
+		)
+
+		se_future_blocker = self.create_test_schedule_entry(
+			scheduled_date=next_day,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			service_bay=None,
+		)
+		se_future_cancelled = self.create_test_schedule_entry(
+			scheduled_date=next_day,
+			scheduled_time="11:00:00",
+			estimated_duration=60,
+			status="Cancelled",
+			service_bay=None,
+		)
+		se_beyond = self.create_test_schedule_entry(
+			scheduled_date=after_next,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			service_bay=None,
+		)
+
+		res = get_rebalance_inputs(target_date=target_date)
+		self.assertTrue(res["success"])
+		entries_by_name = {e["name"]: e for e in res["data"]["window_entries"]}
+
+		self.assertIn(se_multiday.name, entries_by_name)
+		self.assertIn(se_future_blocker.name, entries_by_name)
+		self.assertEqual(entries_by_name[se_future_blocker.name]["frt_hours"], 0.0)
+		self.assertEqual(entries_by_name[se_future_blocker.name]["required_skills"], [])
+		self.assertNotIn(se_future_cancelled.name, entries_by_name)
+		self.assertNotIn(se_beyond.name, entries_by_name)
+
+	def test_ch1142_detect_leave_conflicts_ignores_non_leave_offshift_overruns(self):
+		"""CH-1142: detect_leave_conflicts_for_entries only flags segments genuinely blocked by an approved leave."""
+		from ism.api.agent_assignment import detect_leave_conflicts_for_entries
+
+		day1 = "2026-07-06"  # Monday
+		day2 = "2026-07-07"  # Tuesday
+		settings = {
+			"operating_hours_start": "08:00:00",
+			"operating_hours_end": "17:00:00",
+			"break_start": "12:00:00",
+			"break_end": "13:00:00",
+		}
+		profiles = {
+			"EMP-T1": {
+				"employee": "EMP-T1",
+				"weekly_schedule": {
+					"Monday": {
+						"is_working_day": 1,
+						"shift_start": "08:00:00",
+						"shift_end": "15:00:00",
+						"break_start": "12:00:00",
+						"break_end": "13:00:00",
+					},
+					"Tuesday": {
+						"is_working_day": 1,
+						"shift_start": "08:00:00",
+						"shift_end": "16:00:00",
+						"break_start": "12:00:00",
+						"break_end": "13:00:00",
+					},
+				},
+			}
+		}
+		leaves_by_emp = {
+			"EMP-T1": [
+				{
+					"name": "LV-AM-DAY2",
+					"from_date": day2,
+					"to_date": day2,
+					"half_day": 1,
+					"half_day_date": day2,
+					"ism_half_day_period": "AM",
+				}
+			]
+		}
+		entries = [
+			{
+				"name": "SE-DAY1-OVERRUN",
+				"assigned_technician": "EMP-T1",
+				"scheduled_date": day1,
+				"scheduled_time": "15:00:00",
+				"estimated_duration": 60,
+				"status": "Confirmed",
+			},
+			{
+				"name": "SE-DAY2-AFTERHOURS",
+				"assigned_technician": "EMP-T1",
+				"scheduled_date": day2,
+				"scheduled_time": "16:00:00",
+				"estimated_duration": 60,
+				"status": "Confirmed",
+			},
+			{
+				"name": "SE-DAY2-AM-HIT",
+				"assigned_technician": "EMP-T1",
+				"scheduled_date": day2,
+				"scheduled_time": "09:00:00",
+				"estimated_duration": 60,
+				"status": "Confirmed",
+			},
+		]
+
+		conflicts = detect_leave_conflicts_for_entries(
+			entries,
+			profiles=profiles,
+			leaves_by_emp=leaves_by_emp,
+			settings=settings,
+			is_holiday_fn=lambda _d: False,
+		)
+		self.assertEqual([c["schedule_entry"] for c in conflicts], ["SE-DAY2-AM-HIT"])
+		self.assertEqual(conflicts[0]["conflict_dates"], [day2])
+		self.assertEqual(conflicts[0]["leave_names"], ["LV-AM-DAY2"])
+
+	def test_ch1143_apply_time_calibration_batch_pkg_create_perm_and_duplicate_fallback(self):
+		"""CH-1143 & CH-1118: batch Service Package validation, create permission check, FOR UPDATE lock, and DuplicateEntryError fallback."""
+		from ism.api.agent_calibration import apply_time_calibration
+
+		suffix = frappe.generate_hash(length=6).upper()
+		missing_pkg = f"{TEST_PREFIX}NO-PKG-{suffix}"
+		with self.assertRaises(frappe.DoesNotExistError):
+			apply_time_calibration(
+				packages=[
+					{"name": missing_pkg, "calibrated_median_minutes": 45.0, "calibrated_sigma": 0.3},
+				]
+			)
+
+		new_code = f"CH1143NEW{suffix}"
+		real_has_perm = frappe.has_permission
+
+		def _deny_create(doctype, ptype="read", *args, **kwargs):
+			if doctype == "Service Overlap Group" and ptype == "create":
+				if kwargs.get("throw"):
+					raise frappe.PermissionError("No create permission")
+				return False
+			return real_has_perm(doctype, ptype, *args, **kwargs)
+
+		with patch("ism.api.agent_calibration.frappe.has_permission", side_effect=_deny_create):
+			with self.assertRaises(frappe.PermissionError):
+				apply_time_calibration(
+					overlap_groups=[{"group_code": new_code, "calibrated_overlap_factor": 0.65}]
+				)
+
+		# Pre-existing group with manual_overlap_factor: normal FOR UPDATE path preserves manual override
+		existing_code = f"CH1143EX{suffix}"
+		existing_doc = frappe.get_doc(
+			{
+				"doctype": "Service Overlap Group",
+				"group_code": existing_code,
+				"group_label": existing_code,
+				"calibrated_overlap_factor": 0.70,
+				"manual_overlap_factor": 0.72,
+			}
+		).insert(ignore_permissions=True)
+		self.track(existing_doc)
+
+		res_existing = apply_time_calibration(
+			overlap_groups=[{"group_code": existing_code, "calibrated_overlap_factor": 0.60}]
+		)
+		self.assertTrue(res_existing["success"])
+		grp_out = res_existing["data"]["updated_overlap_groups"][0]
+		self.assertAlmostEqual(grp_out["calibrated_overlap_factor"], 0.60, places=3)
+		self.assertAlmostEqual(grp_out["manual_overlap_factor"], 0.72, places=3)
+		self.assertAlmostEqual(grp_out["effective_overlap_factor"], 0.72, places=3)
+
+		# Concurrent insert race: initial FOR UPDATE returns empty, insert raises DuplicateEntryError, re-lock honors manual_overlap_factor
+		race_code = f"CH1143RC{suffix}"
+		race_doc = frappe.get_doc(
+			{
+				"doctype": "Service Overlap Group",
+				"group_code": race_code,
+				"group_label": race_code,
+				"calibrated_overlap_factor": 0.75,
+				"manual_overlap_factor": 0.68,
+			}
+		).insert(ignore_permissions=True)
+		self.track(race_doc)
+
+		real_sql = frappe.db.sql
+		intercepted = {"initial_lock": False}
+
+		def _sql_race(query, values=(), *args, **kwargs):
+			if (
+				not intercepted["initial_lock"]
+				and "tabService Overlap Group" in str(query)
+				and "WHERE name IN" in str(query)
+				and "FOR UPDATE" in str(query)
+			):
+				intercepted["initial_lock"] = True
+				return []
+			return real_sql(query, values, *args, **kwargs)
+
+		with patch("ism.api.agent_calibration.frappe.db.sql", side_effect=_sql_race):
+			res_race = apply_time_calibration(
+				overlap_groups=[{"group_code": race_code, "calibrated_overlap_factor": 0.55}]
+			)
+
+		self.assertTrue(intercepted["initial_lock"])
+		self.assertTrue(res_race["success"])
+		race_out = res_race["data"]["updated_overlap_groups"][0]
+		self.assertAlmostEqual(race_out["calibrated_overlap_factor"], 0.55, places=3)
+		self.assertAlmostEqual(race_out["manual_overlap_factor"], 0.68, places=3)
+		self.assertAlmostEqual(race_out["effective_overlap_factor"], 0.68, places=3)
+		db_vals = frappe.db.get_value(
+			"Service Overlap Group",
+			race_code,
+			["calibrated_overlap_factor", "effective_overlap_factor"],
+			as_dict=True,
+		)
+		self.assertAlmostEqual(db_vals["calibrated_overlap_factor"], 0.55, places=3)
+		self.assertAlmostEqual(db_vals["effective_overlap_factor"], 0.68, places=3)
+
 
 
 

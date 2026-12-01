@@ -479,12 +479,6 @@ def apply_time_calibration(
 			frappe.throw(_("Duplicate Service Package '{0}' in packages payload.").format(pkg_name), frappe.ValidationError)
 		seen_pkgs.add(pkg_name)
 
-		if not frappe.db.exists("Service Package", pkg_name):
-			frappe.throw(
-				_("Service Package '{0}' does not exist.").format(pkg_name),
-				frappe.DoesNotExistError,
-			)
-
 		median_min = _parse_finite_float(
 			entry.get("calibrated_median_minutes"),
 			label=f"packages[{idx}].calibrated_median_minutes",
@@ -508,6 +502,23 @@ def apply_time_calibration(
 			)
 
 		validated_pkgs.append((pkg_name, round(median_min, 1), round(sigma, 3)))
+
+	if validated_pkgs:
+		existing_pkgs = set(
+			frappe.get_all(
+				"Service Package",
+				filters={"name": ["in", [pkg_name for pkg_name, _m, _s in validated_pkgs]]},
+				pluck="name",
+				ignore_permissions=True,
+				limit_page_length=0,
+			)
+		)
+		for pkg_name, _median_min, _sigma in validated_pkgs:
+			if pkg_name not in existing_pkgs:
+				frappe.throw(
+					_("Service Package '{0}' does not exist.").format(pkg_name),
+					frappe.DoesNotExistError,
+				)
 
 	validated_grps: List[Tuple[str, str, float]] = []
 	seen_grps: set[str] = set()
@@ -535,8 +546,29 @@ def apply_time_calibration(
 		label = str(entry.get("group_label") or "").strip() or code
 		validated_grps.append((code, label, round(factor, 3)))
 
+	# Lock existing overlap group rows in deterministic order and verify create permission before writes
+	locked_manual_by_code: dict[str, float] = {}
+	if validated_grps:
+		target_codes = sorted({code for code, _label, _factor in validated_grps})
+		locked_rows = frappe.db.sql(
+			"""
+			SELECT name, manual_overlap_factor
+			FROM `tabService Overlap Group`
+			WHERE name IN %s
+			ORDER BY name ASC
+			FOR UPDATE
+			""",
+			(tuple(target_codes),),
+			as_dict=True,
+		)
+		locked_manual_by_code = {
+			str(r["name"]): flt(r.get("manual_overlap_factor")) for r in locked_rows
+		}
+		if any(code not in locked_manual_by_code for code, _label, _factor in validated_grps):
+			frappe.has_permission("Service Overlap Group", "create", throw=True)
+
 	# Apply validated writes
-	updated_packages: List[Dict[str, Any]] = []
+	updated_packages: list[dict[str, Any]] = []
 	for pkg_name, median_min, sigma in validated_pkgs:
 		frappe.db.set_value(
 			"Service Package",
@@ -555,10 +587,10 @@ def apply_time_calibration(
 			}
 		)
 
-	updated_overlap_groups: List[Dict[str, Any]] = []
+	updated_overlap_groups: list[dict[str, Any]] = []
 	for code, label, factor in validated_grps:
-		if frappe.db.exists("Service Overlap Group", code):
-			manual = flt(frappe.db.get_value("Service Overlap Group", code, "manual_overlap_factor"))
+		if code in locked_manual_by_code:
+			manual = locked_manual_by_code[code]
 			effective = flt(manual, 3) if manual > 0 else factor
 			frappe.db.set_value(
 				"Service Overlap Group",
@@ -579,9 +611,33 @@ def apply_time_calibration(
 					"effective_overlap_factor": factor,
 				}
 			)
-			doc.insert()
-			effective = flt(doc.effective_overlap_factor, 3)
-			manual = flt(doc.manual_overlap_factor)
+			try:
+				doc.insert()
+			except frappe.DuplicateEntryError:
+				relocked = frappe.db.sql(
+					"""
+					SELECT manual_overlap_factor
+					FROM `tabService Overlap Group`
+					WHERE name = %s
+					FOR UPDATE
+					""",
+					(code,),
+					as_dict=True,
+				)
+				manual = flt(relocked[0].get("manual_overlap_factor")) if relocked else 0.0
+				effective = flt(manual, 3) if manual > 0 else factor
+				frappe.db.set_value(
+					"Service Overlap Group",
+					code,
+					{
+						"calibrated_overlap_factor": factor,
+						"effective_overlap_factor": effective,
+					},
+					update_modified=False,
+				)
+			else:
+				effective = flt(doc.effective_overlap_factor, 3)
+				manual = flt(doc.manual_overlap_factor)
 
 		updated_overlap_groups.append(
 			{

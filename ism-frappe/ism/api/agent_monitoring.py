@@ -29,13 +29,13 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
-from ism.api.agent_assignment import detect_leave_conflicts_for_entries
+from ism.api.agent_assignment import _resolve_rebalance_profiles, detect_leave_conflicts_for_entries
 from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, load_bay_tags_map
 from ism.scheduling.entry_queries import build_holiday_checker
 from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_duration
 from ism.scheduling.shifts import fetch_leaves_with_period
-from ism.scheduling.skills import load_active_technician_profiles
+from ism.scheduling.skills import load_active_technician_employee_ids, load_active_technician_profiles
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
 
 _ACTIVE_RO_STATUSES: Tuple[str, ...] = (
@@ -435,8 +435,12 @@ def get_cockpit_snapshot(
 			*carryover_entries,
 			*(e for e in raw_entries if e.get("assigned_technician")),
 		]
-		if conflict_entries and raw_profiles:
-			emp_ids = sorted(raw_profiles.keys())
+		conflict_profiles = raw_profiles
+		if conflict_entries and not conflict_profiles:
+			active_emp_ids = load_active_technician_employee_ids(settings=settings)
+			conflict_profiles, _using_fallback = _resolve_rebalance_profiles(active_emp_ids)
+		if conflict_entries and conflict_profiles:
+			emp_ids = sorted(conflict_profiles.keys())
 			min_conflict_date = min(
 				[target_date]
 				+ [str(e.get("scheduled_date")) for e in conflict_entries if e.get("scheduled_date")]
@@ -454,7 +458,7 @@ def get_cockpit_snapshot(
 				is_holiday_fn = build_holiday_checker(settings.get("holiday_list"), min_conflict_date)
 				leave_conflicts = detect_leave_conflicts_for_entries(
 					conflict_entries,
-					profiles=raw_profiles,
+					profiles=conflict_profiles,
 					leaves_by_emp=leaves_by_emp,
 					settings=settings,
 					is_holiday_fn=is_holiday_fn,
