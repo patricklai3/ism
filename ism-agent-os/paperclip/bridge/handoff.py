@@ -7,13 +7,21 @@ Usage:
 
     # Post structured result back to the parent ticket, close child sub-issue, and wake parent owner:
     python -m paperclip.bridge.handoff --reply-parent --body "Sales Invoice SINV-0042 submitted." --payload-json @result.json
+
+    # Ask the Human Board for missing info or low-confidence clarification in the Paperclip Inbox (moves task to in_review & wakes on answer):
+    python -m paperclip.bridge.handoff --clarify --title "Missing check-in fields for RO-0142" --question "What is the current odometer reading (km)?" --question "What is the vehicle color and license plate?"
+
+    # Escalate a policy gate, AP mismatch, or unresolvable exception as a Paperclip Board Approval in the Inbox:
+    python -m paperclip.bridge.handoff --escalate --title "Approve AP variance on INV-884" --body "Vendor bill is $145.00 above PO-0091." --recommended-action "Approve variance or hold payment."
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -24,6 +32,12 @@ AGENT_OS_ROOT = PAPERCLIP_DIR.parent
 if str(AGENT_OS_ROOT) not in sys.path:
 	sys.path.insert(0, str(AGENT_OS_ROOT))
 
+from paperclip.bridge.paperclip_client import (
+	PaperclipApiError,
+	PaperclipClient,
+	PaperclipConfig,
+)
+from paperclip.scripts.provision_paperclip import load_paperclip_env
 from tools.actor_policy import (
 	ContextFirewallError,
 	get_active_actor_role,
@@ -38,13 +52,6 @@ from tools.event_poller import (
 	resolve_ticket,
 	save_poller_state,
 )
-
-from paperclip.bridge.paperclip_client import (
-	PaperclipApiError,
-	PaperclipClient,
-	PaperclipConfig,
-)
-from paperclip.scripts.provision_paperclip import load_paperclip_env
 
 _VALID_PRIORITIES = frozenset({"low", "medium", "high", "urgent"})
 _ROLE_ALIASES: dict[str, str] = {
@@ -135,8 +142,152 @@ def _build_client_and_company(
 		env.get("PAPERCLIP_COMPANY_ID")
 		or str(routing_map.get("company_id") or "")
 	).strip()
-	pc_client = client or PaperclipClient(PaperclipConfig(url=url, api_token=token, company_id=company_id))
+	run_id = (env.get("PAPERCLIP_RUN_ID") or "").strip()
+	pc_client = client or PaperclipClient(
+		PaperclipConfig(url=url, api_token=token, company_id=company_id, run_id=run_id)
+	)
 	return pc_client, company_id
+
+
+def _resolve_self_agent_id(routing_map: Mapping[str, Any], env: Mapping[str, str]) -> str | None:
+	direct = str(env.get("PAPERCLIP_AGENT_ID") or "").strip()
+	if direct:
+		return direct
+	instance = str(env.get("ISM_ACTOR_INSTANCE") or "").strip().lower()
+	role = get_active_actor_role(env)
+	for entry in routing_map.get("agents") or []:
+		if isinstance(entry, Mapping):
+			slug = str(entry.get("slug") or "").strip().lower()
+			agent_id = str(entry.get("agent_id") or "").strip()
+			if instance and slug == instance and agent_id:
+				return agent_id
+	if role:
+		roles_map = routing_map.get("roles") or {}
+		candidates = [str(a).strip() for a in (roles_map.get(role) or []) if str(a).strip()]
+		if len(candidates) == 1:
+			return candidates[0]
+	return None
+
+
+def _slugify_id(text: str, fallback: str) -> str:
+	slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+	return (slug[:48] or fallback)
+
+
+def _parse_option_shorthand(raw: str, idx: int) -> dict[str, Any]:
+	parts = [p.strip() for p in str(raw or "").split("::")]
+	if len(parts) >= 3:
+		opt_id, label, desc = parts[0], parts[1], "::".join(parts[2:]).strip()
+	elif len(parts) == 2:
+		opt_id, label, desc = parts[0], parts[1], ""
+	else:
+		label = parts[0]
+		opt_id = _slugify_id(label, f"opt_{idx}")
+		desc = ""
+	if not label:
+		raise ValueError(f"Invalid --option '{raw}': label cannot be empty.")
+	entry: dict[str, Any] = {"id": opt_id or _slugify_id(label, f"opt_{idx}"), "label": label}
+	if desc:
+		entry["description"] = desc
+	return entry
+
+
+def _normalize_question_set(
+	questions: Sequence[Mapping[str, Any]] | None,
+	shorthand_questions: Sequence[str] | None = None,
+	shorthand_options: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
+	raw_items: list[Mapping[str, Any]] = []
+	if questions is not None:
+		if not isinstance(questions, Sequence) or isinstance(questions, (str, bytes)):
+			raise ValueError("--questions-json must be a JSON array of question objects.")
+		raw_items.extend(questions)
+
+	if shorthand_questions:
+		opts = [_parse_option_shorthand(o, i + 1) for i, o in enumerate(shorthand_options or [])]
+		if opts and len(shorthand_questions) != 1:
+			raise ValueError("--option shorthand can only be combined with a single --question; use --questions-json for multi-question choices.")
+		for idx, raw_q in enumerate(shorthand_questions, start=1):
+			text = str(raw_q or "").strip()
+			if not text:
+				continue
+			if "::" in text:
+				q_id_raw, prompt = text.split("::", 1)
+				q_id = _slugify_id(q_id_raw, f"q_{idx}")
+				prompt = prompt.strip()
+			else:
+				q_id = _slugify_id(text, f"q_{idx}")
+				prompt = text
+			item: dict[str, Any] = {"id": q_id, "prompt": prompt, "required": True}
+			if opts:
+				item["answerMode"] = "single_select"
+				item["options"] = opts
+				item["customAnswer"] = {"enabled": True}
+			else:
+				item["answerMode"] = "text"
+			raw_items.append(item)
+	elif shorthand_options:
+		raise ValueError("--option requires --question.")
+
+	if not raw_items:
+		raise ValueError("Provide at least one --question, --questions-json, or --confirm-prompt with --clarify.")
+
+	normalized: list[dict[str, Any]] = []
+	seen_ids: set[str] = set()
+	for idx, raw in enumerate(raw_items, start=1):
+		if not isinstance(raw, Mapping):
+			raise TypeError(f"Question #{idx} must be a JSON object.")
+		prompt = str(raw.get("prompt") or "").strip()
+		if not prompt:
+			raise ValueError(f"Question #{idx} is missing a non-empty 'prompt'.")
+		base_id = _slugify_id(str(raw.get("id") or prompt), f"q_{idx}")
+		q_id = base_id
+		suffix = 2
+		while q_id in seen_ids:
+			q_id = f"{base_id}_{suffix}"
+			suffix += 1
+		seen_ids.add(q_id)
+
+		mode = str(raw.get("answerMode") or ("single_select" if raw.get("options") else "text")).strip()
+		if mode not in ("text", "single_select", "multi_select"):
+			raise ValueError(f"Question '{q_id}' has invalid answerMode '{mode}'. Use 'text', 'single_select', or 'multi_select'.")
+
+		q_obj: dict[str, Any] = {
+			"id": q_id,
+			"prompt": prompt,
+			"required": bool(raw.get("required", True)),
+			"answerMode": mode,
+		}
+		if mode == "text":
+			# Paperclip schema rejects options/customAnswer on text questions
+			if raw.get("placeholder"):
+				q_obj["placeholder"] = str(raw["placeholder"])
+		else:
+			raw_opts = raw.get("options") or []
+			if not isinstance(raw_opts, Sequence) or len(raw_opts) < 2:
+				raise ValueError(f"Choice question '{q_id}' ({mode}) must include at least 2 options.")
+			clean_opts: list[dict[str, Any]] = []
+			for o_idx, opt in enumerate(raw_opts, start=1):
+				if not isinstance(opt, Mapping):
+					raise TypeError(f"Option #{o_idx} on question '{q_id}' must be an object with 'id' and 'label'.")
+				label = str(opt.get("label") or "").strip()
+				if not label:
+					raise ValueError(f"Option #{o_idx} on question '{q_id}' is missing 'label'.")
+				o_id = str(opt.get("id") or "").strip() or _slugify_id(label, f"opt_{o_idx}")
+				entry: dict[str, Any] = {"id": o_id, "label": label}
+				if opt.get("description"):
+					entry["description"] = str(opt["description"]).strip()
+				if opt.get("recommended") is True:
+					entry["recommended"] = True
+				clean_opts.append(entry)
+			q_obj["options"] = clean_opts
+			custom_ans = raw.get("customAnswer")
+			if isinstance(custom_ans, Mapping):
+				q_obj["customAnswer"] = dict(custom_ans)
+			elif custom_ans is None:
+				q_obj["customAnswer"] = {"enabled": True}
+		normalized.append(q_obj)
+	return normalized
 
 
 def _format_handoff_markdown(
@@ -382,9 +533,251 @@ def reply_parent_handoff(
 	return result
 
 
+def clarify_in_inbox(
+	*,
+	title: str,
+	body: str = "",
+	questions: Sequence[Mapping[str, Any]] | None = None,
+	shorthand_questions: Sequence[str] | None = None,
+	shorthand_options: Sequence[str] | None = None,
+	confirm_prompt: str = "",
+	accept_label: str = "Approve & proceed",
+	reject_label: str = "Request changes",
+	issue_id: str | None = None,
+	addressee_user_id: str | None = None,
+	open_audience: bool = False,
+	idempotency_key: str = "",
+	dry_run: bool = False,
+	env_file: str | Path | None = None,
+	data_dir: str | Path | None = None,
+	client: PaperclipClient | None = None,
+) -> dict[str, Any]:
+	"""Post a human-only clarification card into the Paperclip Inbox and move the task to in_review."""
+	clean_title = str(title or "").strip()
+	if not clean_title:
+		raise ValueError("--title is required with --clarify.")
+
+	resolved_dir = resolve_bridge_data_dir(data_dir)
+	routing_map = load_routing_map(resolved_dir) if (resolved_dir / "routing_map.json").is_file() else {}
+	env = load_paperclip_env(env_file)
+	sender_role = get_active_actor_role(env) or "manual"
+
+	resolved_issue_id = (
+		str(issue_id or "").strip()
+		or str(os.environ.get("PAPERCLIP_TASK_ID") or "").strip()
+		or str(os.environ.get("PAPERCLIP_ISSUE_ID") or "").strip()
+		or None
+	)
+	if not resolved_issue_id:
+		raise ValueError(
+			"Could not determine current issue id for --clarify. Set PAPERCLIP_TASK_ID or pass --issue-id."
+		)
+
+	clean_confirm = str(confirm_prompt or "").strip()
+	if clean_confirm:
+		kind = "request_confirmation"
+		card_payload: dict[str, Any] = {
+			"version": 1,
+			"prompt": clean_confirm,
+			"acceptLabel": str(accept_label or "Approve & proceed").strip(),
+			"rejectLabel": str(reject_label or "Request changes").strip(),
+			"rejectRequiresReason": True,
+			"rejectReasonLabel": "What should change or be clarified?",
+			"supersedeOnUserComment": True,
+		}
+		if body.strip():
+			card_payload["detailsMarkdown"] = body.strip()
+	else:
+		kind = "ask_user_questions"
+		normalized_questions = _normalize_question_set(
+			questions,
+			shorthand_questions=shorthand_questions,
+			shorthand_options=shorthand_options,
+		)
+		card_payload = {
+			"version": 1,
+			"questionSet": {
+				"schema": "paperclip.question_set.v1",
+				"questions": normalized_questions,
+			},
+		}
+
+	digest = hashlib.sha256(
+		json.dumps({"issue_id": resolved_issue_id, "kind": kind, "title": clean_title, "payload": card_payload}, sort_keys=True).encode("utf-8")
+	).hexdigest()[:12]
+	idem_key = str(idempotency_key or "").strip() or f"clarify:{resolved_issue_id}:{kind}:{digest}"
+
+	resolved_addressee: str | None = None
+	if not open_audience:
+		resolved_addressee = (
+			str(addressee_user_id or "").strip()
+			or str(env.get("PAPERCLIP_DEFAULT_USER_ID") or "").strip()
+			or str(routing_map.get("default_responsible_user_id") or "").strip()
+			or None
+		)
+
+	interaction_req: dict[str, Any] = {
+		"kind": kind,
+		"idempotencyKey": idem_key,
+		"title": clean_title,
+		"resolverPolicy": "human_only",
+		"continuationPolicy": "wake_assignee",
+		"payload": card_payload,
+	}
+	if body.strip() and kind == "ask_user_questions":
+		interaction_req["summary"] = body.strip()[:500]
+	if resolved_addressee:
+		interaction_req["addresseeUserId"] = resolved_addressee
+
+	if dry_run:
+		return {
+			"success": True,
+			"mode": "dry_run",
+			"action": "clarify",
+			"sender_role": sender_role,
+			"issue_id": resolved_issue_id,
+			"interaction_payload": interaction_req,
+		}
+
+	pc_client, _ = _build_client_and_company(routing_map, env_file=env_file, client=client)
+
+	# Agent Chat threads auto-address the conversation owner and reject an explicit addresseeUserId
+	if resolved_addressee:
+		try:
+			issue_obj = pc_client.get_issue(resolved_issue_id)
+			if issue_obj.get("conversationAgentId"):
+				interaction_req.pop("addresseeUserId", None)
+				resolved_addressee = None
+		except PaperclipApiError:
+			pass
+
+	created = pc_client.create_interaction(resolved_issue_id, interaction_req)
+	interaction_id = str(created.get("id") or "").strip()
+	if not interaction_id:
+		raise PaperclipApiError("Paperclip did not return an interaction id on clarification creation.")
+
+	wait_comment = f"Waiting for human clarification in Paperclip Inbox (`{kind}`): **{clean_title}**."
+	if body.strip():
+		wait_comment += f"\n\n{body.strip()}"
+
+	patch_payload: dict[str, Any] = {
+		"status": "in_review",
+		"comment": wait_comment,
+	}
+	if kind == "request_confirmation":
+		patch_payload["reviewInteractionId"] = interaction_id
+
+	updated_issue = pc_client.update_issue(resolved_issue_id, patch_payload)
+	return {
+		"success": True,
+		"action": "clarification_posted",
+		"sender_role": sender_role,
+		"issue_id": resolved_issue_id,
+		"interaction_id": interaction_id,
+		"kind": kind,
+		"addressee_user_id": resolved_addressee,
+		"idempotency_key": idem_key,
+		"issue_status": updated_issue.get("status") or "in_review",
+	}
+
+
+def escalate_in_inbox(
+	*,
+	title: str,
+	body: str = "",
+	recommended_action: str = "",
+	risks: Sequence[str] | None = None,
+	payload: Any = None,
+	issue_id: str | None = None,
+	dry_run: bool = False,
+	env_file: str | Path | None = None,
+	data_dir: str | Path | None = None,
+	client: PaperclipClient | None = None,
+) -> dict[str, Any]:
+	"""Create a formal Paperclip Board Approval in the Inbox and park the linked task in in_review."""
+	clean_title = str(title or "").strip()
+	if not clean_title:
+		raise ValueError("--title is required with --escalate.")
+
+	resolved_dir = resolve_bridge_data_dir(data_dir)
+	routing_map = load_routing_map(resolved_dir) if (resolved_dir / "routing_map.json").is_file() else {}
+	env = load_paperclip_env(env_file)
+	sender_role = get_active_actor_role(env) or "manual"
+	requester_agent_id = _resolve_self_agent_id(routing_map, env)
+
+	resolved_issue_id = (
+		str(issue_id or "").strip()
+		or str(os.environ.get("PAPERCLIP_TASK_ID") or "").strip()
+		or str(os.environ.get("PAPERCLIP_ISSUE_ID") or "").strip()
+		or None
+	)
+
+	approval_inner: dict[str, Any] = {
+		"title": clean_title,
+		"summary": str(body or clean_title).strip(),
+		"senderRole": sender_role,
+	}
+	if str(recommended_action or "").strip():
+		approval_inner["recommendedAction"] = str(recommended_action).strip()
+	clean_risks = [str(r).strip() for r in (risks or []) if str(r).strip()]
+	if clean_risks:
+		approval_inner["risks"] = clean_risks
+	if payload is not None:
+		approval_inner["details"] = payload
+
+	approval_req: dict[str, Any] = {
+		"type": "request_board_approval",
+		"payload": approval_inner,
+	}
+	if requester_agent_id:
+		approval_req["requestedByAgentId"] = requester_agent_id
+	if resolved_issue_id:
+		approval_req["issueIds"] = [resolved_issue_id]
+
+	if dry_run:
+		return {
+			"success": True,
+			"mode": "dry_run",
+			"action": "escalate",
+			"sender_role": sender_role,
+			"issue_id": resolved_issue_id,
+			"approval_payload": approval_req,
+		}
+
+	pc_client, company_id = _build_client_and_company(routing_map, env_file=env_file, client=client)
+	if not company_id:
+		raise ValueError("Missing company_id in routing_map.json / PAPERCLIP_COMPANY_ID.")
+
+	created = pc_client.create_approval(company_id, approval_req)
+	approval_id = str(created.get("id") or "").strip()
+	if not approval_id:
+		raise PaperclipApiError("Paperclip did not return an approval id on escalation creation.")
+
+	issue_status: str | None = None
+	if resolved_issue_id:
+		esc_comment = f"Escalated to Human Board for approval (`{approval_id}`): **{clean_title}**."
+		if body.strip():
+			esc_comment += f"\n\n{body.strip()}"
+		updated_issue = pc_client.update_issue(
+			resolved_issue_id,
+			{"status": "in_review", "comment": esc_comment},
+		)
+		issue_status = str(updated_issue.get("status") or "in_review")
+
+	return {
+		"success": True,
+		"action": "escalated",
+		"sender_role": sender_role,
+		"approval_id": approval_id,
+		"issue_id": resolved_issue_id,
+		"requested_by_agent_id": requester_agent_id,
+		"issue_status": issue_status,
+	}
+
+
 def _build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(
-		description="Peer-to-peer Paperclip handoff CLI for ISM Flat Actor Mesh agents."
+		description="Peer-to-peer handoff and Paperclip Inbox clarification/escalation CLI for ISM Flat Actor Mesh agents."
 	)
 	mode = parser.add_mutually_exclusive_group(required=True)
 	mode.add_argument(
@@ -397,17 +790,56 @@ def _build_parser() -> argparse.ArgumentParser:
 		action="store_true",
 		help="Post structured result back to the parent ticket, close this sub-issue, and wake the parent owner",
 	)
+	mode.add_argument(
+		"--clarify",
+		action="store_true",
+		help="Post a human-only clarification card (ask_user_questions or request_confirmation) to the Paperclip Inbox and move this task to in_review",
+	)
+	mode.add_argument(
+		"--escalate",
+		action="store_true",
+		help="Create a formal Paperclip Board Approval (request_board_approval) in the Inbox linked to this task and move it to in_review",
+	)
 
-	parser.add_argument("--title", default="", help="Title for delegated child sub-issue (required with --to)")
-	parser.add_argument("--body", default="", help="Human-readable summary / instructions")
+	parser.add_argument("--title", default="", help="Title for delegated sub-issue, clarification card, or escalation approval")
+	parser.add_argument("--body", default="", help="Human-readable summary / instructions / context")
 	parser.add_argument(
 		"--payload-json",
 		default=None,
-		help="Structured JSON payload or @path/to/payload.json to embed in the handoff/reply",
+		help="Structured JSON payload or @path/to/payload.json to embed in the handoff, reply, or escalation",
 	)
+	parser.add_argument(
+		"--question",
+		action="append",
+		default=None,
+		help="Repeatable clarification question prompt (or 'id::Prompt') for --clarify; bundle independent missing fields into one call",
+	)
+	parser.add_argument(
+		"--option",
+		action="append",
+		default=None,
+		help="Repeatable choice option ('id::Label[::Description]' or 'Label') when pairing a single --question with single_select choices",
+	)
+	parser.add_argument(
+		"--questions-json",
+		default=None,
+		help="JSON array (or @path/to/questions.json) of paperclip.question_set.v1 questions for --clarify",
+	)
+	parser.add_argument(
+		"--confirm-prompt",
+		default="",
+		help="With --clarify, post a yes/no request_confirmation card instead of ask_user_questions",
+	)
+	parser.add_argument("--accept-label", default="Approve & proceed", help="Accept button label for --confirm-prompt")
+	parser.add_argument("--reject-label", default="Request changes", help="Reject button label for --confirm-prompt")
+	parser.add_argument("--addressee-user", default=None, help="Explicit Paperclip user ID to address in Inbox (defaults to company defaultResponsibleUserId)")
+	parser.add_argument("--open-audience", action="store_true", help="Omit addresseeUserId so any authorized human in the company Inbox can answer")
+	parser.add_argument("--idempotency-key", default="", help="Optional deterministic idempotencyKey for --clarify")
+	parser.add_argument("--recommended-action", default="", help="Recommended action for --escalate board approval")
+	parser.add_argument("--risk", action="append", default=None, help="Repeatable risk bullet for --escalate board approval")
 	parser.add_argument("--priority", default="medium", help="Issue priority: low, medium, high, urgent")
 	parser.add_argument("--parent-id", default=None, help="Explicit parent issue UUID (defaults to PAPERCLIP_TASK_ID)")
-	parser.add_argument("--issue-id", default=None, help="Explicit current child issue UUID for --reply-parent")
+	parser.add_argument("--issue-id", default=None, help="Explicit current issue UUID for --reply-parent, --clarify, or --escalate")
 	parser.add_argument(
 		"--target-key",
 		default="",
@@ -437,6 +869,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 				parent_id=args.parent_id,
 				close_self=not args.keep_open,
 				wake=not args.no_wake,
+				dry_run=args.dry_run,
+				env_file=args.env_file,
+				data_dir=args.data_dir,
+			)
+		elif args.clarify:
+			questions = _parse_json_opt(args.questions_json) if args.questions_json is not None else None
+			res = clarify_in_inbox(
+				title=args.title,
+				body=args.body,
+				questions=questions,
+				shorthand_questions=args.question,
+				shorthand_options=args.option,
+				confirm_prompt=args.confirm_prompt,
+				accept_label=args.accept_label,
+				reject_label=args.reject_label,
+				issue_id=args.issue_id,
+				addressee_user_id=args.addressee_user,
+				open_audience=args.open_audience,
+				idempotency_key=args.idempotency_key,
+				dry_run=args.dry_run,
+				env_file=args.env_file,
+				data_dir=args.data_dir,
+			)
+		elif args.escalate:
+			res = escalate_in_inbox(
+				title=args.title,
+				body=args.body,
+				recommended_action=args.recommended_action,
+				risks=args.risk,
+				payload=payload,
+				issue_id=args.issue_id,
 				dry_run=args.dry_run,
 				env_file=args.env_file,
 				data_dir=args.data_dir,

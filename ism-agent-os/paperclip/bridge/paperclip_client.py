@@ -34,6 +34,7 @@ class PaperclipConfig:
 	url: str = "http://localhost:3100"
 	api_token: str = field(default="", repr=False)
 	company_id: str = ""
+	run_id: str = ""
 	timeout: int = 20
 	max_retries: int = 2
 
@@ -43,7 +44,7 @@ class PaperclipConfig:
 
 
 class PaperclipClient:
-	"""Minimal HTTP+JSON client for Paperclip companies, agents, issues, comments, and wakeups."""
+	"""Minimal HTTP+JSON client for Paperclip companies, agents, issues, interactions, approvals, and wakeups."""
 
 	def __init__(self, config: PaperclipConfig) -> None:
 		self.config = config
@@ -55,6 +56,8 @@ class PaperclipClient:
 		}
 		if self.config.api_token:
 			headers["Authorization"] = f"Bearer {self.config.api_token}"
+		if self.config.run_id:
+			headers["X-Paperclip-Run-Id"] = self.config.run_id
 		return headers
 
 	def request(
@@ -122,6 +125,10 @@ class PaperclipClient:
 		res = self.request("POST", "/api/companies", body=payload)
 		return _unwrap_obj(res)
 
+	def get_company(self, company_id: str) -> dict[str, Any]:
+		res = self.request("GET", f"/api/companies/{company_id}")
+		return _unwrap_obj(res)
+
 	def list_agents(self, company_id: str) -> list[dict[str, Any]]:
 		res = self.request("GET", f"/api/companies/{company_id}/agents")
 		return _unwrap_list(res)
@@ -155,6 +162,14 @@ class PaperclipClient:
 		if metadata:
 			payload["metadata"] = dict(metadata)
 		res = self.request("POST", f"/api/issues/{issue_id}/comments", body=payload)
+		return _unwrap_obj(res)
+
+	def create_interaction(self, issue_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+		res = self.request("POST", f"/api/issues/{issue_id}/interactions", body=payload)
+		return _unwrap_obj(res)
+
+	def create_approval(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+		res = self.request("POST", f"/api/companies/{company_id}/approvals", body=payload)
 		return _unwrap_obj(res)
 
 	def wake_agent(
@@ -197,7 +212,7 @@ def _unwrap_list(res: Any) -> list[dict[str, Any]]:
 
 def _unwrap_obj(res: Any) -> dict[str, Any]:
 	if isinstance(res, dict):
-		for key in ("data", "company", "agent", "issue", "comment"):
+		for key in ("data", "company", "agent", "issue", "comment", "interaction", "approval"):
 			val = res.get(key)
 			if isinstance(val, dict):
 				return val

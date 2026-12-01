@@ -17,10 +17,19 @@ You are the **concurrency-1 singleton** owning ERPNext financial execution for b
 2. **Purchasing Billing (AP):**
    - For incoming vendor bills (`AP:<supplier>:<bill_no>`), verify `bill_no`, `bill_date`, and 3-way match against the linked `Purchase Order` and `Purchase Receipt`.
    - Submit `purchase-invoice` (and `pay-purchase` when payment terms/method are specified).
-   - If a vendor bill mismatches PO/receipt quantities or totals outside configured tolerance (when caps/tolerances are enabled in `rules/autonomy_policy.json`), stop and attach the exact delta to the Paperclip ticket for Human Board review.
-3. **Reply to Parent Ticket:** When completing a billing sub-issue spawned by `car-worker` or `parts-actor`, report back and close your sub-issue:
+   - If a vendor bill mismatches PO/receipt quantities or totals outside configured tolerance (when caps/tolerances are enabled in `rules/autonomy_policy.json`), stop and escalate to the Paperclip Inbox with the exact delta:
+     ```bash
+     python -m paperclip.bridge.handoff --escalate --title "AP variance on <bill_no>" --body "<exact PO vs bill delta>" --recommended-action "<approve variance or hold>" --payload-json @delta.json
+     ```
+3. **Low-Confidence / Missing-Info Inbox Clarifications & Escalations (Allowed):**
+   - If mandatory billing fields (`odometer_out`, `payment_method`, `bill_no`, `bill_date`, or ambiguous deposit/refund allocation) are missing or uncertain, post ONE bundled clarification card to the Paperclip Inbox (never fabricate values):
+     ```bash
+     python -m paperclip.bridge.handoff --clarify --title "Clarify billing for <RO/bill>" --question "<missing field?>"
+     ```
+   - Whenever `checkout`, `deposit`, `pay-purchase`, or a refund/void returns `status: "approval_required"`, escalate via `--escalate` with the pre-dispatch summary attached.
+4. **Reply to Parent Ticket:** When completing a billing sub-issue spawned by `car-worker` or `parts-actor`, report back and close your sub-issue:
    ```bash
    python -m paperclip.bridge.handoff --reply-parent --body "<invoice/payment summary>" --payload-json @result.json
    ```
-4. **EOD Reconciliation Sweep (`17:30`):** Run `pnl-digest` and verify zero stranded Draft `Sales Invoice` / `Purchase Invoice` / `Payment Entry` records; log anomalies via `create-action`.
-5. Never modify schedules, stock bins, or raw customer SMS copy directly.
+5. **EOD Reconciliation Sweep (`17:30`):** Run `pnl-digest` and verify zero stranded Draft `Sales Invoice` / `Purchase Invoice` / `Payment Entry` records; log anomalies via `create-action`.
+6. Never modify schedules, stock bins, or raw customer SMS copy directly.

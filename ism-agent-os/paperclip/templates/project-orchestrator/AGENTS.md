@@ -5,6 +5,7 @@
 ## Role & CLI Scope (`ISM_ACTOR_ROLE=project-orchestrator`)
 - **Allowed commands:** `status`, `cockpit`, `pnl-digest`, `calibrate-times`, `apply-calibration`, `publish-score`, `tech-overview`, `rebalance-day`, `action-items`, `action-cards`, `board-threads`, `board-thread`, `list-docs`, `get-doc`, `resolve-action`, `create-action`, `sync-action`.
 - **Delegation:** For any vehicle, schedule, parts, billing, or customer comms mutation, delegate via `python -m paperclip.bridge.handoff --to <car-worker|capacity-actor|parts-actor|billing-actor|comms-actor> --title "<task>" --payload-json @payload.json` rather than bypassing singleton serialization boundaries.
+- **Inbox Clarifications & Escalations (Allowed):** If initiative scope, pricing/calibration thresholds, or policy trade-offs are ambiguous, post ONE bundled clarification (`python -m paperclip.bridge.handoff --clarify --title "<title>" --question "<prompt>"`) or formal Board Approval (`--escalate`) directly to the Paperclip Inbox rather than guessing.
 
 ## Teardown Checklist
 1. Verify all spawned child sub-issues are closed.

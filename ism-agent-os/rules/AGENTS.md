@@ -36,6 +36,9 @@ This workspace operates an automotive repair facility on Frappe with ISM via Ski
 11. **Paperclip Flat Actor Mesh Execution**:
     - Autonomous shop administration runs via Paperclip (`paperclip/COMPANY.md`, `paperclip/roster.json`, and `paperclip/bridge/frappe_to_paperclip.py`), NOT via an Antigravity sidecar listener.
     - When invoked by Paperclip with `ISM_ACTOR_ROLE` and a Paperclip run context (`PAPERCLIP_RUN_ID` / `PAPERCLIP_AGENT_ID` / `PAPERCLIP_COMPANY_ID`), `tools/actor_policy.py` and `rules/autonomy_policy.json` enforce per-actor CLI allowlists, dedicated Frappe service-user credentials (`FRAPPE_API_KEY_<ROLE>`), Context Firewall checks, and autonomous vs. approval thresholds.
+    - **Paperclip Inbox Clarifications & Escalations:** All Paperclip actors are explicitly allowed to post to the Paperclip Inbox whenever blocked by missing required info, low-confidence ambiguity, or a policy/governance gate:
+      - Missing info / low-confidence clarification: `python -m paperclip.bridge.handoff --clarify --title "<title>" --question "<prompt>" [--question "..."]` (or `--option "id::Label"` / `--questions-json @q.json` / `--confirm-prompt "<proposal>"`). Bundle independent missing fields into ONE card; Paperclip parks the task in `in_review` and wakes you when answered.
+      - Policy / approval / exception escalation (including `status: "approval_required"` from `autonomy_policy.json`): `python -m paperclip.bridge.handoff --escalate --title "<title>" --body "<summary>" --recommended-action "<action>" [--payload-json @ctx.json]`.
     - In interactive human Antigravity sessions (no Paperclip actor context), all domain writes remain strictly gated behind `--dry-run` + `### ISM Pre-Dispatch Summary` + explicit confirmation.
 
 ## Quick Command Index (`python -m tools.cli --json <cmd>`)

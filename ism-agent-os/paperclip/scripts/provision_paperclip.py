@@ -16,13 +16,12 @@ AGENT_OS_ROOT = PAPERCLIP_DIR.parent
 if str(AGENT_OS_ROOT) not in sys.path:
 	sys.path.insert(0, str(AGENT_OS_ROOT))
 
-from tools.config import _parse_dotenv
-
 from paperclip.bridge.paperclip_client import (
 	PaperclipApiError,
 	PaperclipClient,
 	PaperclipConfig,
 )
+from tools.config import _parse_dotenv
 
 
 def load_paperclip_env(env_file: str | Path | None = None) -> dict[str, str]:
@@ -180,6 +179,7 @@ def provision_paperclip(
 
 	company_spec = roster["company"]
 	company_id = (env.get("PAPERCLIP_COMPANY_ID") or "").strip()
+	default_responsible_user_id = (env.get("PAPERCLIP_DEFAULT_USER_ID") or "").strip()
 	if not company_id:
 		existing_companies = pc_client.list_companies()
 		match = next(
@@ -192,6 +192,8 @@ def provision_paperclip(
 		)
 		if match and match.get("id"):
 			company_id = str(match["id"])
+			if not default_responsible_user_id:
+				default_responsible_user_id = str(match.get("defaultResponsibleUserId") or "").strip()
 		else:
 			created = pc_client.create_company(
 				{
@@ -201,8 +203,16 @@ def provision_paperclip(
 				}
 			)
 			company_id = str(created.get("id") or "")
+			if not default_responsible_user_id:
+				default_responsible_user_id = str(created.get("defaultResponsibleUserId") or "").strip()
 			if not company_id:
 				raise PaperclipApiError("Paperclip did not return a company id on creation.")
+	elif not default_responsible_user_id and hasattr(pc_client, "get_company"):
+		try:
+			company_obj = pc_client.get_company(company_id)
+			default_responsible_user_id = str(company_obj.get("defaultResponsibleUserId") or "").strip()
+		except PaperclipApiError:
+			pass
 
 	existing_agents = pc_client.list_agents(company_id)
 	by_slug: dict[str, dict[str, Any]] = {}
@@ -241,6 +251,7 @@ def provision_paperclip(
 		"version": 1,
 		"company_id": company_id,
 		"paperclip_url": pc_client.config.base_url,
+		"default_responsible_user_id": default_responsible_user_id or None,
 		"roles": routing_roles,
 		"agents": agent_records,
 	}

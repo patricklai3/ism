@@ -12,13 +12,19 @@ from typing import Any
 from unittest.mock import patch
 
 from paperclip.bridge.handoff import (
+	clarify_in_inbox,
 	delegate_handoff,
+	escalate_in_inbox,
 	reply_parent_handoff,
 )
 from paperclip.bridge.handoff import (
 	main as handoff_main,
 )
-from paperclip.bridge.paperclip_client import PaperclipApiError, PaperclipConfig
+from paperclip.bridge.paperclip_client import (
+	PaperclipApiError,
+	PaperclipClient,
+	PaperclipConfig,
+)
 from tools.actor_policy import ContextFirewallError
 from tools.event_poller import bind_ticket
 
@@ -28,6 +34,8 @@ class FakeHandoffPaperclipClient:
 		self.config = PaperclipConfig(url="http://localhost:3100")
 		self.issues: dict[str, dict[str, Any]] = {}
 		self.comments: list[dict[str, Any]] = []
+		self.interactions: list[dict[str, Any]] = []
+		self.approvals: list[dict[str, Any]] = []
 		self.wakeups: list[dict[str, Any]] = []
 		self.wake_status_override: int | None = None
 		self._seq = 0
@@ -57,6 +65,18 @@ class FakeHandoffPaperclipClient:
 		self.comments.append(rec)
 		return rec
 
+	def create_interaction(self, issue_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+		iid = self._next_id("int")
+		rec = {"id": iid, "issue_id": issue_id, "status": "pending", **dict(payload)}
+		self.interactions.append(rec)
+		return rec
+
+	def create_approval(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+		aid = self._next_id("apr")
+		rec = {"id": aid, "company_id": company_id, "status": "pending", **dict(payload)}
+		self.approvals.append(rec)
+		return rec
+
 	def wake_agent(
 		self,
 		agent_id: str,
@@ -77,6 +97,7 @@ def _write_routing_map(runtime_dir: Path) -> None:
 		"version": 1,
 		"company_id": "co-lightspeed",
 		"paperclip_url": "http://localhost:3100",
+		"default_responsible_user_id": "local-board",
 		"roles": {
 			"intake-router": ["ag-intake"],
 			"car-worker": ["ag-car-1", "ag-car-2", "ag-car-3"],
@@ -256,6 +277,156 @@ class TestPaperclipHandoff(unittest.TestCase):
 			self.assertTrue(res["success"])
 			self.assertFalse(res["woke"])
 			self.assertEqual(res["wake_note"], "already_running")
+
+	def test_clarify_bundled_text_and_choice_interactions_and_in_review(self) -> None:
+		fake_pc = FakeHandoffPaperclipClient()
+		fake_pc.issues["iss-ro-10"] = {
+			"id": "iss-ro-10",
+			"title": "[RO:RO-0010] Walk-in intake",
+			"status": "in_progress",
+			"assigneeAgentId": "ag-car-1",
+		}
+		with tempfile.TemporaryDirectory() as tmp:
+			rt = Path(tmp)
+			_write_routing_map(rt)
+			env = {"ISM_ACTOR_ROLE": "car-worker", "PAPERCLIP_TASK_ID": "iss-ro-10"}
+			with patch.dict(os.environ, env, clear=False):
+				res = clarify_in_inbox(
+					title="Missing check-in fields for RO-0010",
+					body="Need physical vehicle details before creating RO.",
+					shorthand_questions=[
+						"odometer::What is the current odometer reading (km)?",
+						"plate::What is the vehicle color and license plate?",
+					],
+					data_dir=rt,
+					client=fake_pc,
+				)
+			self.assertTrue(res["success"])
+			self.assertEqual(res["action"], "clarification_posted")
+			self.assertEqual(res["kind"], "ask_user_questions")
+			self.assertEqual(res["addressee_user_id"], "local-board")
+			self.assertEqual(res["issue_status"], "in_review")
+
+			card = fake_pc.interactions[0]
+			self.assertEqual(card["resolverPolicy"], "human_only")
+			self.assertEqual(card["continuationPolicy"], "wake_assignee")
+			self.assertEqual(card["addresseeUserId"], "local-board")
+			qs = card["payload"]["questionSet"]["questions"]
+			self.assertEqual(len(qs), 2)
+			self.assertEqual(qs[0]["answerMode"], "text")
+			self.assertNotIn("options", qs[0])
+			self.assertEqual(fake_pc.issues["iss-ro-10"]["status"], "in_review")
+
+			# Single-question choice disambiguation with customAnswer fallback
+			res_choice = clarify_in_inbox(
+				title="Clarify suspension side",
+				shorthand_questions=["Which side needs the control arm?"],
+				shorthand_options=["lh::Front Left (LH)", "rh::Front Right (RH)", "both::Both Sides"],
+				issue_id="iss-ro-10",
+				data_dir=rt,
+				client=fake_pc,
+			)
+			self.assertTrue(res_choice["success"])
+			q_choice = fake_pc.interactions[1]["payload"]["questionSet"]["questions"][0]
+			self.assertEqual(q_choice["answerMode"], "single_select")
+			self.assertEqual(len(q_choice["options"]), 3)
+			self.assertEqual(q_choice["customAnswer"], {"enabled": True})
+
+	def test_clarify_omits_addressee_on_agent_chat_and_supports_confirmation(self) -> None:
+		fake_pc = FakeHandoffPaperclipClient()
+		fake_pc.issues["iss-chat-1"] = {
+			"id": "iss-chat-1",
+			"title": "Chat with Intake",
+			"status": "in_progress",
+			"conversationAgentId": "ag-intake",
+		}
+		with tempfile.TemporaryDirectory() as tmp:
+			rt = Path(tmp)
+			_write_routing_map(rt)
+			res = clarify_in_inbox(
+				title="Confirm customer notice",
+				confirm_prompt="Send pickup SMS for 2023 Pearl White Model 3 (EV-402)?",
+				issue_id="iss-chat-1",
+				data_dir=rt,
+				client=fake_pc,
+			)
+			self.assertTrue(res["success"])
+			self.assertEqual(res["kind"], "request_confirmation")
+			self.assertIsNone(res["addressee_user_id"])
+			self.assertNotIn("addresseeUserId", fake_pc.interactions[0])
+			self.assertEqual(fake_pc.issues["iss-chat-1"]["reviewInteractionId"], res["interaction_id"])
+
+	def test_escalate_creates_board_approval_and_parks_issue_in_review(self) -> None:
+		fake_pc = FakeHandoffPaperclipClient()
+		fake_pc.issues["iss-ap-9"] = {
+			"id": "iss-ap-9",
+			"title": "[AP:NAPA:INV-884] Vendor bill",
+			"status": "in_progress",
+			"assigneeAgentId": "ag-billing",
+		}
+		with tempfile.TemporaryDirectory() as tmp:
+			rt = Path(tmp)
+			_write_routing_map(rt)
+			env = {
+				"ISM_ACTOR_ROLE": "billing-actor",
+				"PAPERCLIP_AGENT_ID": "ag-billing",
+				"PAPERCLIP_TASK_ID": "iss-ap-9",
+			}
+			with patch.dict(os.environ, env, clear=False):
+				res = escalate_in_inbox(
+					title="Approve AP variance on INV-884",
+					body="Vendor bill exceeds PO-0091 by CAD $145.00.",
+					recommended_action="Approve variance or place AP bill on hold.",
+					risks=["Unplanned margin reduction of $145."],
+					payload={"po": "PO-0091", "delta_cad": 145.0},
+					data_dir=rt,
+					client=fake_pc,
+				)
+			self.assertTrue(res["success"])
+			self.assertEqual(res["action"], "escalated")
+			self.assertEqual(res["requested_by_agent_id"], "ag-billing")
+			self.assertEqual(res["issue_status"], "in_review")
+
+			apr = fake_pc.approvals[0]
+			self.assertEqual(apr["type"], "request_board_approval")
+			self.assertEqual(apr["requestedByAgentId"], "ag-billing")
+			self.assertEqual(apr["issueIds"], ["iss-ap-9"])
+			self.assertEqual(apr["payload"]["details"]["delta_cad"], 145.0)
+			self.assertEqual(fake_pc.issues["iss-ap-9"]["status"], "in_review")
+
+			# CLI dry-run smoke test for --clarify and --escalate
+			rc_clar = handoff_main([
+				"--clarify",
+				"--title",
+				"Check odometer",
+				"--question",
+				"Odometer reading?",
+				"--issue-id",
+				"iss-ap-9",
+				"--data-dir",
+				str(rt),
+				"--dry-run",
+			])
+			rc_esc = handoff_main([
+				"--escalate",
+				"--title",
+				"Approve PO",
+				"--body",
+				"Exceeds cap",
+				"--issue-id",
+				"iss-ap-9",
+				"--data-dir",
+				str(rt),
+				"--dry-run",
+			])
+			self.assertEqual(rc_clar, 0)
+			self.assertEqual(rc_esc, 0)
+
+	def test_paperclip_client_includes_run_id_header(self) -> None:
+		client = PaperclipClient(PaperclipConfig(url="http://localhost:3100", api_token="tok-1", run_id="run-99"))
+		headers = client._headers()
+		self.assertEqual(headers["Authorization"], "Bearer tok-1")
+		self.assertEqual(headers["X-Paperclip-Run-Id"], "run-99")
 
 
 if __name__ == "__main__":

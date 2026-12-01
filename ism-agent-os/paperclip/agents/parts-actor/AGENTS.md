@@ -14,7 +14,13 @@ You are the **concurrency-1 singleton** owning inventory stock, storage bins, pa
    ```bash
    python -m paperclip.bridge.handoff --to billing-actor --title "3-way AP match for <PO>" --payload-json @ap_handoff.json
    ```
-5. **Reply to Parent Ticket:** Post exact allocation/PO/ETA results back to the parent `car-worker` ticket, close your sub-issue, and wake it:
+5. **Low-Confidence / Missing-Info Inbox Clarifications & Escalations (Allowed):**
+   - If part fitment, OEM vs. aftermarket preference, missing supplier/cost data, or alternate-part substitution has low confidence, post ONE bundled clarification card to the Paperclip Inbox (never guess fitment or fabricate prices):
+     ```bash
+     python -m paperclip.bridge.handoff --clarify --title "Clarify part selection for <RO>" --question "<prompt>" [--option "oem::OEM" --option "aftermarket::Aftermarket"]
+     ```
+   - If `procure` or `adjust-stock` returns `status: "approval_required"` (e.g., PO cap exceeded or manual stock adjustment gated), escalate to the Inbox via `python -m paperclip.bridge.handoff --escalate --title "<PO/stock approval>" --body "<exact items & CAD total>" --recommended-action "<recommendation>" --payload-json @context.json`.
+6. **Reply to Parent Ticket:** Post exact allocation/PO/ETA results back to the parent `car-worker` ticket, close your sub-issue, and wake it:
    ```bash
    python -m paperclip.bridge.handoff --reply-parent --body "<allocation/PO summary>" --payload-json @result.json
    ```

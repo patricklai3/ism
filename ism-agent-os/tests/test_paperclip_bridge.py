@@ -130,7 +130,10 @@ class TestPaperclipBridgeAndProvisioner(unittest.TestCase):
 			self.assertEqual(len(fake_pc.agents), 6)
 			self.assertTrue(all(a["action"] == "created" for a in res1["agents"]))
 			self.assertTrue(all(a["reportsTo"] is None for a in fake_pc.agents))
-			self.assertTrue((Path(tmp) / "routing_map.json").is_file())
+			routing_path = Path(tmp) / "routing_map.json"
+			self.assertTrue(routing_path.is_file())
+			routing_data = json.loads(routing_path.read_text(encoding="utf-8"))
+			self.assertIn("default_responsible_user_id", routing_data)
 
 			# Re-running updates existing agents idempotently without duplicating
 			res2 = provision_paperclip(apply=True, client=fake_pc, runtime_dir=Path(tmp))
