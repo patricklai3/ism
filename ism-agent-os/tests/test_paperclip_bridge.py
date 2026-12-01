@@ -265,8 +265,10 @@ _DEFAULT_ROUTING = {
 class TestPaperclipBridgeAndProvisioner(unittest.TestCase):
 	def test_default_poll_interval_is_five_seconds(self) -> None:
 		with tempfile.TemporaryDirectory() as tmp:
+			empty_env = Path(tmp) / ".env.empty"
+			empty_env.write_text("", encoding="utf-8")
 			with patch.dict(os.environ, {}, clear=True):
-				cfg = BridgeConfig.from_env(data_dir=Path(tmp))
+				cfg = BridgeConfig.from_env(env_file=empty_env, data_dir=Path(tmp))
 			self.assertEqual(cfg.poll_interval_sec, 5.0)
 			self.assertEqual(cfg.rebalance_poll_interval_sec, 60.0)
 
@@ -597,6 +599,33 @@ class TestPaperclipBridgeAndProvisioner(unittest.TestCase):
 			self.assertEqual(car_wake["agent_id"], parent["assigneeAgentId"])
 			self.assertEqual(car_wake["issue_id"], tc_child["id"])
 			self.assertEqual(car_wake["context"]["sibling_open_issue_ids"], [qn_child["id"]])
+
+			# When higher-priority tech_capture is already done in Paperclip and a new lower-priority
+			# car-worker child arrives for RO-300, car-worker must wake on an open child, NOT the done sibling.
+			fake_pc.issues_by_id[tc_child["id"]]["status"] = "done"
+			fake_pc.issues_by_id[qn_child["id"]]["status"] = "done"
+			fake_frappe.signals.append(
+				{
+					"signal_key": "parts_ready:RO-300",
+					"signal_kind": "parts_ready",
+					"origin": "derived",
+					"delivery_mode": "task",
+					"owner_role": "car-worker",
+					"parent_key": "RO:RO-300",
+					"alias_keys": ["RO:RO-300"],
+					"title": "Parts Arrived — RO-300",
+					"priority": "Low",
+					"reference_doctype": "Repair Order",
+					"reference_name": "RO-300",
+					"fingerprint": "fp-pr-300",
+				}
+			)
+			res2 = bridge.poll_signals(now=datetime(2026, 12, 1, 9, 5, 0))
+			self.assertEqual(res2["dispatched"], 1)
+			pr_child = fake_pc.issues[-1]
+			self.assertEqual(len(fake_pc.wakeups), 3)
+			self.assertEqual(fake_pc.wakeups[2]["issue_id"], pr_child["id"])
+			self.assertEqual(fake_pc.wakeups[2]["context"]["sibling_open_issue_ids"], [])
 
 	def test_tech_capture_media_download_and_7day_ttl_pruning(self) -> None:
 		fake_frappe = FakeFrappeClient()
