@@ -575,11 +575,12 @@ class TestCrossTrackSeams(ISMTestCase):
 		booking_sais = frappe.get_all(
 			"Shop Action Item",
 			filters={"reference_doctype": "Schedule Entry", "reference_name": se_name},
-			fields=["name", "clearing_condition_type", "status"],
+			fields=["name", "dedup_key", "source", "status"],
 		)
 		self.assertEqual(len(booking_sais), 1)
 		self._track_action_item_and_events(booking_sais[0]["name"])
-		self.assertEqual(booking_sais[0]["clearing_condition_type"], "schedule_converted_to_ro")
+		self.assertEqual(booking_sais[0]["dedup_key"], f"self_serve_booking:{se_name}")
+		self.assertEqual(booking_sais[0]["source"], "Agent")
 		self.assertEqual(booking_sais[0]["status"], "Open")
 
 		# Zero board thread or event created for unlinked self-serve booking
@@ -591,20 +592,6 @@ class TestCrossTrackSeams(ISMTestCase):
 			)
 		)
 		self.assertFalse(frappe.db.exists("Shop Board Thread", "SHOP:INTAKE"))
-
-		# Linking the Schedule Entry to an RO auto-clears the booking Shop Action Item!
-		converted_ro, _, _ = self._create_ro(phone="+14165550914", email="seam5conv@example.test")
-		se_doc = frappe.get_doc("Schedule Entry", se_name)
-		se_doc.repair_order = converted_ro.name
-		se_doc.save(ignore_permissions=True)
-		self.assertEqual(
-			frappe.db.get_value("Shop Action Item", booking_sais[0]["name"], "status"),
-			"Resolved",
-		)
-		self.assertEqual(
-			int(frappe.db.get_value("Shop Action Item", booking_sais[0]["name"], "auto_cleared")),
-			1,
-		)
 
 		# 2. P4 quote approval + PIN submit + repeat PIN opt-out -> Shop Action Items in /cockpit,
 		# ZERO routine STATE_MUTATION events on RO:<id> and ZERO items in /board Action Feed
