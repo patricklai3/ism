@@ -26,7 +26,7 @@ from paperclip.bridge.paperclip_client import (
 	PaperclipConfig,
 )
 from tools.actor_policy import ContextFirewallError
-from tools.event_poller import bind_ticket
+from tools.event_poller import bind_ticket, resolve_ticket
 
 
 class FakeHandoffPaperclipClient:
@@ -181,6 +181,41 @@ class TestPaperclipHandoff(unittest.TestCase):
 			# Direct slug targeting
 			r_slug = delegate_handoff(to="car-worker-3", title="Direct to 3", data_dir=rt, client=fake_pc)
 			self.assertEqual(r_slug["assignee_agent_id"], "ag-car-3")
+
+	def test_delegate_handoff_preserves_existing_parent_car_case_and_aliases(self) -> None:
+		fake_pc = FakeHandoffPaperclipClient()
+		with tempfile.TemporaryDirectory() as tmp:
+			rt = Path(tmp)
+			_write_routing_map(rt)
+			bind_ticket(["RO:RO-888", "SE:SE-888"], "iss-parent-888", assignee_agent_id="ag-car-2", data_dir=rt)
+
+			res = delegate_handoff(
+				to="parts-actor",
+				title="Order brake rotors for RO-888",
+				target_key="RO:RO-888",
+				parent_id="iss-parent-888",
+				data_dir=rt,
+				client=fake_pc,
+			)
+			self.assertTrue(res["success"])
+			self.assertNotEqual(res["issue_id"], "iss-parent-888")
+
+			# Parent Car Case mapping and its SE alias must NOT be clobbered by the handoff sub-issue
+			self.assertEqual(resolve_ticket(["RO:RO-888"], data_dir=rt), ("iss-parent-888", "ag-car-2"))
+			self.assertEqual(resolve_ticket(["SE:SE-888"], data_dir=rt), ("iss-parent-888", "ag-car-2"))
+
+			# Unbound target_key still binds cleanly on first delegation
+			res_new = delegate_handoff(
+				to="car-worker",
+				title="New case RO-999",
+				target_key="RO:RO-999",
+				data_dir=rt,
+				client=fake_pc,
+			)
+			self.assertEqual(
+				resolve_ticket(["RO:RO-999"], data_dir=rt),
+				(res_new["issue_id"], res_new["assignee_agent_id"]),
+			)
 
 	def test_delegate_to_comms_enforces_context_firewall(self) -> None:
 		fake_pc = FakeHandoffPaperclipClient()

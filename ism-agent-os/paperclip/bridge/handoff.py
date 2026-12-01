@@ -407,7 +407,13 @@ def delegate_handoff(
 		raise PaperclipApiError("Paperclip did not return an issue id on handoff creation.")
 
 	if target_key:
-		bind_ticket([target_key], issue_id, assignee_agent_id=assignee_id, data_dir=resolved_dir)
+		bind_ticket(
+			[target_key],
+			issue_id,
+			assignee_agent_id=assignee_id,
+			overwrite_existing=False,
+			data_dir=resolved_dir,
+		)
 
 	woke = False
 	wake_note: str | None = None

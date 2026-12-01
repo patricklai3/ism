@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import tempfile
@@ -102,6 +103,110 @@ class TestActorPolicy(unittest.TestCase):
 		)
 		self.assertFalse(allowed_shadow)
 		self.assertIn("shadow", (reason_shadow or "").lower())
+
+	def test_autonomy_gate_split_tender_procure_payment_and_fail_closed(self) -> None:
+		capped = json.loads(json.dumps(self.policy))
+		capped["thresholds"]["max_auto_po_cad"] = 500.0
+		capped["thresholds"]["max_auto_payment_cad"] = 500.0
+
+		# 1. checkout --payments sums split-tender amounts
+		split_under = self.parser.parse_args([
+			"checkout",
+			"--repair-order",
+			"RO-10",
+			"--payments",
+			json.dumps([{"payment_method": "Visa", "amount": 200}, {"payment_method": "Cash", "amount": 250}]),
+			"--odometer-out",
+			"50000",
+			"--confirm",
+		])
+		self.assertEqual(evaluate_autonomy_gate("billing-actor", split_under, policy=capped), (True, None))
+
+		split_over = self.parser.parse_args([
+			"checkout",
+			"--repair-order",
+			"RO-10",
+			"--payments",
+			json.dumps([{"payment_method": "Visa", "amount": 300}, {"payment_method": "Cash", "amount": 250}]),
+			"--odometer-out",
+			"50000",
+			"--confirm",
+		])
+		allowed, reason = evaluate_autonomy_gate("billing-actor", split_over, policy=capped)
+		self.assertFalse(allowed)
+		self.assertIn("max_auto_payment_cad", reason or "")
+
+		# 2. checkout without explicit paid_amount/payments fails CLOSED when capped, allowed when uncapped
+		chk_implicit = self.parser.parse_args([
+			"checkout",
+			"--repair-order",
+			"RO-10",
+			"--payment-method",
+			"Card",
+			"--odometer-out",
+			"50000",
+			"--confirm",
+		])
+		self.assertEqual(evaluate_autonomy_gate("billing-actor", chk_implicit, policy=self.policy), (True, None))
+		allowed_imp, reason_imp = evaluate_autonomy_gate("billing-actor", chk_implicit, policy=capped)
+		self.assertFalse(allowed_imp)
+		self.assertIn("max_auto_payment_cad", reason_imp or "")
+
+		# 3. procure --payment-method / --paid-amount checked against max_auto_payment_cad
+		proc_pay_ok = self.parser.parse_args([
+			"procure",
+			"--parts-json",
+			json.dumps([{"item_code": "P1", "qty": 1, "supplier": "S1", "unit_cost": 150}]),
+			"--payment-method",
+			"Credit Card",
+			"--paid-amount",
+			"169.5",
+		])
+		self.assertEqual(evaluate_autonomy_gate("parts-actor", proc_pay_ok, policy=capped), (True, None))
+
+		proc_pay_over = self.parser.parse_args([
+			"procure",
+			"--parts-json",
+			json.dumps([{"item_code": "P1", "qty": 1, "supplier": "S1", "unit_cost": 400}]),
+			"--payment-method",
+			"Credit Card",
+			"--paid-amount",
+			"550",
+		])
+		allowed_po_pay, reason_po_pay = evaluate_autonomy_gate("parts-actor", proc_pay_over, policy=capped)
+		self.assertFalse(allowed_po_pay)
+		self.assertIn("max_auto_payment_cad", reason_po_pay or "")
+
+		proc_pay_implicit = self.parser.parse_args([
+			"procure",
+			"--parts-json",
+			json.dumps([{"item_code": "P1", "qty": 1, "supplier": "S1", "unit_cost": 150}]),
+			"--payment-method",
+			"Credit Card",
+		])
+		allowed_po_imp, reason_po_imp = evaluate_autonomy_gate("parts-actor", proc_pay_implicit, policy=capped)
+		self.assertFalse(allowed_po_imp)
+		self.assertIn("max_auto_payment_cad", reason_po_imp or "")
+
+		# 4. Malformed / bool / missing-cost / non-finite numeric fields never raise and fail CLOSED under caps
+		bad_parts_payloads = [
+			'[{"item_code":"P1","qty":"bad","unit_cost":50}]',
+			'[{"item_code":"P1","qty":true,"unit_cost":50}]',
+			'[{"item_code":"P1","qty":1,"unit_cost":50},{"item_code":"P2","qty":1}]',
+			'[{"item_code":"P1","qty":1,"unit_cost":-10}]',
+		]
+		for raw_parts in bad_parts_payloads:
+			bad_ns = self.parser.parse_args(["procure", "--parts-json", raw_parts])
+			allowed_bad, reason_bad = evaluate_autonomy_gate("parts-actor", bad_ns, policy=capped)
+			self.assertFalse(allowed_bad, f"Expected fail-closed for {raw_parts}")
+			self.assertIn("max_auto_po_cad", reason_bad or "")
+
+		# 5. NaN / Inf / bool amounts fail CLOSED under payment cap
+		for bad_amt in (float("nan"), float("inf"), True, -5.0):
+			ns_dep = argparse.Namespace(command="deposit", repair_order="RO-1", amount=bad_amt, payment_method="Cash")
+			allowed_dep, reason_dep = evaluate_autonomy_gate("billing-actor", ns_dep, policy=capped)
+			self.assertFalse(allowed_dep, f"Expected fail-closed for deposit amount={bad_amt!r}")
+			self.assertIn("max_auto_payment_cad", reason_dep or "")
 
 	def test_comms_context_firewall_blocks_internal_leakage(self) -> None:
 		clean_payload = {

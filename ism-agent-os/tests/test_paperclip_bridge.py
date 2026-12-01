@@ -45,8 +45,14 @@ class FakeFrappeClient:
 		self.dismiss_404: bool = False
 		self.media_blobs: dict[tuple[str, str], bytes] = {}
 		self.downloaded_media: list[tuple[str, str, Path]] = []
+		self.signal_poll_limits: list[int] = []
+		self.signals_response_override: Any = None
+		self.signals_truncated: bool = False
 
 	def get_open_signals(self, date: str | None = None, limit: int = 200) -> dict[str, Any]:
+		self.signal_poll_limits.append(limit)
+		if self.signals_response_override is not None:
+			return self.signals_response_override
 		return {
 			"success": True,
 			"data": {
@@ -54,6 +60,7 @@ class FakeFrappeClient:
 				"generated_at": "2026-12-01T09:00:00Z",
 				"signals": [dict(s) for s in self.signals],
 				"closed_parent_keys": list(self.closed_parent_keys),
+				"truncated": self.signals_truncated,
 			},
 		}
 
@@ -888,6 +895,133 @@ class TestPaperclipBridgeAndProvisioner(unittest.TestCase):
 			finally:
 				server.shutdown()
 				server.server_close()
+
+	def test_poll_signals_raises_on_error_payload_and_preserves_open_issues(self) -> None:
+		fake_frappe = FakeFrappeClient()
+		fake_pc = FakePaperclipClient()
+		with tempfile.TemporaryDirectory() as tmp:
+			data_dir = Path(tmp)
+			fake_frappe.signals = [
+				{
+					"signal_key": "parts_deficit:RO-600",
+					"signal_kind": "parts_deficit",
+					"origin": "derived",
+					"delivery_mode": "task",
+					"owner_role": "parts-actor",
+					"parent_key": "RO:RO-600",
+					"alias_keys": ["RO:RO-600"],
+					"title": "Missing Rotor — RO-600",
+					"priority": "High",
+					"fingerprint": "fp-p-600",
+				}
+			]
+			bridge = FrappePaperclipBridge(_make_cfg(data_dir), fake_frappe, fake_pc, routing_map=_DEFAULT_ROUTING)
+			res1 = bridge.poll_signals(now=datetime(2026, 12, 1, 9, 0, 0))
+			self.assertEqual(res1["dispatched"], 1)
+			child_id = fake_pc.issues[1]["id"]
+			self.assertEqual(fake_pc.issues_by_id[child_id]["status"], "todo")
+
+			# Soft HTTP 200 error payloads and malformed 'signals' must raise IsmApiError without closing live issues
+			for bad_resp in (
+				{"success": False, "error": "Database temporarily unavailable"},
+				{"message": {"success": False, "error": "PermissionError"}},
+				{"success": True, "data": {"signals": None}},
+				{"success": True, "data": {}},
+			):
+				fake_frappe.signals_response_override = bad_resp
+				with self.assertRaises(IsmApiError):
+					bridge.poll_signals(now=datetime(2026, 12, 1, 9, 1, 0))
+				self.assertEqual(fake_pc.issues_by_id[child_id]["status"], "todo")
+				state = load_poller_state(data_dir=data_dir)
+				self.assertIn("parts_deficit:RO-600", state["active_signals"])
+
+	def test_poll_signals_uses_limit_500_and_skips_auto_close_when_truncated(self) -> None:
+		fake_frappe = FakeFrappeClient()
+		fake_pc = FakePaperclipClient()
+		with tempfile.TemporaryDirectory() as tmp:
+			data_dir = Path(tmp)
+			sig_a = {
+				"signal_key": "parts_deficit:RO-701",
+				"signal_kind": "parts_deficit",
+				"origin": "derived",
+				"delivery_mode": "task",
+				"owner_role": "parts-actor",
+				"parent_key": "RO:RO-701",
+				"alias_keys": ["RO:RO-701"],
+				"title": "Missing Pads — RO-701",
+				"priority": "High",
+				"fingerprint": "fp-701",
+			}
+			sig_b = {
+				"signal_key": "quote_needed:RO-702",
+				"signal_kind": "quote_needed",
+				"origin": "derived",
+				"delivery_mode": "task",
+				"owner_role": "car-worker",
+				"parent_key": "RO:RO-702",
+				"alias_keys": ["RO:RO-702"],
+				"title": "Build Quote — RO-702",
+				"priority": "Medium",
+				"fingerprint": "fp-702",
+			}
+			sig_sup = {
+				"signal_key": "quote_needed:RO-703",
+				"signal_kind": "quote_needed",
+				"origin": "derived",
+				"delivery_mode": "task",
+				"owner_role": "car-worker",
+				"parent_key": "RO:RO-703",
+				"alias_keys": ["RO:RO-703"],
+				"title": "Build Quote — RO-703",
+				"priority": "Low",
+				"fingerprint": "fp-703",
+			}
+			fake_frappe.signals = [dict(sig_a), dict(sig_b), dict(sig_sup)]
+			bridge = FrappePaperclipBridge(_make_cfg(data_dir), fake_frappe, fake_pc, routing_map=_DEFAULT_ROUTING)
+			bridge.poll_signals(now=datetime(2026, 12, 1, 9, 0, 0))
+			self.assertEqual(fake_frappe.signal_poll_limits[-1], 500)
+
+			state1 = load_poller_state(data_dir=data_dir)
+			sig_b_issue_id = state1["active_signals"]["quote_needed:RO-702"]["issue_id"]
+			sig_sup_issue_id = state1["active_signals"]["quote_needed:RO-703"]["issue_id"]
+
+			# Cancel sig_sup so it enters suppressed_signals
+			fake_pc.issues_by_id[sig_sup_issue_id]["status"] = "cancelled"
+			bridge.poll_signals(now=datetime(2026, 12, 1, 9, 1, 0))
+
+			# Truncated poll omits sig_b and sig_sup -> MUST NOT auto-close sig_b or prune sig_sup
+			fake_frappe.signals = [dict(sig_a)]
+			fake_frappe.signals_truncated = True
+			res_trunc = bridge.poll_signals(now=datetime(2026, 12, 1, 9, 2, 0))
+			self.assertEqual(res_trunc["auto_closed"], 0)
+			self.assertEqual(fake_pc.issues_by_id[sig_b_issue_id]["status"], "todo")
+			state2 = load_poller_state(data_dir=data_dir)
+			self.assertIn("quote_needed:RO-702", state2["active_signals"])
+			self.assertIn("quote_needed:RO-703", state2["suppressed_signals"])
+
+			# Implicit truncation when len(signals) >= 500 also skips auto-close and pruning
+			fake_frappe.signals_truncated = False
+			fake_frappe.signals = [
+				{
+					"signal_key": f"bulk:RO-{i}",
+					"signal_kind": "quote_needed",
+					"origin": "derived",
+					"delivery_mode": "parent_comment",
+					"owner_role": "",
+					"parent_key": "",
+					"alias_keys": [],
+					"title": f"Bulk {i}",
+					"priority": "Low",
+					"fingerprint": f"fp-bulk-{i}",
+				}
+				for i in range(500)
+			]
+			res_full = bridge.poll_signals(now=datetime(2026, 12, 1, 9, 3, 0))
+			self.assertEqual(res_full["auto_closed"], 0)
+			self.assertEqual(fake_pc.issues_by_id[sig_b_issue_id]["status"], "todo")
+			state3 = load_poller_state(data_dir=data_dir)
+			self.assertIn("quote_needed:RO-702", state3["active_signals"])
+			self.assertIn("quote_needed:RO-703", state3["suppressed_signals"])
 
 
 if __name__ == "__main__":

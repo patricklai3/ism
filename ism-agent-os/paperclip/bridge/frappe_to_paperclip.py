@@ -94,21 +94,43 @@ def _unwrap_doc(resp: Any) -> dict[str, Any]:
 	return {}
 
 
-def _unwrap_signals_payload(resp: Any) -> tuple[list[dict[str, Any]], list[str]]:
-	"""Extract ``(signals, closed_parent_keys)`` from an ``ism.api.agent.get_open_signals`` response."""
+def _unwrap_signals_payload(resp: Any) -> tuple[list[dict[str, Any]], list[str], bool]:
+	"""Extract ``(signals, closed_parent_keys, truncated)`` from an ``ism.api.agent.get_open_signals`` response."""
+	if not isinstance(resp, Mapping):
+		raise IsmApiError("Invalid get_open_signals response: expected JSON object.")
+	if resp.get("success") is False:
+		detail = resp.get("error") or resp.get("message") or "unknown error"
+		raise IsmApiError(f"get_open_signals returned success=False: {detail}")
+
 	payload: Any = resp
-	if isinstance(resp, dict) and isinstance(resp.get("data"), dict):
+	if isinstance(resp.get("data"), Mapping):
 		payload = resp["data"]
-	elif isinstance(resp, dict) and isinstance(resp.get("message"), dict):
+	elif isinstance(resp.get("message"), Mapping):
 		msg = resp["message"]
-		payload = msg.get("data") if isinstance(msg.get("data"), dict) else msg
+		if msg.get("success") is False:
+			detail = msg.get("error") or msg.get("message") or "unknown error"
+			raise IsmApiError(f"get_open_signals returned success=False: {detail}")
+		payload = msg.get("data") if isinstance(msg.get("data"), Mapping) else msg
+
 	if not isinstance(payload, Mapping):
-		return ([], [])
-	raw_signals = payload.get("signals") or []
+		raise IsmApiError("Invalid get_open_signals payload: expected JSON object.")
+	if payload.get("success") is False:
+		detail = payload.get("error") or payload.get("message") or "unknown error"
+		raise IsmApiError(f"get_open_signals returned success=False: {detail}")
+
+	raw_signals = payload.get("signals")
+	if not isinstance(raw_signals, list):
+		raise IsmApiError("Invalid get_open_signals payload: missing or non-list 'signals'.")
+
 	signals = [dict(s) for s in raw_signals if isinstance(s, Mapping)]
-	raw_closed = payload.get("closed_parent_keys") or []
-	closed_keys = list(dict.fromkeys(str(k).strip() for k in raw_closed if str(k or "").strip()))
-	return (signals, closed_keys)
+	raw_closed = payload.get("closed_parent_keys")
+	closed_keys = (
+		list(dict.fromkeys(str(k).strip() for k in raw_closed if str(k or "").strip()))
+		if isinstance(raw_closed, list)
+		else []
+	)
+	truncated = bool(payload.get("truncated"))
+	return (signals, closed_keys, truncated)
 
 
 def _map_priority(frappe_priority: Any) -> str:
@@ -585,8 +607,16 @@ class FrappePaperclipBridge:
 		"""Poll ``ism.api.agent.get_open_signals``, reconcile lifecycle state, and dispatch to Paperclip."""
 		with self._lock:
 			current_now = now or datetime.now()
-			resp = self.frappe.get_open_signals(limit=200)
-			signals, closed_parent_keys = _unwrap_signals_payload(resp)
+			poll_limit = 500
+			resp = self.frappe.get_open_signals(limit=poll_limit)
+			signals, closed_parent_keys, payload_truncated = _unwrap_signals_payload(resp)
+			truncated = payload_truncated or len(signals) >= poll_limit
+			if truncated:
+				LOGGER.warning(
+					"get_open_signals response truncated (count=%d, limit=%d); skipping absence-based auto-close and pruning.",
+					len(signals),
+					poll_limit,
+				)
 			self.last_action_poll_at = current_now.isoformat(timespec="seconds")
 
 			prune_media_cache(
@@ -651,7 +681,7 @@ class FrappePaperclipBridge:
 					continue
 				issue_id = str(tracked.get("issue_id") or "").strip()
 				if sig_key not in open_by_key:
-					if sig_key in snoozed_keys:
+					if truncated or sig_key in snoozed_keys:
 						continue
 					if issue_id and self._close_paperclip_issue_safe(
 						issue_id,
@@ -688,12 +718,13 @@ class FrappePaperclipBridge:
 					unbind_ticket([f"SIG:{sig_key}"], data_dir=self.config.data_dir)
 
 			# Prune stale suppression / seeded entries for conditions that cleared in Frappe
-			for sig_key in list(suppressed_signals.keys()):
-				if sig_key not in open_by_key and sig_key not in snoozed_keys:
-					suppressed_signals.pop(sig_key, None)
-			for sig_key in list(seeded_fps.keys()):
-				if sig_key not in open_by_key and sig_key not in snoozed_keys:
-					seeded_fps.pop(sig_key, None)
+			if not truncated:
+				for sig_key in list(suppressed_signals.keys()):
+					if sig_key not in open_by_key and sig_key not in snoozed_keys:
+						suppressed_signals.pop(sig_key, None)
+				for sig_key in list(seeded_fps.keys()):
+					if sig_key not in open_by_key and sig_key not in snoozed_keys:
+						seeded_fps.pop(sig_key, None)
 
 			# Phase 2: Dispatch open signals (quiet parent_comment vs actionable task)
 			car_worker_touched_parents: set[str] = set()
