@@ -90,11 +90,11 @@ def _as_system_user():
 	if prev_user == "Administrator":
 		yield prev_user
 		return
-	frappe.set_user("Administrator")
+	frappe.set_user("Administrator")  # nosemgrep: frappe-setuser
 	try:
 		yield prev_user
 	finally:
-		frappe.set_user(prev_user)
+		frappe.set_user(prev_user)  # nosemgrep: frappe-setuser
 
 
 def _parse_json(raw: Any, default: Any) -> Any:

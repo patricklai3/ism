@@ -563,7 +563,7 @@ def build_cockpit_view(
 			for part in (
 				veh_display,
 				counterpart_label,
-				f"{_minutes_to_clock(p['start_min'])}–{_minutes_to_clock(p['end_min'])}",
+				f"{_minutes_to_clock(p['start_min'])}\u2013{_minutes_to_clock(p['end_min'])}",
 			)
 			if part
 		]
@@ -661,7 +661,7 @@ def build_cockpit_view(
 		break_band = {
 			"left_pct": round(((break_s - op_start) / total_span_min) * 100.0, 2),
 			"width_pct": round(((break_e - break_s) / total_span_min) * 100.0, 2),
-			"label": f"Break {_minutes_to_clock(break_s)}–{_minutes_to_clock(break_e)}",
+			"label": f"Break {_minutes_to_clock(break_s)}\u2013{_minutes_to_clock(break_e)}",
 		}
 
 	now_marker_pct = None

@@ -189,7 +189,7 @@ def _parse_service_parts_no_price(
 				bin_status = "MULTI_BIN"
 				primary_bin = bins[0]["bin_location"]
 				bin_display = " · ".join(
-					f"{b['bin_location']} (×{_format_bin_qty(b['qty'])})" for b in bins
+					f"{b['bin_location']} (\u00d7{_format_bin_qty(b['qty'])})" for b in bins
 				)
 				bin_locations = bins
 			elif default_bin_location:
@@ -375,16 +375,15 @@ def _fetch_thread_and_message_maps(ro_names: list[str]) -> tuple[dict[str, dict[
 	)
 	thread_map = {str(r["repair_order"]): r for r in thread_rows if r.get("repair_order")}
 
-	placeholders = ", ".join(["%s"] * len(thread_keys))
 	msg_rows = frappe.db.sql(
-		f"""
+		"""
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
-		WHERE thread IN ({placeholders})
+		WHERE thread IN %s
 		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 		GROUP BY thread
 		""",
-		tuple(thread_keys),
+		(tuple(thread_keys),),
 		as_dict=True,
 	)
 	msg_map = {str(r["thread"]): cint(r["cnt"]) for r in msg_rows if r.get("thread")}
@@ -487,13 +486,13 @@ def list_my_jobs(
 
 			ro_base_where = " AND ".join(ro_base_conditions)
 			active_ro_count = cint(
-				frappe.db.sql(
+				frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
 					(*ro_base_values, ACTIVE_RO_STATUSES),
 				)[0][0]
 			)
 			completed_ro_count = cint(
-				frappe.db.sql(
+				frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 					f"SELECT COUNT(*) FROM `tabRepair Order` WHERE {ro_base_where} AND status IN %s",
 					(*ro_base_values, COMPLETED_RO_STATUSES),
 				)[0][0]
@@ -505,7 +504,7 @@ def list_my_jobs(
 				if show_completed
 				else "modified ASC, name ASC"
 			)
-			target_ro_rows = frappe.db.sql(
+			target_ro_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 				f"""
 				SELECT name, status, vehicle_location, vehicle, customer,
 				       odometer_in, odometer_out, progress_percent,

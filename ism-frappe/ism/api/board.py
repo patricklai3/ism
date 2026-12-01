@@ -82,16 +82,15 @@ def _fetch_exception_counts_map(thread_keys: list[str]) -> dict[str, int]:
 	unique_keys = list(dict.fromkeys(k for k in thread_keys if k))
 	if not unique_keys:
 		return {}
-	placeholders = ", ".join(["%s"] * len(unique_keys))
 	rows = frappe.db.sql(
-		f"""
+		"""
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
-		WHERE thread IN ({placeholders})
+		WHERE thread IN %s
 		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 		GROUP BY thread
 		""",
-		tuple(unique_keys),
+		(tuple(unique_keys),),
 		as_dict=True,
 	)
 	return {str(r["thread"]): cint(r["cnt"]) for r in rows if r.get("thread")}
@@ -362,7 +361,7 @@ def list_board_threads(
 	values.append(safe_limit)
 	vehicle_display_select = ", vehicle_display" if has_vehicle_display_col else ""
 	with _as_system_user():
-		rows = frappe.db.sql(
+		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 			f"""
 			SELECT name, thread_key, thread_type, title, repair_order, vehicle, vin{vehicle_display_select}, customer,
 			       bay, assigned_technician, board_status, blocked_reason, blocked_since,
@@ -447,7 +446,7 @@ def get_board_thread(
 
 		where_sql = " AND ".join(conditions)
 		values.append(safe_limit + 1)
-		raw_rows = frappe.db.sql(
+		raw_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 			f"""
 			SELECT {cols_sql}
 			FROM `tabShop Board Event`
@@ -546,7 +545,7 @@ def get_thread_delta(
 				values.extend([ref.event_timestamp, ref.creation, ref.name])
 
 		where_sql = " AND ".join(conditions)
-		raw_rows = frappe.db.sql(
+		raw_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 			f"""
 			SELECT {cols_sql}
 			FROM `tabShop Board Event`

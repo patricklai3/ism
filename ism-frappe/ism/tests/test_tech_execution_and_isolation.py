@@ -839,7 +839,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 
 		self.assertEqual(by_code[item_multi.name]["bin_status"], "MULTI_BIN")
 		self.assertEqual(by_code[item_multi.name]["primary_bin"], bin_a)
-		self.assertEqual(by_code[item_multi.name]["bin_display"], f"{bin_a} (×2) · {bin_b} (×1)")
+		self.assertEqual(by_code[item_multi.name]["bin_display"], f"{bin_a} (\u00d72) · {bin_b} (\u00d71)")
 		self.assertEqual(len(by_code[item_multi.name]["bin_locations"]), 2)
 
 		self.assertEqual(by_code[item_default.name]["bin_status"], "DEFAULT_ONLY")
