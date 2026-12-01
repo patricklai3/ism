@@ -32,6 +32,10 @@ from ism.scheduling.entry_queries import (
 	intervals_overlap,
 	span_datetimes,
 )
+from ism.scheduling.self_serve_helpers import (
+	_can_safely_restart_read_transaction,
+	_is_snapshot_isolation_conflict,
+)
 from ism.scheduling.skills import (
 	get_required_skills_for_repair_order,
 	get_required_skills_for_schedule_entry,
@@ -470,6 +474,11 @@ def get_available_slots(
 	Supports multi-day working spans, skill & technician filtering, vehicle overlap filtering, and include_all unavailable reasons.
 	"""
 	_ensure_schedule_read_permission(include_bays=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			_("Technicians do not have permission to access shop-wide slot availability."),
+			frappe.PermissionError,
+		)
 	norm_date = normalize_date(date) or date
 	resolved_bay = resolve_service_bay_identifier(service_bay)
 	resolved_tech = resolve_technician_identifier(technician) if technician is not None else None
@@ -561,6 +570,11 @@ def find_next_available_slot(
 ) -> Optional[Dict[str, Any]]:
 	"""Search forward from from_date up to scheduling_horizon_days for the earliest date with available slots."""
 	_ensure_schedule_read_permission(include_bays=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			_("Technicians do not have permission to access shop-wide slot availability."),
+			frappe.PermissionError,
+		)
 	norm_from = normalize_date(from_date) if from_date else None
 	resolved_bay = resolve_service_bay_identifier(service_bay)
 	resolved_tech = resolve_technician_identifier(technician) if technician is not None else None
@@ -857,6 +871,7 @@ def build_conflict_feedback(
 	conflicting_entries: Optional[List[Dict[str, Any]]] = None,
 	vehicle_identity: Optional[Any] = None,
 	required_skills: Optional[Any] = None,
+	warnings: Sequence[str] | None = None,
 ) -> Dict[str, Any]:
 	"""Build structured conflict response with deep links, resource IDs, and nearest alternatives."""
 	base_url = get_url()
@@ -894,7 +909,7 @@ def build_conflict_feedback(
 		required_skills=required_skills,
 	)
 
-	return {
+	feedback: dict[str, Any] = {
 		"status": "conflict",
 		"conflict": True,
 		"conflict_type": conflict_type,
@@ -913,6 +928,9 @@ def build_conflict_feedback(
 		"urls": urls,
 		"alternative_slots": alternatives,
 	}
+	if warnings:
+		feedback["warnings"] = list(warnings)
+	return feedback
 
 
 def _get_shop_break_window_for_start(scheduled_time: str) -> Optional[tuple[timedelta, timedelta]]:
@@ -1032,23 +1050,46 @@ def _rollback_savepoint_safe(savepoint_name: str) -> None:
 		pass
 
 
+def _lock_schedule_entry_row(schedule_entry_name: str) -> dict[str, Any]:
+	"""Acquire FOR UPDATE current-read lock on a Schedule Entry row and return the full row dict."""
+	rows = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabSchedule Entry`
+		WHERE `name` = %s
+		ORDER BY `name` ASC
+		FOR UPDATE
+		""",
+		(schedule_entry_name,),
+		as_dict=True,
+	)
+	if not rows:
+		frappe.throw(
+			_("Schedule Entry {0} does not exist.").format(schedule_entry_name),
+			frappe.DoesNotExistError,
+		)
+	return rows[0]
+
+
 def _acquire_canonical_allocation_locks(
 	schedule_entry_name: Optional[str],
 	settings: Dict[str, Any],
 	*,
 	force_lock_employee: str | None = None,
+	lock_schedule_entry: bool = True,
 ) -> List[str]:
 	"""Acquire canonical ISM lock order: Schedule Entry -> Service Bay -> active technician Employee."""
-	if schedule_entry_name:
+	if schedule_entry_name and lock_schedule_entry:
 		frappe.db.sql(
 			"""
-			SELECT `name`
+			SELECT *
 			FROM `tabSchedule Entry`
 			WHERE `name` = %s
 			ORDER BY `name` ASC
 			FOR UPDATE
 			""",
 			(schedule_entry_name,),
+			as_dict=True,
 		)
 
 	if frappe.db.exists("DocType", "Service Bay"):
@@ -1229,16 +1270,8 @@ def allocate_schedule_entry(
 	clean_entry_name = _validate_optional_str(schedule_entry_name, "Schedule Entry identifier")
 	clean_entry_name = clean_entry_name.strip() if clean_entry_name is not None else None
 	is_update = bool(clean_entry_name)
-	doc = None
 	if is_update:
 		frappe.has_permission("Schedule Entry", "write", throw=True)
-		if not frappe.db.exists("Schedule Entry", clean_entry_name):
-			frappe.throw(
-				_("Schedule Entry {0} does not exist.").format(clean_entry_name),
-				frappe.DoesNotExistError,
-			)
-		doc = frappe.get_doc("Schedule Entry", clean_entry_name)
-		doc.check_permission("write")
 	else:
 		frappe.has_permission("Schedule Entry", "create", throw=True)
 
@@ -1273,6 +1306,43 @@ def allocate_schedule_entry(
 	allow_overlap = _is_truthy_flag(allow_technician_overlap)
 	clear_bay_flag = _is_truthy_flag(clear_bay)
 	auto_split_flag = _is_truthy_flag(auto_split_services)
+
+	doc = None
+	if is_update:
+		for attempt in range(2):
+			try:
+				locked_row = _lock_schedule_entry_row(clean_entry_name)
+				doc = frappe.get_doc("Schedule Entry", clean_entry_name)
+				doc.update(locked_row)
+				doc._original_modified = locked_row.get("modified")
+				doc._doc_before_save = None
+				doc._last_span_key = None
+				doc.check_permission("write")
+				break
+			except Exception as exc:
+				if (
+					attempt == 0
+					and _is_snapshot_isolation_conflict(exc)
+					and _can_safely_restart_read_transaction()
+				):
+					frappe.db.rollback()
+					if hasattr(frappe, "clear_document_cache"):
+						frappe.clear_document_cache("Schedule Entry", clean_entry_name)
+					continue
+				raise
+
+		if doc.status in NON_BLOCKING_ENTRY_STATUSES:
+			frappe.throw(
+				_("Schedule Entry {0} is {1} and cannot be modified.").format(clean_entry_name, doc.status),
+				frappe.ValidationError,
+			)
+		if repair_order and doc.repair_order and repair_order != doc.repair_order:
+			frappe.throw(
+				_(
+					"Schedule Entry {0} is already linked to Repair Order {1} and cannot be reassigned to {2}."
+				).format(clean_entry_name, doc.repair_order, repair_order),
+				frappe.ValidationError,
+			)
 
 	if repair_order:
 		if not frappe.db.exists("Repair Order", repair_order):
@@ -1312,6 +1382,14 @@ def allocate_schedule_entry(
 
 	target_tech = resolve_technician_identifier(assigned_technician)
 	is_manual_override = bool(target_tech)
+	preserve_locked_assignment = bool(
+		is_update
+		and not is_manual_override
+		and cint(getattr(doc, "assignment_locked", 0)) == 1
+		and getattr(doc, "assigned_technician", None)
+	)
+	if preserve_locked_assignment:
+		target_tech = doc.assigned_technician
 	extra_warnings: List[str] = []
 
 	tech_check = None
@@ -1339,7 +1417,7 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					required_skills=resolved_skills,
 				)
-			if tech_check.get("reason") == "off_shift":
+			if tech_check.get("off_shift") or tech_check.get("reason") == "off_shift":
 				extra_warnings.append(
 					_("Assigned technician '{0}' is outside their configured weekly shift during this time window.").format(
 						target_tech
@@ -1394,6 +1472,7 @@ def allocate_schedule_entry(
 			schedule_entry_name=clean_entry_name,
 			conflicting_entries=list(tech_check["conflicts"]),
 			required_skills=resolved_skills,
+			warnings=extra_warnings or None,
 		)
 
 	if effective_bay and scheduled_date and scheduled_time:
@@ -1486,15 +1565,21 @@ def allocate_schedule_entry(
 	target_status = (doc.status if is_update else "Scheduled") or "Scheduled"
 	should_auto_assign = (
 		not is_manual_override
+		and not preserve_locked_assignment
 		and enable_tech == 1
 		and target_status not in NON_BLOCKING_ENTRY_STATUSES
 		and bool(scheduled_date)
 		and bool(scheduled_time)
 	)
 
-	assignment_mode = "Manual Override" if is_manual_override else ("Auto" if should_auto_assign else "Unassigned")
-	assignment_locked = 1 if is_manual_override else 0
-	assignment_reason = "Manual override by staff" if is_manual_override else ""
+	if preserve_locked_assignment:
+		assignment_mode = getattr(doc, "assignment_mode", None) or "Manual Override"
+		assignment_locked = 1
+		assignment_reason = getattr(doc, "assignment_reason", None) or ""
+	else:
+		assignment_mode = "Manual Override" if is_manual_override else ("Auto" if should_auto_assign else "Unassigned")
+		assignment_locked = 1 if is_manual_override else 0
+		assignment_reason = "Manual override by staff" if is_manual_override else ""
 
 	sp = f"ism_alloc_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(sp)
@@ -1502,8 +1587,9 @@ def allocate_schedule_entry(
 		active_techs: List[str] = []
 		if should_auto_assign:
 			active_techs = _acquire_canonical_allocation_locks(
-				clean_entry_name if is_update else None,
+				None if is_update else clean_entry_name,
 				settings,
+				lock_schedule_entry=not is_update,
 			)
 			if not (is_demo_mode() and not active_techs):
 				selection = select_technician_for_slot(
@@ -1626,9 +1712,10 @@ def allocate_schedule_entry(
 				assignment_reason = selection.get("assignment_reason") or ""
 		elif target_tech and scheduled_date and scheduled_time and not allow_overlap:
 			_acquire_canonical_allocation_locks(
-				clean_entry_name if is_update else None,
+				None if is_update else clean_entry_name,
 				settings,
 				force_lock_employee=target_tech,
+				lock_schedule_entry=not is_update,
 			)
 			from ism.api.technician_availability import _check_technician_availability
 
@@ -1654,6 +1741,12 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					required_skills=resolved_skills,
 				)
+			if recheck.get("off_shift") or recheck.get("reason") == "off_shift":
+				off_shift_msg = _(
+					"Assigned technician '{0}' is outside their configured weekly shift during this time window."
+				).format(target_tech)
+				if off_shift_msg not in extra_warnings:
+					extra_warnings.append(off_shift_msg)
 			if recheck.get("conflicts"):
 				_rollback_savepoint_safe(sp)
 				conflict_names = ", ".join(c.get("name") for c in recheck["conflicts"] if c.get("name"))
@@ -1672,6 +1765,7 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					conflicting_entries=list(recheck["conflicts"]),
 					required_skills=resolved_skills,
+					warnings=extra_warnings or None,
 				)
 
 		if is_update:
