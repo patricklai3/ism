@@ -669,23 +669,10 @@ class TestCrossTrackSeams(ISMTestCase):
 			0,
 		)
 
-		# 3. Manager /board Action Feed excludes routine portal items while /cockpit keeps them
-		mgr_user = self._create_user_with_roles("seam5_mgr", ["ISM Manager"])
-		frappe.set_user(mgr_user)
-		board_feed = board_api.list_board_action_feed(status="Open", repair_order=ro.name)
-		self.assertEqual(board_feed["items"], [])
-
-		board_api.sync_cockpit_action(
-			dedup_key=pin_sai["dedup_key"],
-			action="snooze",
-			snooze_minutes=30,
-			notes="Advisor checked PIN",
-		)
-		board_api.sync_cockpit_action(
-			dedup_key=pin_sai["dedup_key"],
-			action="dismiss",
-			notes="Done checking",
-		)
+		# 3. Retired /board Action Feed & sync_cockpit_action endpoints are absent;
+		#    routine portal PIN items stay quiet (do not trigger NEEDS_ACTION or SYSTEM board events)
+		self.assertFalse(hasattr(board_api, "list_board_action_feed"))
+		self.assertFalse(hasattr(board_api, "sync_cockpit_action"))
 		self.assertEqual(
 			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
 			0,

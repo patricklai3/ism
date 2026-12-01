@@ -334,7 +334,7 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		routes = {(r["from_route"], r["to_route"]) for r in ism_hooks.website_route_rules}
 		self.assertIn(("/portal", "portal"), routes)
 		self.assertIn(("/quote-approval", "quote_approval"), routes)
-		self.assertIn(("/board", "board"), routes)
+		self.assertNotIn(("/board", "board"), routes)
 		self.assertIn(("/cockpit", "cockpit"), routes)
 
 		ro_on_update = ism_hooks.doc_events["Repair Order"]["on_update"]
