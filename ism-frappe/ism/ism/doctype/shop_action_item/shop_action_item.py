@@ -138,7 +138,7 @@ def create_shop_action_item(
 	clearing_condition_json: str | dict[str, Any] | None = None,
 	**kwargs: Any,
 ) -> str:
-	_ = kwargs
+	del kwargs
 	frappe.has_permission("Shop Action Item", "create", throw=True)
 	if not title or not isinstance(title, str) or not title.strip():
 		frappe.throw(_("Action Item title is required."), frappe.ValidationError)
@@ -277,7 +277,7 @@ def resolve_action_item(
 	status: str = "Resolved",
 	**kwargs: Any,
 ) -> dict[str, Any]:
-	_ = kwargs
+	del kwargs
 	frappe.has_permission("Shop Action Item", "write", throw=True)
 	if not name or not isinstance(name, str) or not name.strip():
 		frappe.throw(_("Valid Shop Action Item name is required."), frappe.ValidationError)
@@ -301,7 +301,7 @@ def dismiss_action_item(
 	reason: str | None = None,
 	**kwargs: Any,
 ) -> dict[str, Any]:
-	_ = kwargs
+	del kwargs
 	frappe.has_permission("Shop Action Item", "write", throw=True)
 	if not name or not isinstance(name, str) or not name.strip():
 		frappe.throw(_("Valid Shop Action Item name is required."), frappe.ValidationError)

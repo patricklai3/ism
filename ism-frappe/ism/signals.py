@@ -373,7 +373,7 @@ def emit_tech_capture_signal(
 
 def on_repair_order_inspection_findings(doc: Any, method: str | None = None) -> None:
 	"""Doc hook on Repair Order save: emit deduped desk_inspection_findings when Red/Yellow items exist."""
-	_ = method
+	del method
 	try:
 		if not doc or not getattr(doc, "name", None):
 			return
