@@ -205,16 +205,32 @@ def nudge_paperclip_bridge(reason: str = "signal_updated") -> None:
 					timeout=1.0,
 					allow_redirects=False,
 				)
-			except Exception:
-				pass
+			except (requests.RequestException, OSError, ValueError, TypeError) as exc:
+				frappe.logger("ism.signals").warning(
+					"Paperclip bridge nudge failed (reason=%s, url=%s): %s",
+					clean_reason,
+					target_url,
+					exc,
+				)
+			except Exception as exc:
+				frappe.logger("ism.signals").warning(
+					"Unexpected error in Paperclip bridge nudge (reason=%s, url=%s): %s",
+					clean_reason,
+					target_url,
+					exc,
+				)
 
 		after_commit = getattr(getattr(frappe, "db", None), "after_commit", None)
 		if after_commit is not None and hasattr(after_commit, "add"):
 			after_commit.add(_send_nudge)
 		else:
 			_send_nudge()
-	except Exception:
-		pass
+	except Exception as exc:
+		frappe.logger("ism.signals").warning(
+			"Failed to schedule Paperclip bridge nudge (reason=%s): %s",
+			reason,
+			exc,
+		)
 
 
 def upsert_system_action_item(

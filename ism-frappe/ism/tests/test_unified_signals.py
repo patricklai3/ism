@@ -570,9 +570,16 @@ class TestUnifiedSignals(ISMTestCase):
 		expected_sig = "sha256=" + hmac.new(b"test-hmac-secret", raw_body, hashlib.sha256).hexdigest()
 		self.assertEqual(mock_post.call_args.kwargs["headers"]["X-ISM-Signature"], expected_sig)
 
-		# Network error is silently swallowed
-		with patch("ism.signals.requests.post", side_effect=OSError("connection refused")):
+		# Network error is logged cleanly without raising
+		mock_logger = MagicMock()
+		with (
+			patch("ism.signals.requests.post", side_effect=OSError("connection refused")),
+			patch("ism.signals.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
 			callbacks[0]()
+		mock_get_logger.assert_called_once_with("ism.signals")
+		mock_logger.warning.assert_called_once()
+		self.assertIn("connection refused", str(mock_logger.warning.call_args))
 
 		# Unknown signal_kind rejected
 		with self.assertRaises(ValueError):
