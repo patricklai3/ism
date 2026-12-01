@@ -1,7 +1,7 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Whitelisted REST API facade for Active-RO Shop OS Blackboard (/board) & Cockpit (/cockpit)."""
+"""Whitelisted REST API facade for Active-RO Shop Comms (/tech) & Cockpit (/cockpit)."""
 
 from __future__ import annotations
 
@@ -23,37 +23,26 @@ from ism.api._validation import (
 from ism.api.agent_serializers import build_ro_urls
 from ism.board import cockpit_view, media_storage
 from ism.board.contracts import (
-	ACTION_CARD_PRIORITIES,
 	BOARD_STATUSES,
 	CAPTURE_LOCKED_RO_STATUSES,
-	is_routine_system_action_item,
 	parse_ro_from_thread_key,
-	ro_thread_key,
 )
 from ism.board.gateways import (
 	_as_system_user,
-	_lazy_enqueue_board_event,
 	_publish_board_event,
 	assert_can_manage_board_actions,
 	assert_can_manage_media_storage,
 	resolve_actor_role,
-	update_board_action_card_status,
 )
-from ism.board.orchestrator import should_skip_ai_for_capture
 from ism.board.projections import (
 	recompute_thread_projection,
 	resolve_thread_key,
 )
 from ism.board.serializers import (
-	_clearing_description_from_row,
-	_fetch_action_items_map,
-	_get_action_item_fields,
 	_parse_json_safe,
-	_serialize_action_feed_item,
 	_serialize_event,
 	_serialize_thread,
 )
-from ism.ism.doctype.shop_action_item.clearing import sweep_open_action_items
 from ism.permissions import (
 	assert_can_access_ro,
 	get_eligible_ro_names_for_employee,
@@ -66,7 +55,7 @@ from ism.utils.vehicle_display import (
 
 
 def _get_event_fields() -> list[str]:
-	fields = [
+	return [
 		"name",
 		"thread",
 		"thread_type",
@@ -83,19 +72,10 @@ def _get_event_fields() -> list[str]:
 		"confidence_score",
 		"metadata_json",
 		"media_attachments",
-		"card_schema",
-		"resolution_state",
-		"resolved_by",
-		"resolved_at",
-		"resolution_payload",
 		"parent_event",
 		"idempotency_key",
 		"ai_status",
-		"ai_error",
 	]
-	if frappe.db.has_column("Shop Board Event", "action_item"):
-		fields.append("action_item")
-	return fields
 
 
 def _fetch_exception_counts_map(thread_keys: list[str]) -> dict[str, int]:
@@ -108,7 +88,7 @@ def _fetch_exception_counts_map(thread_keys: list[str]) -> dict[str, int]:
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
 		WHERE thread IN ({placeholders})
-		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
+		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 		GROUP BY thread
 		""",
 		tuple(unique_keys),
@@ -260,17 +240,6 @@ def _compute_capture_lock(ro_status: str | None) -> tuple[bool, str]:
 	return True, ""
 
 
-def _is_ai_auto_process_enabled() -> bool:
-	try:
-		with _as_system_user():
-			settings = frappe.get_single("ISM Settings")
-			provider = (getattr(settings, "board_ai_provider", None) or "Disabled").strip()
-			auto_process = cint(getattr(settings, "board_ai_auto_process", 0))
-	except Exception:
-		return False
-	return provider != "Disabled" and auto_process == 1
-
-
 def _get_bound_request():
 	try:
 		req = getattr(frappe, "request", None)
@@ -305,30 +274,12 @@ def _extract_uploaded_files() -> list[tuple[str, str, bytes]]:
 	return collected
 
 
-def _parse_action_item_ids(raw: Any) -> list[str]:
-	if raw is None or raw == "":
-		return []
-	if isinstance(raw, (list, tuple, set)):
-		return list(dict.fromkeys(str(x).strip() for x in raw if str(x).strip()))
-	if isinstance(raw, str):
-		cleaned = raw.strip()
-		if not cleaned:
-			return []
-		if cleaned.startswith("["):
-			parsed = _parse_json_safe(cleaned, None)
-			if isinstance(parsed, list):
-				return list(dict.fromkeys(str(x).strip() for x in parsed if str(x).strip()))
-		parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-		return list(dict.fromkeys(parts))
-	frappe.throw(_("action_items must be a list of IDs, JSON array, or comma-separated string."), frappe.ValidationError)
-
-
 # ---------------------------------------------------------------------------
 # Whitelisted Shop Board Endpoints (Active-RO Only)
 # ---------------------------------------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def list_board_threads(
 	status: str | None = "OPEN",
 	assigned_only: Any = False,
@@ -450,14 +401,14 @@ def list_board_threads(
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_board_thread(
 	thread_key: str | None = None,
 	repair_order: str | None = None,
 	limit: int = 100,
 	before_event: str | None = None,
 ) -> dict[str, Any]:
-	"""Return an active-RO thread's projection, paginated chronological timeline, live hydrated ACTION_CARDs, and Seam 6 pin_state."""
+	"""Return an active-RO thread's projection, paginated chronological timeline, and PIN/Phone Key state."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	safe_limit = optional_int(limit, "limit", min_val=1, max_val=500, default=100)
@@ -475,18 +426,13 @@ def get_board_thread(
 		if thread_doc.repair_order and thread_doc.repair_order != ro_candidate:
 			assert_can_access_ro(thread_doc.repair_order, user=caller_user)
 
-		if thread_doc.repair_order:
-			try:
-				cleared = sweep_open_action_items(repair_order=thread_doc.repair_order, limit=50)
-				if cleared:
-					thread_doc.reload()
-			except Exception:
-				pass
-
 		event_fields = _get_event_fields()
 		cols_sql = ", ".join(event_fields)
 
-		conditions = ["thread = %s", "IFNULL(payload_type, '') != 'STATE_MUTATION'"]
+		conditions = [
+			"thread = %s",
+			"IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')",
+		]
 		values: list[Any] = [canonical_key]
 		if clean_before:
 			ref = frappe.db.get_value(
@@ -517,18 +463,6 @@ def get_board_thread(
 		page_rows = raw_rows[:safe_limit]
 		page_rows.reverse()  # Chronological ascending
 
-		open_card_rows = frappe.get_all(
-			"Shop Board Event",
-			filters={
-				"thread": canonical_key,
-				"payload_type": "ACTION_CARD",
-				"resolution_state": "PENDING",
-			},
-			fields=event_fields,
-			order_by="event_timestamp asc, creation asc",
-		)
-
-		action_items_map = _fetch_action_items_map(page_rows + open_card_rows)
 		thread_vehicle_map = get_vehicle_display_map([thread_doc.vehicle]) if thread_doc.vehicle else {}
 		exc_count = _fetch_exception_counts_map([canonical_key]).get(canonical_key, 0)
 		serialized_thread = _serialize_thread(
@@ -538,12 +472,8 @@ def get_board_thread(
 		)
 		thread_vehicle_info = serialized_thread.get("vehicle_info")
 		events = [
-			_serialize_event(r, action_items_map=action_items_map, thread_vehicle_info=thread_vehicle_info)
+			_serialize_event(r, thread_vehicle_info=thread_vehicle_info)
 			for r in page_rows
-		]
-		open_cards = [
-			_serialize_event(r, action_items_map=action_items_map, thread_vehicle_info=thread_vehicle_info)
-			for r in open_card_rows
 		]
 		next_before_event = events[0]["name"] if (has_more and events) else None
 
@@ -563,7 +493,6 @@ def get_board_thread(
 		"read_only_reason": read_only_reason,
 		"thread": serialized_thread,
 		"events": events,
-		"open_cards": open_cards,
 		"has_more": has_more,
 		"next_before_event": next_before_event,
 		"pin_state": pin_state,
@@ -572,14 +501,14 @@ def get_board_thread(
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_thread_delta(
 	thread_key: str | None = None,
 	repair_order: str | None = None,
 	after_event: str | None = None,
 	known_projection_version: int = 0,
 ) -> dict[str, Any]:
-	"""Return incremental events, updated ACTION_CARDs, completed transcripts, and projection state."""
+	"""Return incremental events and projection state for an active-RO thread."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	known_ver = optional_int(known_projection_version, "known_projection_version", min_val=0, default=0)
@@ -597,18 +526,13 @@ def get_thread_delta(
 		if thread_doc.repair_order and thread_doc.repair_order != ro_candidate:
 			assert_can_access_ro(thread_doc.repair_order, user=caller_user)
 
-		if thread_doc.repair_order:
-			try:
-				cleared = sweep_open_action_items(repair_order=thread_doc.repair_order, limit=50)
-				if cleared:
-					thread_doc.reload()
-			except Exception:
-				pass
-
 		event_fields = _get_event_fields()
 		cols_sql = ", ".join(event_fields)
 
-		conditions = ["thread = %s", "IFNULL(payload_type, '') != 'STATE_MUTATION'"]
+		conditions = [
+			"thread = %s",
+			"IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')",
+		]
 		values: list[Any] = [canonical_key]
 		if clean_after:
 			ref = frappe.db.get_value(
@@ -634,90 +558,9 @@ def get_thread_delta(
 			as_dict=True,
 		)
 
-		open_card_rows = frappe.get_all(
-			"Shop Board Event",
-			filters={
-				"thread": canonical_key,
-				"payload_type": "ACTION_CARD",
-				"resolution_state": "PENDING",
-			},
-			fields=event_fields,
-			order_by="event_timestamp asc, creation asc",
-		)
-
 		current_ver = cint(thread_doc.projection_version or 1)
 		changed = current_ver > known_ver or bool(raw_rows)
 
-		updated_rows_by_name: dict[str, dict[str, Any]] = {}
-		if changed or clean_after:
-			# 1. Terminal ACTION_CARD events (auto-cleared, resolved, or dismissed)
-			terminal_card_rows = frappe.db.sql(
-				f"""
-				SELECT {cols_sql}
-				FROM `tabShop Board Event`
-				WHERE thread = %s
-					AND payload_type = 'ACTION_CARD'
-					AND resolution_state IN ('RESOLVED', 'REJECTED')
-				ORDER BY modified DESC, event_timestamp DESC, creation DESC, name DESC
-				LIMIT 50
-				""",
-				(canonical_key,),
-				as_dict=True,
-			)
-			for r in terminal_card_rows:
-				if r.get("name"):
-					updated_rows_by_name[str(r["name"])] = r
-
-			# 2. Recently completed/failed capture events (so STT transcripts and AI errors sync live)
-			completed_capture_rows = frappe.db.sql(
-				f"""
-				SELECT {cols_sql}
-				FROM `tabShop Board Event`
-				WHERE thread = %s
-					AND payload_type IN ('MEDIA_CAPTURE', 'TEXT')
-					AND ai_status IN ('COMPLETED', 'FAILED')
-				ORDER BY modified DESC, event_timestamp DESC, creation DESC, name DESC
-				LIMIT 30
-				""",
-				(canonical_key,),
-				as_dict=True,
-			)
-			for r in completed_capture_rows:
-				if r.get("name") and str(r["name"]) not in updated_rows_by_name:
-					updated_rows_by_name[str(r["name"])] = r
-
-			# 3. Parent events of any newly arrived events
-			parent_ids = sorted(
-				{
-					str(r["parent_event"])
-					for r in raw_rows
-					if r.get("parent_event") and str(r["parent_event"]) not in updated_rows_by_name
-				}
-			)
-			if parent_ids:
-				parent_rows = frappe.get_all(
-					"Shop Board Event",
-					filters={
-						"thread": canonical_key,
-						"name": ["in", parent_ids],
-						"payload_type": ["!=", "STATE_MUTATION"],
-					},
-					fields=event_fields,
-				)
-				for r in parent_rows:
-					if r.get("name"):
-						updated_rows_by_name[str(r["name"])] = r
-
-		ordered_updated_rows = sorted(
-			updated_rows_by_name.values(),
-			key=lambda r: (
-				str(r.get("event_timestamp") or ""),
-				str(r.get("creation") or ""),
-				str(r.get("name") or ""),
-			),
-		)
-
-		action_items_map = _fetch_action_items_map(raw_rows + open_card_rows + ordered_updated_rows)
 		thread_vehicle_map = get_vehicle_display_map([thread_doc.vehicle]) if thread_doc.vehicle else {}
 		exc_count = _fetch_exception_counts_map([canonical_key]).get(canonical_key, 0)
 		serialized_thread = _serialize_thread(
@@ -727,16 +570,8 @@ def get_thread_delta(
 		)
 		thread_vehicle_info = serialized_thread.get("vehicle_info")
 		new_events = [
-			_serialize_event(r, action_items_map=action_items_map, thread_vehicle_info=thread_vehicle_info)
+			_serialize_event(r, thread_vehicle_info=thread_vehicle_info)
 			for r in raw_rows
-		]
-		open_cards = [
-			_serialize_event(r, action_items_map=action_items_map, thread_vehicle_info=thread_vehicle_info)
-			for r in open_card_rows
-		]
-		updated_cards = [
-			_serialize_event(r, action_items_map=action_items_map, thread_vehicle_info=thread_vehicle_info)
-			for r in ordered_updated_rows
 		]
 
 		ro_for_pin = thread_doc.repair_order
@@ -757,14 +592,12 @@ def get_thread_delta(
 		"changed": changed,
 		"thread": serialized_thread,
 		"events": new_events,
-		"open_cards": open_cards,
-		"updated_cards": updated_cards,
 		"pin_state": pin_state,
 		"phone_key_state": phone_key_state,
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def post_board_capture(
 	thread_key: str | None = None,
 	repair_order: str | None = None,
@@ -773,7 +606,7 @@ def post_board_capture(
 	metadata: dict[str, Any] | str | None = None,
 	idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-	"""Append an immutable text/media capture event on an active RO thread and optionally run lightweight AI."""
+	"""Append an immutable text/media capture event on an active RO thread and emit tech capture signal."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	clean_text = optional_str(text, "text")
@@ -810,7 +643,6 @@ def post_board_capture(
 					"duplicate": True,
 					"event": _serialize_event(existing_doc),
 					"thread": _serialize_thread(existing_thread),
-					"ai_enqueued": False,
 				}
 
 		ro_status = (
@@ -852,14 +684,6 @@ def post_board_capture(
 		verified_meta["media_count"] = len(stored_attachments)
 
 		payload_type = "MEDIA_CAPTURE" if stored_attachments else "TEXT"
-		skip_ai = should_skip_ai_for_capture(
-			clean_text,
-			clean_intent,
-			stored_attachments,
-			verified_meta,
-		)
-		enqueue_ai = (not skip_ai) and _is_ai_auto_process_enabled()
-		initial_ai_status = "QUEUED" if enqueue_ai else "NONE"
 
 		try:
 			ev = frappe.get_doc(
@@ -881,7 +705,7 @@ def post_board_capture(
 					),
 					"resolution_state": "NONE",
 					"idempotency_key": clean_idem,
-					"ai_status": initial_ai_status,
+					"ai_status": "NONE",
 				}
 			)
 			ev.insert(ignore_permissions=True)
@@ -900,303 +724,32 @@ def post_board_capture(
 						"duplicate": True,
 						"event": _serialize_event(existing_doc),
 						"thread": _serialize_thread(existing_thread),
-						"ai_enqueued": False,
 					}
 			raise
 
+		ro_name = thread_doc.repair_order or parse_ro_from_thread_key(canonical_key)
+		if ev.actor_type == "TECH" and ro_name:
+			from ism.signals import emit_tech_capture_signal
+
+			emit_tech_capture_signal(
+				ev,
+				ro_name=ro_name,
+				text=clean_text or "",
+				media_refs=stored_attachments,
+			)
+
 		projection = recompute_thread_projection(canonical_key, publish=True)
 		_publish_board_event(ev)
-
-		ai_enqueue_result: dict[str, Any] | None = None
-		if enqueue_ai:
-			ai_enqueue_result = _lazy_enqueue_board_event(ev.name)
-			if isinstance(ai_enqueue_result, dict) and ai_enqueue_result.get("synchronous"):
-				ev.reload()
-				projection = recompute_thread_projection(canonical_key, publish=True)
 
 	return {
 		"ok": True,
 		"duplicate": False,
 		"event": _serialize_event(ev),
 		"thread": projection,
-		"ai_enqueued": bool(ai_enqueue_result and ai_enqueue_result.get("enqueued")),
-		"ai_enqueue_info": ai_enqueue_result,
 	}
 
 
-@frappe.whitelist()
-def list_board_action_feed(
-	status: str | None = "Open",
-	repair_order: str | None = None,
-	priority: str | None = None,
-	limit: int = 50,
-) -> dict[str, Any]:
-	"""Sweep clearing conditions and return enriched active-RO Shop Action Items for the /board Action Feed."""
-	actor_role = resolve_actor_role()
-	caller_user = frappe.session.user
-	clean_status = optional_str(status, "status") or "Open"
-	clean_ro = optional_str(repair_order, "repair_order")
-	clean_prio = optional_str(priority, "priority")
-	safe_limit = optional_int(limit, "limit", min_val=1, max_val=200, default=50)
-
-	if clean_prio and clean_prio not in ACTION_CARD_PRIORITIES:
-		frappe.throw(
-			_("Invalid priority '{0}'. Expected one of: {1}.").format(
-				clean_prio, ", ".join(ACTION_CARD_PRIORITIES)
-			),
-			frappe.ValidationError,
-		)
-
-	eligible_ros: set[str] | None = None
-	if actor_role == "TECH":
-		emp_name = get_employee_for_user(caller_user)
-		eligible_ros = get_eligible_ro_names_for_employee(emp_name) if emp_name else set()
-		if not eligible_ros or (clean_ro and clean_ro not in eligible_ros):
-			return {
-				"ok": True,
-				"actor_role": actor_role,
-				"can_manage": False,
-				"count": 0,
-				"items": [],
-			}
-
-	with _as_system_user():
-		try:
-			sweep_open_action_items(repair_order=clean_ro, limit=100)
-		except Exception:
-			pass
-
-		filters: dict[str, Any] = {
-			"reference_doctype": "Repair Order",
-			"source": ["!=", "Rule Snooze"],
-		}
-		status_lower = clean_status.lower()
-		if status_lower == "open":
-			filters["status"] = ["in", ["Open", "In Progress"]]
-		elif status_lower != "all":
-			filters["status"] = clean_status
-
-		if clean_ro:
-			filters["reference_name"] = clean_ro
-		elif eligible_ros is not None:
-			filters["reference_name"] = ["in", sorted(eligible_ros)]
-		if clean_prio:
-			filters["priority"] = clean_prio
-
-		fetch_limit = max(safe_limit * 4, 200)
-		rows = frappe.get_all(
-			"Shop Action Item",
-			filters=filters,
-			fields=_get_action_item_fields(),
-			order_by="creation desc",
-			limit_page_length=fetch_limit,
-		)
-
-		# Exceptions-only Action Feed for ALL roles (routine approvals, PINs, Square payments, parts-ready live in /cockpit)
-		rows = [r for r in rows if not is_routine_system_action_item(r)]
-
-		# For Open feed without explicit RO, ensure linked ROs are active (not closed/cancelled)
-		if status_lower == "open" and not clean_ro and rows:
-			ro_names = list({r["reference_name"] for r in rows if r.get("reference_name")})
-			if ro_names:
-				locked_ros = set(
-					frappe.get_all(
-						"Repair Order",
-						filters={
-							"name": ["in", ro_names],
-							"status": ["in", list(CAPTURE_LOCKED_RO_STATUSES)],
-						},
-						pluck="name",
-					)
-				)
-				if locked_ros:
-					rows = [r for r in rows if r.get("reference_name") not in locked_ros]
-
-		rows = rows[:safe_limit]
-		items = [_serialize_action_feed_item(r) for r in rows]
-
-	return {
-		"ok": True,
-		"actor_role": actor_role,
-		"can_manage": actor_role == "MANAGER",
-		"count": len(items),
-		"items": items,
-	}
-
-
-@frappe.whitelist()
-def update_board_action_card(
-	action_item: str,
-	action: str,
-	notes: str | None = None,
-) -> dict[str, Any]:
-	"""Manager/Advisor-only manual fallback to dismiss, resolve, or reopen a Shop Action Item card."""
-	result = update_board_action_card_status(
-		action_item=require_str(action_item, "action_item"),
-		action=require_str(action, "action"),
-		notes=optional_str(notes, "notes"),
-		user=frappe.session.user,
-	)
-	return {"ok": True, **result}
-
-
-@frappe.whitelist()
-def get_action_cards_context(
-	action_items: list[str] | str | None = None,
-	repair_order: str | None = None,
-	status: str | None = "Open",
-	include_events_limit: int = 20,
-	limit: int | None = None,
-) -> dict[str, Any]:
-	"""Manager/Advisor-only single-request Agent OS handoff bundle for 1..N action cards or an RO."""
-	assert_can_manage_board_actions()
-
-	requested_ids = _parse_action_item_ids(action_items)
-	clean_ro = optional_str(repair_order, "repair_order")
-	clean_status = optional_str(status, "status") or "Open"
-	events_limit = optional_int(include_events_limit, "include_events_limit", min_val=1, max_val=100, default=20)
-	safe_limit = optional_int(limit, "limit", min_val=1, max_val=100, default=50)
-
-	with _as_system_user():
-		try:
-			sweep_open_action_items(repair_order=clean_ro, limit=100)
-		except Exception:
-			pass
-
-		sai_fields = _get_action_item_fields()
-		if requested_ids:
-			raw_items = frappe.get_all(
-				"Shop Action Item",
-				filters={"name": ["in", requested_ids]},
-				fields=sai_fields,
-			)
-			by_name = {r["name"]: r for r in raw_items}
-			ordered_rows = [by_name[act_id] for act_id in requested_ids if act_id in by_name]
-		else:
-			filters: dict[str, Any] = {
-				"reference_doctype": "Repair Order",
-				"source": ["!=", "Rule Snooze"],
-			}
-			if clean_ro:
-				filters["reference_name"] = clean_ro
-			status_lower = clean_status.lower()
-			if status_lower == "open":
-				filters["status"] = ["in", ["Open", "In Progress"]]
-			elif status_lower != "all":
-				filters["status"] = clean_status
-
-			ordered_rows = frappe.get_all(
-				"Shop Action Item",
-				filters=filters,
-				fields=sai_fields,
-				order_by="creation desc",
-				limit_page_length=safe_limit,
-			)
-
-		event_fields = _get_event_fields()
-		trigger_event_ids = list(
-			dict.fromkeys(
-				str(r["board_event"]).strip()
-				for r in ordered_rows
-				if isinstance(r.get("board_event"), str) and r["board_event"].strip()
-			)
-		)
-		trigger_events_map: dict[str, dict[str, Any]] = {}
-		if trigger_event_ids:
-			ev_rows = frappe.get_all(
-				"Shop Board Event",
-				filters={"name": ["in", trigger_event_ids]},
-				fields=event_fields,
-			)
-			for ev_row in ev_rows:
-				trigger_events_map[ev_row["name"]] = _serialize_event(ev_row)
-
-		enriched_items: list[dict[str, Any]] = []
-		ro_names: list[str] = []
-		if clean_ro and frappe.db.exists("Repair Order", clean_ro):
-			ro_names.append(clean_ro)
-
-		for row in ordered_rows:
-			base = _serialize_action_feed_item(row)
-			ctype, cparams, clearing_desc = _clearing_description_from_row(row)
-			trig_id = row.get("board_event")
-			trig_ev = trigger_events_map.get(trig_id) if trig_id else None
-			media_urls = [
-				m["url"]
-				for m in (trig_ev.get("media_attachments") or [])
-				if isinstance(m, dict) and m.get("url")
-			] if trig_ev else []
-
-			base["clearing_condition_type"] = ctype
-			base["clearing_condition"] = cparams
-			base["clearing_condition_description"] = clearing_desc
-			base["triggering_event"] = trig_ev
-			base["media_urls"] = media_urls
-			enriched_items.append(base)
-
-			if base.get("repair_order") and base["repair_order"] not in ro_names:
-				ro_names.append(base["repair_order"])
-
-		threads_by_ro: dict[str, dict[str, Any]] = {}
-		cols_sql = ", ".join(event_fields)
-		for ro_name in ro_names:
-			ro_summary = _get_ro_summary(ro_name)
-			if not ro_summary:
-				continue
-
-			services = frappe.get_all(
-				"Repair Order Service",
-				filters={"parent": ro_name, "parenttype": "Repair Order"},
-				fields=[
-					"name",
-					"service_title",
-					"status",
-					"labor_hours",
-					"is_completed",
-					"service_package",
-					"parts",
-					"advisor_notes",
-				],
-				order_by="idx asc",
-			)
-
-			t_key = ro_thread_key(ro_name)
-			thread_serialized = None
-			recent_events: list[dict[str, Any]] = []
-			if frappe.db.exists("Shop Board Thread", t_key):
-				thread_doc = frappe.get_doc("Shop Board Thread", t_key)
-				thread_serialized = _serialize_thread(thread_doc)
-				ev_rows = frappe.db.sql(
-					f"""
-					SELECT {cols_sql}
-					FROM `tabShop Board Event`
-					WHERE thread = %s
-					ORDER BY event_timestamp DESC, creation DESC, name DESC
-					LIMIT %s
-					""",
-					(t_key, events_limit),
-					as_dict=True,
-				)
-				ev_rows.reverse()
-				ev_ai_map = _fetch_action_items_map(ev_rows)
-				recent_events = [_serialize_event(r, action_items_map=ev_ai_map) for r in ev_rows]
-
-			threads_by_ro[ro_name] = {
-				"repair_order": ro_summary,
-				"services": services,
-				"thread": thread_serialized,
-				"recent_events": recent_events,
-			}
-
-	return {
-		"ok": True,
-		"count": len(enriched_items),
-		"items": enriched_items,
-		"threads_by_ro": threads_by_ro,
-	}
-
-
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET"])
 def get_media(event_name: str, file_ref: str):
 	"""Authenticated streaming media proxy with file_ref IDOR validation and Range passthrough."""
 	resolve_actor_role()
@@ -1227,7 +780,7 @@ def get_media(event_name: str, file_ref: str):
 	return media_storage.build_media_http_response(stream_result)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_ro_pin(repair_order: str) -> dict[str, Any]:
 	"""Seam 6 optional staff-only PIN-to-Drive reveal delegating to Project 4 pin_vault."""
 	resolve_actor_role()
@@ -1260,7 +813,7 @@ def reveal_ro_pin(repair_order: str) -> dict[str, Any]:
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reveal_ro_phone_key(repair_order: str) -> dict[str, Any]:
 	"""Advisor/Manager-only Tesla Phone Key reveal delegating to ism.portal.phone_key_vault."""
 	assert_can_manage_board_actions()
@@ -1298,7 +851,7 @@ def reveal_ro_phone_key(repair_order: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_cockpit_dashboard(date: str | None = None) -> dict[str, Any]:
 	"""Return merged executive & dispatch cockpit view (Manager / Advisor / System Manager ONLY)."""
 	assert_can_manage_board_actions()
@@ -1308,30 +861,7 @@ def get_cockpit_dashboard(date: str | None = None) -> dict[str, Any]:
 	return {"ok": True, **view}
 
 
-@frappe.whitelist()
-def sync_cockpit_action(
-	dedup_key: str,
-	action: str,
-	snooze_minutes: int | None = None,
-	notes: str | None = None,
-) -> dict[str, Any]:
-	"""Snooze, dismiss, or reopen a cockpit Action Queue item (Manager / Advisor ONLY)."""
-	assert_can_manage_board_actions()
-	from ism.api import agent_fleet
-
-	with _as_system_user():
-		res = agent_fleet.sync_action_item_state(
-			dedup_key=require_str(dedup_key, "dedup_key"),
-			action=require_str(action, "action"),
-			snooze_minutes=snooze_minutes,
-			notes=optional_str(notes, "notes"),
-		)
-	if isinstance(res, dict):
-		return {"ok": True, **res}
-	return {"ok": True, "result": res}
-
-
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def test_media_storage() -> dict[str, Any]:
 	"""Verify Google Drive media storage connectivity (ISM Manager / System Manager ONLY)."""
 	assert_can_manage_media_storage()
@@ -1342,17 +872,13 @@ def test_media_storage() -> dict[str, Any]:
 
 
 __all__ = [
-	"get_action_cards_context",
 	"get_board_thread",
 	"get_cockpit_dashboard",
 	"get_media",
 	"get_thread_delta",
-	"list_board_action_feed",
 	"list_board_threads",
 	"post_board_capture",
 	"reveal_ro_phone_key",
 	"reveal_ro_pin",
-	"sync_cockpit_action",
 	"test_media_storage",
-	"update_board_action_card",
 ]

@@ -173,12 +173,6 @@
    "type": "DocType"
   },
   {
-   "color": "Green",
-   "label": "Shop Floor Blackboard",
-   "type": "URL",
-   "url": "/board"
-  },
-  {
    "color": "Blue",
    "label": "Shop Cockpit",
    "type": "URL",

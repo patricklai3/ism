@@ -1,20 +1,17 @@
 /**
- * Main controller for the 3-Layer ISM Technician Execution Workbench (/tech).
+ * Main controller for the ISM Technician Execution Workbench (/tech).
  * Vanilla ES module — zero build step.
  *
- * Layer 1: My Assigned Jobs (Approved Ready ROs + Unlinked Diagnostic Schedule Entries)
- * Layer 2A: Diagnostic Appointment (Schedule Entry) with inline SE PIN reveal
- * Layer 2B: Approved Repair Order Execution (Pick Up -> Checklist -> Required Odometer Out & Drop Off)
+ * Layer 1: My Assigned Jobs (Approved, Ready Repair Orders ONLY)
+ * Layer 2: Approved Repair Order Execution (Pick Up -> Checklist -> Required Odometer Out & Drop Off)
  * Layer 3: Exception Chat Board (lazily loaded, reusing BoardCaptureController, renderEventCard & BoardRealtimeClient)
  */
 
 import {
 	dropOffVehicle,
 	getTechRepairOrder,
-	getTechScheduleEntry,
 	listMyJobs,
 	pickUpVehicle,
-	revealScheduleEntryPin,
 	setTechOfflineHandler,
 	toggleServiceItem,
 	updateInspectionItem,
@@ -46,11 +43,11 @@ const state = {
 	jobsRequestSeq: 0,
 
 	// Navigation state
-	activeKind: null, // "REPAIR_ORDER" | "SCHEDULE_ENTRY" | null
+	activeKind: null, // "REPAIR_ORDER" | null
 	activeId: null,
 	activeView: "LIST", // "LIST" (L1) | "DETAIL" (L2) | "BOARD" (L3)
 
-	// Layer 2B (RO) state
+	// Layer 2 (RO) state
 	roData: null,
 	roPinState: null,
 	roExceptionSummary: null,
@@ -63,10 +60,6 @@ const state = {
 	dropOffOdoError: "",
 	tempParkOdoDraft: "",
 	tempParkOdoError: "",
-
-	// Layer 2A (SE) state
-	seData: null,
-	sePinState: null,
 
 	// Transient in-memory PIN reveal state (NEVER persisted to storage or DOM dataset)
 	pinRevealed: false,
@@ -103,7 +96,6 @@ const el = {
 	l2Empty: document.getElementById("tech-l2-empty"),
 	l2Loading: document.getElementById("tech-l2-loading"),
 	l2LoadingText: document.getElementById("tech-l2-loading-text"),
-	seView: document.getElementById("tech-se-view"),
 	roView: document.getElementById("tech-ro-view"),
 
 	layer3: document.getElementById("tech-layer-3"),
@@ -117,7 +109,6 @@ const el = {
 	loadMoreWrap: document.getElementById("tech-load-more-wrap"),
 	loadMoreBtn: document.getElementById("tech-load-more-btn"),
 	timelineList: document.getElementById("tech-timeline-list"),
-	aiStatusBar: document.getElementById("tech-ai-status-bar"),
 
 	offlineBanner: document.getElementById("offline-banner"),
 	offlineBannerText: document.getElementById("offline-banner-text"),
@@ -382,10 +373,7 @@ function renderInlinePinPill(slotEl, { kind, id, pinState, revealedPlaintext = n
 		revealBtn.addEventListener("click", async () => {
 			revealBtn.disabled = true;
 			try {
-				const res =
-					kind === "SCHEDULE_ENTRY"
-						? await revealScheduleEntryPin(id)
-						: await revealRoPin(id);
+				const res = await revealRoPin(id);
 				if (state.activeKind !== kind || state.activeId !== id) return;
 				const pinVal = res && (res.pin || res.plaintext_pin || res.pin_code);
 				if (!res || !res.available || !pinVal) {
@@ -456,8 +444,6 @@ function buildUrlForState({ kind, id, view }) {
 		if (view === "BOARD") {
 			url.searchParams.set("view", "board");
 		}
-	} else if (kind === "SCHEDULE_ENTRY" && id) {
-		url.searchParams.set("se", id);
 	}
 	return url.toString();
 }
@@ -483,7 +469,6 @@ function syncUrl({ push = false } = {}) {
 function parseRouteFromUrl() {
 	const params = new URLSearchParams(window.location.search);
 	const ro = (params.get("ro") || "").trim();
-	const se = (params.get("se") || "").trim();
 	const viewParam = (params.get("view") || "").trim().toLowerCase();
 
 	if (ro) {
@@ -491,13 +476,6 @@ function parseRouteFromUrl() {
 			kind: "REPAIR_ORDER",
 			id: ro,
 			view: viewParam === "board" ? "BOARD" : "DETAIL",
-		};
-	}
-	if (se) {
-		return {
-			kind: "SCHEDULE_ENTRY",
-			id: se,
-			view: "DETAIL",
 		};
 	}
 
@@ -575,30 +553,24 @@ function buildJobCard(job) {
 	let pillCls = "tech-pill--ready-lot";
 	let pillLabel = "READY IN LOT";
 
-	if (kind === "SCHEDULE_ENTRY") {
-		accentCls = "job-card--diagnostic";
-		pillCls = "tech-pill--diagnostic";
-		pillLabel = (job.entry_type || "DIAGNOSTIC").toUpperCase();
-	} else {
-		const approved = Number(job.approved_count || 0);
-		const completed = Number(job.completed_count || 0);
-		const lifecycle = job.lifecycle_state || "";
-		if (lifecycle === "COMPLETED" || state.tab === "COMPLETED") {
-			accentCls = "job-card--completed";
-			pillCls = "tech-pill--done";
-			pillLabel = "COMPLETED";
-		} else if (lifecycle === "READY_FOR_DROPOFF" || (approved > 0 && completed >= approved)) {
-			accentCls = "job-card--done";
-			pillCls = "tech-pill--done";
-			pillLabel = `${completed}/${approved} DONE`;
-		} else if (
-			lifecycle === "IN_BAY_WORKING" ||
-			job.vehicle_location === "In Bay / Being Serviced"
-		) {
-			accentCls = "job-card--in-bay";
-			pillCls = "tech-pill--in-bay";
-			pillLabel = "IN BAY";
-		}
+	const approved = Number(job.approved_count || 0);
+	const completed = Number(job.completed_count || 0);
+	const lifecycle = job.lifecycle_state || "";
+	if (lifecycle === "COMPLETED" || state.tab === "COMPLETED") {
+		accentCls = "job-card--completed";
+		pillCls = "tech-pill--done";
+		pillLabel = "COMPLETED";
+	} else if (lifecycle === "READY_FOR_DROPOFF" || (approved > 0 && completed >= approved)) {
+		accentCls = "job-card--done";
+		pillCls = "tech-pill--done";
+		pillLabel = `${completed}/${approved} DONE`;
+	} else if (
+		lifecycle === "IN_BAY_WORKING" ||
+		job.vehicle_location === "In Bay / Being Serviced"
+	) {
+		accentCls = "job-card--in-bay";
+		pillCls = "tech-pill--in-bay";
+		pillLabel = "IN BAY";
 	}
 
 	const btn = document.createElement("button");
@@ -620,41 +592,22 @@ function buildJobCard(job) {
 	if (job.scheduled_time) topMetaParts.push(formatScheduleTime(job.scheduled_time));
 
 	const subMetaParts = [id];
-	if (kind === "SCHEDULE_ENTRY" && isWaiterValue(job.waiter_preference)) {
-		subMetaParts.push("Waiter");
-	}
 
-	let footerHtml = "";
-	if (kind === "SCHEDULE_ENTRY") {
-		footerHtml = `
-			<div class="job-card__footer">
-				<span>Scheduled diagnostic · No RO yet</span>
-				${
-					isWaiterValue(job.waiter_preference)
-						? `<span class="tech-pill tech-pill--waiter">WAITER</span>`
-						: ""
-				}
-			</div>
-		`;
-	} else {
-		const approved = Number(job.approved_count || 0);
-		const completed = Number(job.completed_count || 0);
-		const pct =
-			job.progress_percent !== undefined && job.progress_percent !== null
-				? Math.max(0, Math.min(100, Math.round(Number(job.progress_percent))))
-				: approved > 0
-				? Math.round((completed / approved) * 100)
-				: 0;
-		footerHtml = `
-			<div class="job-card__progress" aria-hidden="true">
-				<div class="job-card__progress-fill" style="width:${pct}%"></div>
-			</div>
-			<div class="job-card__footer">
-				<span>${pct}%</span>
-				<span>${completed} / ${approved} tasks</span>
-			</div>
-		`;
-	}
+	const pct =
+		job.progress_percent !== undefined && job.progress_percent !== null
+			? Math.max(0, Math.min(100, Math.round(Number(job.progress_percent))))
+			: approved > 0
+			? Math.round((completed / approved) * 100)
+			: 0;
+	const footerHtml = `
+		<div class="job-card__progress" aria-hidden="true">
+			<div class="job-card__progress-fill" style="width:${pct}%"></div>
+		</div>
+		<div class="job-card__footer">
+			<span>${pct}%</span>
+			<span>${completed} / ${approved} tasks</span>
+		</div>
+	`;
 
 	btn.innerHTML = `
 		${isSelected ? `<div class="job-card__selected-tag">SELECTED</div>` : ""}
@@ -678,11 +631,7 @@ function buildJobCard(job) {
 	`;
 
 	btn.addEventListener("click", () => {
-		if (kind === "SCHEDULE_ENTRY") {
-			openScheduleEntry(id, { pushHistory: true });
-		} else {
-			openRepairOrder(id, { view: "DETAIL", pushHistory: true });
-		}
+		openRepairOrder(id, { view: "DETAIL", pushHistory: true });
 	});
 
 	return btn;
@@ -766,180 +715,7 @@ async function refreshJobsQueue({ silent = false } = {}) {
 }
 
 /* =========================================================================
-   Layer 2A: Unlinked Diagnostic Schedule Entry
-   ========================================================================= */
-
-function renderScheduleEntryView() {
-	const se = state.seData;
-	if (!se || !el.seView) return;
-
-	el.l2Empty.classList.add("is-hidden");
-	el.l2Loading.classList.add("is-hidden");
-	el.roView.classList.add("is-hidden");
-	el.seView.classList.remove("is-hidden");
-
-	const entryType = (se.entry_type || "DIAGNOSTIC").toUpperCase();
-	const isWaiter = isWaiterValue(se.waiter_preference);
-	const dateLabel = formatScheduleDate(se.scheduled_date);
-	const timeLabel = formatScheduleTime(se.scheduled_time);
-	const durLabel = se.estimated_duration ? `(${se.estimated_duration} min)` : "";
-	const dateTimeChip = [dateLabel, timeLabel].filter(Boolean).join(" · ") + (durLabel ? ` ${durLabel}` : "");
-
-	const bookedItems = Array.isArray(se.booked_packages) ? se.booked_packages : [];
-	const notesText = (se.notes || "").trim();
-	const itemsSummaryText = (se.items_summary || "").trim();
-	const seVehicleHtml = renderVehicleDisplayHtml(se, {
-		showVin: false,
-		extraClass: "ism-veh--responsive-tight",
-		fallback: se.name,
-	});
-	const safeSeManualUrl = safeHttpUrl(se.recommended_manual_url);
-
-	el.seView.innerHTML = `
-		<div class="tech-mobile-subbar">
-			<button type="button" class="btn btn-sm btn-ghost js-back-to-jobs">&larr; My Jobs</button>
-			<span class="tech-mobile-subbar__id">${escapeHtml(se.name)}</span>
-			<span></span>
-		</div>
-
-		<section class="tech-hero tech-hero--diagnostic">
-			<div class="tech-hero__badges">
-				<span class="tech-pill tech-pill--diagnostic">${escapeHtml(entryType)}</span>
-				${se.status ? `<span class="tech-pill tech-pill--status">${escapeHtml(se.status)}</span>` : ""}
-				${isWaiter ? `<span class="tech-pill tech-pill--waiter">WAITER</span>` : ""}
-			</div>
-
-			<div class="tech-hero__top">
-				<div class="tech-hero__vehicle-row">
-					<h2 class="tech-hero__vehicle-title">${seVehicleHtml}</h2>
-					${!window.ISMVehicleDisplay && se.license_plate ? `<span class="plate-badge">${escapeHtml(se.license_plate)}</span>` : ""}
-				</div>
-				<div class="tech-hero__actions">
-					<span id="se-pin-slot" class="pin-pill-slot"></span>
-				</div>
-			</div>
-
-			<div class="tech-hero__meta">
-				<span class="tech-meta-chip">${escapeHtml(se.name)}</span>
-				${se.bay ? `<span class="tech-meta-chip">${escapeHtml(se.bay)}</span>` : ""}
-				${dateTimeChip.trim() ? `<span class="tech-meta-chip">${escapeHtml(dateTimeChip.trim())}</span>` : ""}
-				${se.customer_name ? `<span class="tech-meta-chip">Customer: ${escapeHtml(se.customer_name)}</span>` : ""}
-				${se.vehicle_generation ? `<span class="tech-meta-chip">${escapeHtml(se.vehicle_generation)}</span>` : ""}
-				${
-					safeSeManualUrl
-						? `<a class="tech-meta-chip tech-meta-chip--link" href="${escapeHtml(safeSeManualUrl)}" target="_blank" rel="noopener noreferrer">Tesla Service Manual &#8599;</a>`
-						: ""
-				}
-				${se.vin ? `<span class="tech-meta-chip">VIN: ${escapeHtml(se.vin)}</span>` : ""}
-			</div>
-		</section>
-
-		<div class="tech-se-notice" role="note">
-			<span class="tech-info-icon" aria-hidden="true">i</span>
-			<span>
-				<strong>Pre-RO Diagnostic Appointment</strong> &mdash; Once a Repair Order is created and approved,
-				this card automatically switches to the full Repair Order execution view.
-			</span>
-		</div>
-
-		<section class="tech-card">
-			<h3 class="tech-card__heading">Reported Concern &amp; Appointment Notes</h3>
-			<p class="tech-card__body">${escapeHtml(notesText || "No customer concern or appointment notes recorded yet.")}</p>
-		</section>
-
-		<section class="tech-card">
-			<h3 class="tech-card__heading">Requested Diagnostic / Booked Items</h3>
-			${
-				bookedItems.length
-					? `<ul class="tech-booked-list">${bookedItems
-							.map((pkg) => `<li>${escapeHtml(typeof pkg === "string" ? pkg : pkg.title || "")}</li>`)
-							.join("")}</ul>`
-					: itemsSummaryText
-					? `<p class="tech-card__body">${escapeHtml(itemsSummaryText)}</p>`
-					: `<p class="tech-card__body">No diagnostic packages listed.</p>`
-			}
-		</section>
-	`;
-
-	const backBtn = el.seView.querySelector(".js-back-to-jobs");
-	if (backBtn) {
-		backBtn.addEventListener("click", () => navigateToList({ pushHistory: true }));
-	}
-
-	const pinSlot = document.getElementById("se-pin-slot");
-	renderInlinePinPill(pinSlot, {
-		kind: "SCHEDULE_ENTRY",
-		id: se.name,
-		pinState: state.sePinState,
-		revealedPlaintext: null,
-	});
-}
-
-async function openScheduleEntry(seId, { pushHistory = true } = {}) {
-	if (!seId) return;
-	clearPinRevealState();
-	state.activeKind = "SCHEDULE_ENTRY";
-	state.activeId = seId;
-	state.activeView = "DETAIL";
-	state.roData = null;
-	state.seData = null;
-	state.sePinState = null;
-	state.isLoadingDetail = true;
-
-	applyLayerVisibility();
-	renderJobsList();
-	syncUrl({ push: pushHistory });
-
-	el.l2Empty.classList.add("is-hidden");
-	el.roView.classList.add("is-hidden");
-	el.seView.classList.add("is-hidden");
-	el.l2Loading.classList.remove("is-hidden");
-	if (el.l2LoadingText) el.l2LoadingText.textContent = `Loading ${seId}...`;
-
-	try {
-		const res = await getTechScheduleEntry(seId);
-		if (state.activeKind !== "SCHEDULE_ENTRY" || state.activeId !== seId) return;
-
-		if (res && res.superseded_by_ro) {
-			await refreshJobsQueue({ silent: true });
-			if (res.ro_eligible) {
-				showToast(`Appointment upgraded to ${res.superseded_by_ro}.`, "info");
-				await openRepairOrder(res.superseded_by_ro, { view: "DETAIL", pushHistory: false });
-			} else {
-				showToast(
-					`Appointment linked to ${res.superseded_by_ro} (awaiting approval / parts readiness).`,
-					"info"
-				);
-				state.activeKind = null;
-				state.activeId = null;
-				state.activeView = "LIST";
-				el.l2Loading.classList.add("is-hidden");
-				el.l2Empty.classList.remove("is-hidden");
-				applyLayerVisibility();
-				renderJobsList();
-				syncUrl({ push: false });
-			}
-			return;
-		}
-
-		state.seData = res.schedule_entry || null;
-		state.sePinState = res.pin_state || null;
-		renderScheduleEntryView();
-	} catch (err) {
-		showToast(err.message || `Unable to open ${seId}.`, "error");
-		el.l2Loading.classList.add("is-hidden");
-		el.l2Empty.classList.remove("is-hidden");
-		if (err.status === 403 || err.status === 404) {
-			await refreshJobsQueue({ silent: true });
-			navigateToList({ pushHistory: false });
-		}
-	} finally {
-		state.isLoadingDetail = false;
-	}
-}
-
-/* =========================================================================
-   Layer 2B: Approved Repair Order Execution
+   Layer 2: Approved Repair Order Execution
    ========================================================================= */
 
 function validateOdometerInput(rawValue, odometerIn) {
@@ -1240,7 +1016,6 @@ function renderRepairOrderView() {
 
 	el.l2Empty.classList.add("is-hidden");
 	el.l2Loading.classList.add("is-hidden");
-	el.seView.classList.add("is-hidden");
 	el.roView.classList.remove("is-hidden");
 
 	const ex = state.roExceptionSummary || {};
@@ -1581,8 +1356,6 @@ async function openRepairOrder(roId, { view = "DETAIL", pushHistory = true } = {
 		state.roData = null;
 		state.roPinState = null;
 		state.roExceptionSummary = null;
-		state.seData = null;
-		state.sePinState = null;
 		state.inspectionExpanded = false;
 		state.tempParkOpen = false;
 		state.dropOffOdoDraft = "";
@@ -1606,7 +1379,6 @@ async function openRepairOrder(roId, { view = "DETAIL", pushHistory = true } = {
 	if (switchingRo || !state.roData) {
 		state.isLoadingDetail = true;
 		el.l2Empty.classList.add("is-hidden");
-		el.seView.classList.add("is-hidden");
 		el.roView.classList.add("is-hidden");
 		el.l2Loading.classList.remove("is-hidden");
 		if (el.l2LoadingText) el.l2LoadingText.textContent = `Loading ${roId}...`;
@@ -2057,9 +1829,7 @@ async function syncBoardDelta() {
 		}
 
 		const newEvents = Array.isArray(res.events) ? res.events : [];
-		const openCards = Array.isArray(res.open_cards) ? res.open_cards : [];
-		const updatedCards = Array.isArray(res.updated_cards) ? res.updated_cards : [];
-		const eventsChanged = mergeBoardEvents([...newEvents, ...openCards, ...updatedCards]);
+		const eventsChanged = mergeBoardEvents(newEvents);
 
 		if (res.changed || eventsChanged) {
 			renderLayer3Header();
@@ -2080,27 +1850,8 @@ async function syncBoardDelta() {
    Realtime Queue & Execution Handlers
    ========================================================================= */
 
-async function handleTechQueueUpdated(payload) {
+async function handleTechQueueUpdated(_payload) {
 	await refreshJobsQueue({ silent: true });
-
-	// Live SE -> RO superseding while viewing Layer 2A
-	if (state.activeKind === "SCHEDULE_ENTRY" && state.activeId) {
-		const supersededRo = payload && payload.superseded_by_ro;
-		const matchedSe =
-			payload && (payload.schedule_entry === state.activeId || payload.name === state.activeId);
-		if (matchedSe && supersededRo) {
-			await openScheduleEntry(state.activeId, { pushHistory: false });
-			return;
-		}
-		// If SE disappeared from queue, re-check it to trigger clean superseding or removal
-		const stillInQueue = state.jobs.some(
-			(j) => j.kind === "SCHEDULE_ENTRY" && (j.id === state.activeId || j.name === state.activeId)
-		);
-		if (!stillInQueue && state.tab === "ACTIVE") {
-			await openScheduleEntry(state.activeId, { pushHistory: false });
-		}
-		return;
-	}
 
 	// Live RO removal (e.g., put on Waiting on Parts or reassigned)
 	if (state.activeKind === "REPAIR_ORDER" && state.activeId && state.tab === "ACTIVE") {
@@ -2253,8 +2004,6 @@ function bindUiListeners() {
 		const route = parseRouteFromUrl();
 		if (route.kind === "REPAIR_ORDER" && route.id) {
 			openRepairOrder(route.id, { view: route.view, pushHistory: false });
-		} else if (route.kind === "SCHEDULE_ENTRY" && route.id) {
-			openScheduleEntry(route.id, { pushHistory: false });
 		} else {
 			clearPinRevealState();
 			state.activeView = "LIST";
@@ -2287,9 +2036,7 @@ function init() {
 			const targetThreadKey =
 				(payload && payload.thread_key) || (res && res.thread && res.thread.thread_key) || null;
 			if (!targetThreadKey || targetThreadKey !== state.boardThreadKey) {
-				if (res && res.ai_enqueued) {
-					refreshJobsQueue({ silent: true });
-				}
+				refreshJobsQueue({ silent: true });
 				return;
 			}
 			if (res && res.thread) {
@@ -2300,37 +2047,7 @@ function init() {
 				mergeBoardEvents([res.event]);
 				renderLayer3Timeline({ scrollToBottom: true });
 			}
-			if (res && res.ai_enqueued) {
-				const aiInfo = res.ai_enqueue_info || {};
-				const evStatus = res.event && res.event.ai_status ? res.event.ai_status : null;
-				const syncDone = Boolean(
-					aiInfo.synchronous ||
-						aiInfo.mode === "sync" ||
-						aiInfo.result ||
-						(evStatus && evStatus !== "QUEUED" && evStatus !== "PROCESSING")
-				);
-				if (evStatus === "FAILED") {
-					el.aiStatusBar.textContent = `AI note: ${(res.event && res.event.ai_error) || "Processing failed"}`;
-					el.aiStatusBar.classList.remove("is-hidden");
-				} else if (syncDone) {
-					el.aiStatusBar.classList.add("is-hidden");
-				} else {
-					el.aiStatusBar.textContent = "Board AI analyzing exception...";
-					el.aiStatusBar.classList.remove("is-hidden");
-				}
-				const prevCount = state.boardEvents.length;
-				syncBoardDelta().then(() => {
-					if (
-						targetThreadKey === state.boardThreadKey &&
-						state.boardEvents.length > prevCount &&
-						evStatus !== "FAILED" &&
-						el.aiStatusBar
-					) {
-						el.aiStatusBar.classList.add("is-hidden");
-					}
-					refreshJobsQueue({ silent: true });
-				});
-			}
+			refreshJobsQueue({ silent: true });
 		},
 		onToast: showToast,
 		elements: {
@@ -2368,20 +2085,6 @@ function init() {
 				renderLayer3Header();
 			}
 			refreshJobsQueue({ silent: true });
-		},
-		onAiStatus: (payload) => {
-			if (state.activeView !== "BOARD" || payload.thread_key !== state.boardThreadKey) return;
-			if (payload.ai_status === "PROCESSING" || payload.ai_status === "QUEUED") {
-				el.aiStatusBar.textContent = "Board AI analyzing exception...";
-				el.aiStatusBar.classList.remove("is-hidden");
-			} else if (payload.ai_status === "FAILED") {
-				el.aiStatusBar.textContent = `AI note: ${payload.ai_error || "Processing failed"}`;
-				el.aiStatusBar.classList.remove("is-hidden");
-				syncBoardDelta();
-			} else {
-				el.aiStatusBar.classList.add("is-hidden");
-				syncBoardDelta();
-			}
 		},
 		onThreadSummary: () => {
 			refreshJobsQueue({ silent: true });
@@ -2422,15 +2125,9 @@ function init() {
 
 	if (initKind === "REPAIR_ORDER" && initId) {
 		openRepairOrder(initId, { view: initView, pushHistory: false });
-	} else if (initKind === "SCHEDULE_ENTRY" && initId) {
-		openScheduleEntry(initId, { pushHistory: false });
 	} else if (isDesktopLayout() && state.jobs.length > 0) {
 		const first = state.jobs[0];
-		if (first.kind === "SCHEDULE_ENTRY") {
-			openScheduleEntry(first.id || first.name, { pushHistory: false });
-		} else {
-			openRepairOrder(first.id || first.name, { view: "DETAIL", pushHistory: false });
-		}
+		openRepairOrder(first.id || first.name, { view: "DETAIL", pushHistory: false });
 	} else {
 		applyLayerVisibility();
 	}

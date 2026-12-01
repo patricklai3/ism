@@ -253,31 +253,6 @@ export function postBoardCapture({
 	});
 }
 
-export async function listBoardActionFeed({
-	status = "Open",
-	repair_order = null,
-	priority = null,
-	limit = 50,
-} = {}) {
-	return callJsonEndpoint(
-		"list_board_action_feed",
-		{ status, repair_order, priority, limit },
-		{ httpMethod: "GET" }
-	);
-}
-
-export async function updateBoardActionCard({
-	action_item,
-	action,
-	notes = null,
-} = {}) {
-	return callJsonEndpoint("update_board_action_card", {
-		action_item,
-		action,
-		notes,
-	});
-}
-
 export async function revealRoPin(repairOrder) {
 	return callJsonEndpoint("reveal_ro_pin", {
 		repair_order: repairOrder,

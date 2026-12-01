@@ -17,10 +17,11 @@
     <nav class="shop-os-nav" aria-label="ISM Shop OS Navigation">
       <div class="shop-os-nav__brand">ISM Shop OS</div>
       <div class="shop-os-nav__tabs" role="tablist" aria-label="Shop OS Views">
-        <a class="shop-os-nav__tab" href="/board" role="tab" aria-selected="false">Board</a>
+        <a class="shop-os-nav__tab" href="/tech" role="tab" aria-selected="false">My Jobs</a>
         <a class="shop-os-nav__tab is-active" href="/cockpit" role="tab" aria-selected="true">Cockpit</a>
       </div>
       <div class="shop-os-nav__shortcuts">
+        <a class="shop-os-nav__pill" href="{{ (paperclip_url or 'http://localhost:3100') | e }}" target="_blank" rel="noopener">Paperclip</a>
         <a class="shop-os-nav__pill" href="/app/ism">Desk</a>
       </div>
       <div class="shop-os-nav__user" title="{{ user_role_label | e }}">
@@ -57,46 +58,9 @@
       </div>
     </header>
 
-    <!-- Main Cockpit Workspace -->
+    <!-- Main Cockpit Workspace (Full-Width Telemetry & Swimlane) -->
     <div class="cockpit-workspace">
-      <!-- Left Rail: Prioritized Action Queue -->
-      <aside class="cockpit-action-rail" aria-label="Prioritized Action Queue">
-        <div class="cockpit-rail-head">
-          <div class="cockpit-rail-title-row">
-            <h2 class="cockpit-section-title">Action Queue</h2>
-            <div class="cockpit-rail-counts">
-              <span id="suppressedPill" class="cockpit-pill cockpit-pill--muted" style="display:none;"></span>
-              <span id="queueCountPill" class="cockpit-pill cockpit-pill--green">0</span>
-            </div>
-          </div>
-
-          <div class="cockpit-status-tabs" id="queueStatusTabs" role="tablist" aria-label="Queue Status Filter">
-            <button class="cockpit-tab is-active" data-status="open" type="button" role="tab" aria-selected="true">
-              Open <span class="cockpit-tab__count" data-count-for="open">0</span>
-            </button>
-            <button class="cockpit-tab" data-status="snoozed" type="button" role="tab" aria-selected="false">
-              Snoozed <span class="cockpit-tab__count" data-count-for="snoozed">0</span>
-            </button>
-            <button class="cockpit-tab" data-status="dismissed" type="button" role="tab" aria-selected="false">
-              Dismissed <span class="cockpit-tab__count" data-count-for="dismissed">0</span>
-            </button>
-            <button class="cockpit-tab" data-status="all" type="button" role="tab" aria-selected="false">
-              All <span class="cockpit-tab__count" data-count-for="all">0</span>
-            </button>
-          </div>
-
-          <div class="cockpit-priority-filters" id="priorityFilters" role="group" aria-label="Priority Filter">
-            <button class="cockpit-chip is-active" data-prio="ALL" type="button">All</button>
-            <button class="cockpit-chip" data-prio="Critical" type="button">Critical</button>
-            <button class="cockpit-chip" data-prio="High" type="button">High</button>
-            <button class="cockpit-chip" data-prio="Medium" type="button">Medium</button>
-          </div>
-        </div>
-
-        <div id="actionQueueList" class="cockpit-rail-list" aria-live="polite"></div>
-      </aside>
-
-      <!-- Right Main Pane: 7 Gauges + Coupled Bay & Tech Swimlane -->
+      <!-- Main Pane: 7 Gauges + Coupled Bay & Tech Swimlane -->
       <main class="cockpit-main">
         <div id="errBanner" class="cockpit-banner cockpit-banner--error" role="alert" style="display:none;"></div>
         <div id="toastBanner" class="cockpit-banner cockpit-banner--info" role="status" style="display:none;"></div>

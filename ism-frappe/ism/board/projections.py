@@ -1,7 +1,7 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Active-RO thread provisioning, deterministic Andon projections, silent ACTION_CARD sync, and Seam 5 listeners."""
+"""Active-RO thread provisioning, deterministic Andon projections, and realtime sync listeners."""
 
 from __future__ import annotations
 
@@ -246,6 +246,54 @@ def _derive_ro_board_status(
 	return "ACTIVE", ""
 
 
+_QUIET_ACTION_SIGNAL_KINDS: tuple[str, ...] = (
+	"portal_pin_or_phone_key",
+	"square_payment_received",
+)
+
+
+def _fetch_open_ro_action_item_ids(ro_name: str | None) -> list[str]:
+	"""Return open actionable Shop Action Item names for a Repair Order (excluding quiet/snoozed items)."""
+	if not ro_name or not frappe.db.exists("DocType", "Shop Action Item"):
+		return []
+	if frappe.db.has_column("Shop Action Item", "signal_kind"):
+		rows = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabShop Action Item`
+			WHERE `reference_doctype` = 'Repair Order'
+				AND `reference_name` = %s
+				AND `status` IN ('Open', 'In Progress')
+				AND IFNULL(`source`, '') != 'Rule Snooze'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
+				AND IFNULL(`signal_kind`, '') NOT IN %s
+			ORDER BY `creation` ASC, `name` ASC
+			LOCK IN SHARE MODE
+			""",
+			(ro_name, _QUIET_ACTION_SIGNAL_KINDS),
+			as_dict=True,
+		)
+	else:
+		rows = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabShop Action Item`
+			WHERE `reference_doctype` = 'Repair Order'
+				AND `reference_name` = %s
+				AND `status` IN ('Open', 'In Progress')
+				AND IFNULL(`source`, '') != 'Rule Snooze'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
+				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
+			ORDER BY `creation` ASC, `name` ASC
+			LOCK IN SHARE MODE
+			""",
+			(ro_name,),
+			as_dict=True,
+		)
+	return [str(r["name"]) for r in rows if r.get("name")]
+
+
 def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dict[str, Any]:
 	"""Deterministically recompute an active-RO thread's Andon projection and optionally publish realtime."""
 	canonical_key = resolve_thread_key(thread_key=thread_key)
@@ -262,48 +310,25 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	locked_row = locked_rows[0] if locked_rows else None
 	thread = frappe.get_doc("Shop Board Thread", canonical_key)
 
-	if frappe.db.has_column("Shop Board Event", "action_item"):
-		open_cards = frappe.db.sql(
-			"""
-			SELECT `name`, `action_item`
-			FROM `tabShop Board Event`
-			WHERE `thread` = %s
-				AND `payload_type` = %s
-				AND `resolution_state` = %s
-			ORDER BY `event_timestamp` ASC, `creation` ASC
-			LOCK IN SHARE MODE
-			""",
-			(canonical_key, "ACTION_CARD", "PENDING"),
-			as_dict=True,
-		)
-	else:
-		open_cards = frappe.db.sql(
-			"""
-			SELECT `name`
-			FROM `tabShop Board Event`
-			WHERE `thread` = %s
-				AND `payload_type` = %s
-				AND `resolution_state` = %s
-			ORDER BY `event_timestamp` ASC, `creation` ASC
-			LOCK IN SHARE MODE
-			""",
-			(canonical_key, "ACTION_CARD", "PENDING"),
-			as_dict=True,
-		)
-	open_action_count = len(open_cards)
-	open_action_card_ids = [row.get("action_item") or row["name"] for row in open_cards]
+	ro_name = (
+		(locked_row.get("repair_order") if locked_row else None)
+		or thread.repair_order
+		or parse_ro_from_thread_key(canonical_key)
+	)
+	open_action_card_ids = _fetch_open_ro_action_item_ids(ro_name)
+	open_action_count = len(open_action_card_ids)
 
 	latest_events = frappe.db.sql(
 		"""
 		SELECT `event_timestamp`, `body_text`, `transcript`, `payload_type`
 		FROM `tabShop Board Event`
 		WHERE `thread` = %s
-			AND (`payload_type` IS NULL OR `payload_type` != %s)
+			AND IFNULL(`payload_type`, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
 		ORDER BY `event_timestamp` DESC, `creation` DESC
 		LIMIT 1
 		LOCK IN SHARE MODE
 		""",
-		(canonical_key, "STATE_MUTATION"),
+		(canonical_key,),
 		as_dict=True,
 	)
 	last_event_at = None
@@ -321,11 +346,6 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 		"last_event_preview": last_event_preview,
 	}
 
-	ro_name = (
-		(locked_row.get("repair_order") if locked_row else None)
-		or thread.repair_order
-		or parse_ro_from_thread_key(canonical_key)
-	)
 	meta = _build_ro_thread_metadata(ro_name, lock_in_share_mode=True) if ro_name else {}
 	ro = meta.get("ro") or {}
 	new_status, blocked_reason = _derive_ro_board_status(ro, open_action_count)
@@ -609,166 +629,38 @@ def project_external_domain_event(
 	return ev.name
 
 
-def _sync_linked_action_cards_in_place(doc) -> list[str]:
-	"""Silently sync Shop Action Item status onto linked ACTION_CARD events (zero confirmation pill)."""
-	if not frappe.db.has_column("Shop Board Event", "action_item"):
-		return []
-
-	card_rows = frappe.get_all(
-		"Shop Board Event",
-		filters={
-			"payload_type": "ACTION_CARD",
-			"action_item": doc.name,
-		},
-		fields=[
-			"name",
-			"thread",
-			"thread_type",
-			"repair_order",
-			"event_timestamp",
-			"actor_type",
-			"actor_user",
-			"intent_tag",
-			"payload_type",
-			"target_role",
-			"body_text",
-			"card_schema",
-			"resolution_state",
-			"resolved_by",
-			"resolved_at",
-			"resolution_payload",
-			"parent_event",
-			"ai_status",
-			"action_item",
-		],
-	)
-	if not card_rows:
-		return []
-
-	status = (doc.get("status") or "").strip()
-	auto_cleared = cint(doc.get("auto_cleared") or 0)
-	res_notes = doc.get("resolution_notes") or ""
-
-	if status == "Resolved":
-		target_res_state = "RESOLVED"
-		target_res_by = doc.get("resolved_by") or frappe.session.user or "Administrator"
-		target_res_at = doc.get("resolved_at") or now_datetime()
-		res_payload_obj: dict[str, Any] | None = {
-			"status": "Resolved",
-			"auto_cleared": auto_cleared,
-			"resolution_notes": res_notes,
-			"resolved_by": target_res_by,
-		}
-		target_res_payload = json.dumps(res_payload_obj, default=str)
-	elif status == "Dismissed":
-		target_res_state = "REJECTED"
-		target_res_by = doc.get("resolved_by") or frappe.session.user or "Administrator"
-		target_res_at = doc.get("resolved_at") or now_datetime()
-		res_payload_obj = {
-			"status": "Dismissed",
-			"resolution_notes": res_notes,
-			"resolved_by": target_res_by,
-		}
-		target_res_payload = json.dumps(res_payload_obj, default=str)
-	else:
-		target_res_state = "PENDING"
-		target_res_by = None
-		target_res_at = None
-		res_payload_obj = None
-		target_res_payload = None
-
-	touched_threads: list[str] = []
-	updated_events: list[str] = []
-
-	for row in card_rows:
-		schema = _parse_json_safe(row.get("card_schema"), {})
-		if not isinstance(schema, dict):
-			schema = {}
-		updated_schema = dict(schema)
-		updated_schema["status"] = status or "Open"
-		updated_schema["auto_cleared"] = auto_cleared
-		updated_schema["resolution_notes"] = res_notes
-		schema_str = json.dumps(updated_schema, default=str)
-
-		already_synced = (
-			row.get("resolution_state") == target_res_state
-			and (row.get("resolution_payload") or None) == target_res_payload
-			and (row.get("card_schema") or None) == schema_str
+def _recompute_ro_thread_for_action_item(doc) -> None:
+	"""Recompute the Repair Order thread projection when a linked Shop Action Item changes."""
+	if not _board_tables_ready():
+		return
+	if getattr(doc, "reference_doctype", None) != "Repair Order":
+		return
+	ro_name = (getattr(doc, "reference_name", None) or "").strip()
+	if not ro_name:
+		return
+	thread_key = ro_thread_key(ro_name)
+	if not frappe.db.exists("Shop Board Thread", thread_key):
+		return
+	try:
+		recompute_thread_projection(thread_key, publish=True)
+	except Exception:
+		frappe.log_error(
+			title=f"Shop Board Projection Sync Failed ({thread_key})",
+			message=frappe.get_traceback(),
 		)
-		if already_synced:
-			continue
-
-		frappe.db.set_value(
-			"Shop Board Event",
-			row["name"],
-			{
-				"resolution_state": target_res_state,
-				"resolved_by": target_res_by,
-				"resolved_at": target_res_at,
-				"resolution_payload": target_res_payload,
-				"card_schema": schema_str,
-			},
-			update_modified=True,
-		)
-		updated_events.append(row["name"])
-
-		thread_key = row.get("thread")
-		if thread_key:
-			if thread_key not in touched_threads:
-				touched_threads.append(thread_key)
-			frappe.publish_realtime(
-				"ism_board_event",
-				{
-					"name": row["name"],
-					"thread": thread_key,
-					"thread_type": row.get("thread_type") or "REPAIR_ORDER",
-					"repair_order": row.get("repair_order"),
-					"event_timestamp": str(row.get("event_timestamp")) if row.get("event_timestamp") else None,
-					"actor_type": row.get("actor_type"),
-					"actor_user": row.get("actor_user"),
-					"intent_tag": row.get("intent_tag"),
-					"payload_type": "ACTION_CARD",
-					"target_role": row.get("target_role") or "MANAGER",
-					"body_text": row.get("body_text") or "",
-					"action_item": doc.name,
-					"card_schema": updated_schema,
-					"resolution_state": target_res_state,
-					"resolved_by": target_res_by,
-					"resolved_at": str(target_res_at) if target_res_at else None,
-					"resolution_payload": res_payload_obj,
-					"parent_event": row.get("parent_event"),
-					"ai_status": row.get("ai_status") or "NONE",
-				},
-				doctype="Shop Board Thread",
-				docname=thread_key,
-				after_commit=True,
-			)
-
-	for thread_key in touched_threads:
-		try:
-			recompute_thread_projection(thread_key, publish=True)
-		except Exception:
-			frappe.log_error(
-				title=f"Shop Board Projection Sync Failed ({thread_key})",
-				message=frappe.get_traceback(),
-			)
-
-	return updated_events
 
 
 def on_shop_action_item_after_insert(doc, method=None):
-	"""Exception-only Shop Board: Shop Action Items stay in /cockpit without emitting STATE_MUTATION board pills."""
-	_ = doc, method
+	"""Recompute Repair Order thread Andon badge when an action item is created."""
+	_ = method
+	_recompute_ro_thread_for_action_item(doc)
 	return None
 
 
 def on_shop_action_item_on_update(doc, method=None):
-	"""Silently sync Shop Action Item status onto linked ACTION_CARD events (zero STATE_MUTATION pill)."""
+	"""Recompute Repair Order thread Andon badge when an action item status changes."""
 	_ = method
-	if not _board_tables_ready():
-		return None
-
-	_sync_linked_action_cards_in_place(doc)
+	_recompute_ro_thread_for_action_item(doc)
 	return None
 
 

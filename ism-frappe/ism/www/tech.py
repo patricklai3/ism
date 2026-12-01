@@ -15,7 +15,6 @@ from ism.board.gateways import resolve_actor_role
 from ism.permissions import (
 	get_employee_for_user,
 	is_ro_visible_to_user,
-	is_schedule_entry_assigned_to_user,
 )
 from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import apply_page_security_headers, compute_asset_version
@@ -103,13 +102,13 @@ def get_context(context):
 
 	can_manage = actor_role == "MANAGER"
 	can_access_cockpit = actor_role == "MANAGER"
+	paperclip_url = str(frappe.conf.get("ism_paperclip_url") or "http://localhost:3100").strip()
 	tech_id = get_employee_for_user(caller_user)
 	employee_linked = bool(tech_id)
 	user_full_name = frappe.utils.get_fullname(caller_user) or caller_user
 	csrf_token = frappe.sessions.get_csrf_token()
 
 	raw_ro = _clean_param("ro") or _clean_param("ro_name") or _clean_param("repair_order")
-	raw_se = _clean_param("se") or _clean_param("schedule_entry")
 	raw_view = _clean_param("view").lower()
 
 	initial_kind: str | None = None
@@ -126,19 +125,6 @@ def get_context(context):
 			initial_error = _(
 				"Repair Order {0} is not assigned to you or is not yet ready for bay execution."
 			).format(raw_ro)
-	elif raw_se:
-		if not is_schedule_entry_assigned_to_user(raw_se, user=caller_user):
-			initial_error = _(
-				"You do not have permission to access Schedule Entry {0}."
-			).format(raw_se)
-		else:
-			linked_ro = frappe.db.get_value("Schedule Entry", raw_se, "repair_order")
-			if linked_ro and is_ro_visible_to_user(linked_ro, user=caller_user):
-				frappe.local.flags.redirect_location = f"/tech?ro={quote(str(linked_ro), safe='')}"
-				raise frappe.Redirect
-			initial_kind = "SCHEDULE_ENTRY"
-			initial_id = raw_se
-			initial_view = "detail"
 
 	initial_jobs = []
 	active_count = 0
@@ -160,6 +146,7 @@ def get_context(context):
 		"actor_role": actor_role,
 		"can_manage": can_manage,
 		"can_access_cockpit": can_access_cockpit,
+		"paperclip_url": paperclip_url,
 		"tech_id": tech_id,
 		"employee_linked": employee_linked,
 		"csrf_token": csrf_token,
@@ -178,6 +165,7 @@ def get_context(context):
 	context.actor_role = actor_role
 	context.can_manage = can_manage
 	context.can_access_cockpit = can_access_cockpit
+	context.paperclip_url = paperclip_url
 	context.user_full_name = user_full_name
 	context.tech_id = tech_id
 	context.employee_linked = employee_linked
