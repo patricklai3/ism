@@ -12,7 +12,7 @@ from paperclip.scripts.provision_paperclip import (
 	collect_roster_skills,
 	sync_actor_instruction_bundles,
 )
-from tools import cli
+from tools import actor_policy, cli, cli_validation
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PAPERCLIP_DIR = REPO_ROOT / "paperclip"
@@ -20,6 +20,8 @@ _CLI_REF_RE = re.compile(r"(?:ism-agent-os|tools\.cli(?:\s+--[a-z-]+)*)\s+([a-z]
 _BACKTICK_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BATCH_CMD_RE = re.compile(r'--cmd\s+"([^"]+)"')
 _JOB_ACTION_RE = re.compile(r"--action\s+(?:<([^>]+)>|([a-z|]+))")
+_CLI_FLAG_RE = re.compile(r"--[a-z][a-z0-9-]*")
+_QUICK_INDEX_CMD_RE = re.compile(r"^- `([a-z][a-z-]*)(\s+.*)?`")
 
 
 def _known_cli_subcommands() -> set[str]:
@@ -29,6 +31,29 @@ def _known_cli_subcommands() -> set[str]:
 		if isinstance(action, argparse._SubParsersAction):
 			commands.update(action.choices.keys())
 	return commands
+
+
+def _known_cli_flags_by_subcommand() -> tuple[dict[str, set[str]], dict[str, argparse.ArgumentParser]]:
+	parser = cli._build_parser()
+	global_flags: set[str] = set()
+	subparsers: dict[str, argparse.ArgumentParser] = {}
+	for action in parser._actions:
+		if isinstance(action, argparse._SubParsersAction):
+			subparsers = action.choices
+		else:
+			for opt in action.option_strings:
+				if opt.startswith("--"):
+					global_flags.add(opt)
+
+	cmd_flags: dict[str, set[str]] = {}
+	for cmd, sub in subparsers.items():
+		flags = set(global_flags)
+		for action in sub._actions:
+			for opt in action.option_strings:
+				if opt.startswith("--"):
+					flags.add(opt)
+		cmd_flags[cmd] = flags
+	return cmd_flags, subparsers
 
 
 def _extract_cli_invocations(markdown_text: str) -> list[tuple[str, str]]:
@@ -236,6 +261,106 @@ class TestSkillsAndConfigs(unittest.TestCase):
 							snippet,
 							f"parts-actor skill must delegate payments to billing-actor: `{snippet}`",
 						)
+
+	def test_documented_cli_flags_exist_in_parser(self) -> None:
+		cmd_flags, _ = _known_cli_flags_by_subcommand()
+		rules_path = REPO_ROOT / "rules" / "AGENTS.md"
+		rules_text = rules_path.read_text(encoding="utf-8")
+
+		# 1. Validate Quick Command Index bullets in rules/AGENTS.md
+		checked_index_cmds = 0
+		for line_no, line in enumerate(rules_text.splitlines(), start=1):
+			m = _QUICK_INDEX_CMD_RE.match(line.strip())
+			if not m:
+				continue
+			cmd, rest = m.group(1), m.group(2) or ""
+			self.assertIn(cmd, cmd_flags, f"rules/AGENTS.md:{line_no} references unknown command '{cmd}'")
+			checked_index_cmds += 1
+			for flag in _CLI_FLAG_RE.findall(rest):
+				self.assertIn(
+					flag,
+					cmd_flags[cmd],
+					f"rules/AGENTS.md:{line_no} documents unknown flag '{flag}' for '{cmd}'",
+				)
+		self.assertGreaterEqual(checked_index_cmds, 25)
+
+		# 2. Validate inline CLI invocations across rules/AGENTS.md and skills/*/SKILL.md
+		doc_paths = [rules_path] + sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
+		for doc_path in doc_paths:
+			text = doc_path.read_text(encoding="utf-8")
+			for cmd, snippet in _extract_cli_invocations(text):
+				if cmd not in cmd_flags:
+					# Skip placeholder tokens like `batch --cmd "..."` in rules/AGENTS.md
+					self.assertTrue(
+						cmd.startswith(("...", "<")),
+						f"{doc_path.relative_to(REPO_ROOT)} references unknown command '{cmd}' in `{snippet}`",
+					)
+					continue
+				for flag in _CLI_FLAG_RE.findall(snippet):
+					self.assertIn(
+						flag,
+						cmd_flags[cmd],
+						f"{doc_path.relative_to(REPO_ROOT)} documents unknown flag '{flag}' for '{cmd}' in `{snippet}`",
+					)
+
+	def test_policy_and_gate_parity_across_policy_validation_and_rules(self) -> None:
+		policy = json.loads((REPO_ROOT / "rules" / "autonomy_policy.json").read_text(encoding="utf-8"))
+		rules_text = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+		cmd_flags, subparsers = _known_cli_flags_by_subcommand()
+
+		known_classified = (
+			cli_validation.READ_ONLY_COMMANDS
+			| cli_validation.DIRECT_HOUSEKEEPING_COMMANDS
+			| set(cli_validation.WRITE_COMMAND_META.keys())
+		)
+
+		for role, cfg in policy["actors"].items():
+			allowed = set(cfg["allowed_commands"])
+			for cmd in allowed:
+				self.assertIn(cmd, cmd_flags, f"autonomy_policy actor '{role}' allows unknown CLI command '{cmd}'")
+				self.assertIn(
+					cmd,
+					known_classified,
+					f"autonomy_policy command '{cmd}' for '{role}' missing from cli_validation classifications",
+				)
+			if int(cfg.get("concurrency", 0)) == 0:
+				self.assertTrue(
+					allowed.issubset(cli_validation.READ_ONLY_COMMANDS),
+					f"Zero-concurrency actor '{role}' must be strictly read-only",
+				)
+			else:
+				for hk_cmd in cli_validation.DIRECT_HOUSEKEEPING_COMMANDS:
+					self.assertIn(
+						hk_cmd,
+						allowed,
+						f"Write actor '{role}' missing direct housekeeping command '{hk_cmd}'",
+					)
+
+			constraints = cfg.get("command_constraints") or {}
+			if "job-status" in constraints:
+				job_sub = subparsers["job-status"]
+				action_choices: set[str] = set()
+				for act in job_sub._actions:
+					if "--action" in act.option_strings and act.choices:
+						action_choices.update(str(c) for c in act.choices)
+				for val in constraints["job-status"].get("action", []):
+					self.assertIn(
+						val,
+						action_choices,
+						f"autonomy_policy job-status constraint '{val}' for '{role}' not in parser choices",
+					)
+
+		for shadow_cmd in actor_policy._SHADOW_SAFE_COMMANDS:
+			self.assertIn(shadow_cmd, cmd_flags)
+			self.assertNotIn(shadow_cmd, cli_validation.READ_ONLY_COMMANDS)
+
+		# Parity with rules/AGENTS.md documentation
+		self.assertIn("rules/autonomy_policy.json", rules_text)
+		self.assertIn("tools/actor_policy.py", rules_text)
+		for hk_cmd in cli_validation.DIRECT_HOUSEKEEPING_COMMANDS:
+			self.assertIn(hk_cmd, rules_text)
+		cooldown = int(policy["thresholds"]["comms_dedup_cooldown_seconds"])
+		self.assertIn(f"{cooldown}s dedup cooldown", rules_text)
 
 
 if __name__ == "__main__":

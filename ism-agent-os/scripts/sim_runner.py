@@ -651,6 +651,10 @@ class ProbeSpec:
 	check_fn: Optional[Callable[[dict[str, Any], str, int], list[tuple[str, bool, str]]]] = None
 
 
+def _as_dict(val: Any) -> dict[str, Any]:
+	return val if isinstance(val, dict) else {}
+
+
 def _run_ism_cli(
 	args: list[str],
 	env: Optional[dict[str, str]] = None,
@@ -661,14 +665,23 @@ def _run_ism_cli(
 	if env:
 		run_env.update(env)
 	t0 = time.perf_counter()
-	proc = subprocess.run(
-		cmd,
-		cwd=str(_AGENT_OS_ROOT),
-		env=run_env,
-		capture_output=True,
-		text=True,
-		timeout=60,
-	)
+	try:
+		proc = subprocess.run(
+			cmd,
+			cwd=str(_AGENT_OS_ROOT),
+			env=run_env,
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
+	except subprocess.TimeoutExpired as exc:
+		elapsed_ms = (time.perf_counter() - t0) * 1000.0
+		raw_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+		raw_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+		timeout_msg = f"Command timed out after {exc.timeout}s: {' '.join(cmd)}"
+		stderr_combined = f"{raw_err.strip()}\n{timeout_msg}".strip() if raw_err.strip() else timeout_msg
+		return 124, raw_out.strip(), stderr_combined, {"success": False, "error": timeout_msg}, elapsed_ms
 	elapsed_ms = (time.perf_counter() - t0) * 1000.0
 	parsed: Optional[dict[str, Any]] = None
 	stdout = (proc.stdout or "").strip()
@@ -695,11 +708,11 @@ def _extract_mc_summary(manifest: dict[str, Any]) -> dict[str, Any]:
 def _probe_baseline(target_date: str) -> ProbeSpec:
 	def _check(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool, str]]:
 		results = data.get("results") or []
-		st_res = results[0].get("result", {}) if len(results) >= 1 else {}
-		to_res = results[1].get("result", {}) if len(results) >= 2 else {}
-		st_data = st_res.get("data", {})
-		to_data = to_res.get("data", {})
-		active_bays = st_data.get("summary", {}).get("active_bays")
+		st_res = _as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None)
+		to_res = _as_dict(results[1].get("result") if len(results) >= 2 and isinstance(results[1], dict) else None)
+		st_data = _as_dict(st_res.get("data"))
+		to_data = _as_dict(to_res.get("data"))
+		active_bays = _as_dict(st_data.get("summary")).get("active_bays")
 		techs = to_data.get("technicians") or []
 		return [
 			("rc_zero", rc == 0, f"rc={rc}"),
@@ -725,7 +738,7 @@ def _probe_baseline(target_date: str) -> ProbeSpec:
 
 def _probe_leave_collision(target_date: str, tech_id: str, idx: int) -> ProbeSpec:
 	def _check(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool, str]]:
-		slots = data.get("data", {}).get("slots") or []
+		slots = _as_dict(data.get("data")).get("slots") or []
 		return [
 			("rc_zero", rc == 0, f"rc={rc}"),
 			("success_true", data.get("success") is True, f"success={data.get('success')}"),
@@ -1145,7 +1158,8 @@ def _discover_live_context(
 
 	rc, _out, _err, parsed, _ms = cli_runner(["status", "--date", target_date], env)
 	if rc == 0 and isinstance(parsed, dict):
-		appts = (parsed.get("data") or {}).get("appointments") or (parsed.get("data") or {}).get("schedule_entries") or []
+		parsed_data = _as_dict(parsed.get("data"))
+		appts = parsed_data.get("appointments") or parsed_data.get("schedule_entries") or []
 		for appt in appts:
 			if isinstance(appt, dict) and appt.get("service_bay") and appt.get("scheduled_time"):
 				occupied_slot = appt
@@ -1153,7 +1167,7 @@ def _discover_live_context(
 
 	rc_t, _out_t, _err_t, parsed_t, _ms_t = cli_runner(["tech-overview", "--date", target_date], env)
 	if rc_t == 0 and isinstance(parsed_t, dict):
-		techs = (parsed_t.get("data") or {}).get("technicians") or []
+		techs = _as_dict(parsed_t.get("data")).get("technicians") or []
 		for t in techs:
 			if isinstance(t, dict) and t.get("on_leave") is True and t.get("employee"):
 				leave_techs.append(str(t["employee"]))
