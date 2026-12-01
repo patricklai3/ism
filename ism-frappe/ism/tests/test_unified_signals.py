@@ -171,7 +171,7 @@ class TestUnifiedSignals(ISMTestCase):
 		yesterday = add_days(today(), -2)
 
 		# 1. quote_cold + dead_lift
-		_c1, _v1, ro_cold = self._create_ro(status="Pending Authorization", vehicle_location="In Bay / Being Serviced")
+		_c1, _v1, ro_cold = self._create_ro(status="Draft Estimate")
 		frappe.db.set_value(
 			"Repair Order",
 			ro_cold.name,
@@ -180,7 +180,7 @@ class TestUnifiedSignals(ISMTestCase):
 		)
 
 		# 2. checkout_ready
-		_c2, _v2, ro_done = self._create_ro(status="Work Completed")
+		_c2, _v2, ro_done = self._create_ro(status="Draft Estimate")
 		frappe.db.set_value(
 			"Repair Order",
 			ro_done.name,
@@ -297,7 +297,19 @@ class TestUnifiedSignals(ISMTestCase):
 
 	def test_outbox_emitters_quiet_vs_actionable_and_dismiss(self):
 		"""Verify tech_capture, portal, Square, self-serve, Telnyx, inspection emitters and dismiss_shop_action_item."""
-		_cust, _veh, ro = self._create_ro(status="Authorized - In Progress")
+		_cust, _veh, ro = self._create_ro(
+			status="Draft Estimate",
+			services=[
+				{
+					"service_title": "Brake Pad Inspection",
+					"status": "Approved",
+					"labor_hours": 1.0,
+					"labor_rate": 150.0,
+					"labor_amount": 150.0,
+					"total_amount": 150.0,
+				}
+			],
+		)
 
 		# 1. tech_capture via emit_tech_capture_signal
 		fake_ev = SimpleNamespace(name=f"BE-TEST-{frappe.generate_hash(length=6)}", actor_user="Administrator")
@@ -417,6 +429,18 @@ class TestUnifiedSignals(ISMTestCase):
 
 		res = get_open_signals(limit=500)
 		by_key = {s["signal_key"]: s for s in res["data"]["signals"]}
+
+		# Track all outbox Shop Action Items, SMS Audit Logs, and SMS Opt Outs created in this test
+		for sai_name in frappe.get_all(
+			"Shop Action Item",
+			filters={"reference_doctype": "Repair Order", "reference_name": ro.name},
+			pluck="name",
+		):
+			self.track("Shop Action Item", sai_name)
+		for audit_name in frappe.get_all("SMS Audit Log", filters={"phone_e164": "+14165550188"}, pluck="name"):
+			self.track("SMS Audit Log", audit_name)
+		if frappe.db.exists("SMS Opt Out", "+14165550188"):
+			self.track("SMS Opt Out", "+14165550188")
 
 		# Check tech_capture
 		tc_sig = by_key[f"tech_capture:{fake_ev.name}"]

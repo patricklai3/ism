@@ -421,7 +421,7 @@ def emit_portal_reschedule_event(
 	new_appointment: dict[str, Any],
 ) -> None:
 	"""Emit portal realtime event for self-serve reschedules without duplicating P3 Action Items."""
-	_ = previous_appointment
+	del previous_appointment
 	frappe.publish_realtime(
 		"ism_portal_event",
 		{
