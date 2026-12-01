@@ -28,8 +28,20 @@ from ism.api.parts_stock import (
 	get_item_available_stock,
 	get_items_available_stock_batch,
 )
+from ism.permissions import is_technician_scoped_user
 
 _VALID_ORDER_MODES = ("Purchase Order", "Request for Quotation")
+
+
+def _reject_isolated_technician(message: str) -> None:
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(message, frappe.PermissionError)
+
+
+def _require_procurement_read_access() -> None:
+	_reject_isolated_technician(_("Technicians cannot access supplier or procurement pricing data."))
+	frappe.has_permission("Supplier", "read", throw=True)
+	frappe.has_permission("Purchase Order", "read", throw=True)
 
 
 def _resolve_active_company(company=None):
@@ -144,6 +156,7 @@ def _apply_supplier_to_item_doc(
 @frappe.whitelist()
 def ensure_supplier_and_link_to_item(supplier_name, item_code=None, supplier_part_no=None):
 	"""Ensure a Supplier exists, and link it to Item's supplier_items child table and default_supplier."""
+	_reject_isolated_technician(_("Technicians cannot manage suppliers or link suppliers to parts."))
 	s_name = optional_str(supplier_name, "Supplier")
 	if not s_name:
 		return None
@@ -181,6 +194,7 @@ def _resolve_item_purchase_rate(item_meta: Any, explicit_rate: Any = None) -> fl
 @frappe.whitelist()
 def get_item_procurement_info(item_code, company=None, ro_name=None):
 	"""Query stock levels, known suppliers from Item Supplier child table, and default supplier for an Item."""
+	_require_procurement_read_access()
 	frappe.has_permission("Item", "read", throw=True)
 	item_code = optional_str(item_code, "Item Code")
 	company = optional_str(company, "Company")
@@ -220,6 +234,7 @@ def get_item_procurement_info(item_code, company=None, ro_name=None):
 @frappe.whitelist()
 def get_repair_order_procurement_data(docname):
 	"""Gather all required parts from approved services of a Repair Order with current stock & supplier details."""
+	_require_procurement_read_access()
 	frappe.has_permission("Repair Order", "read", throw=True)
 	frappe.has_permission("Item", "read", throw=True)
 	docname = require_str(docname, "Repair Order")

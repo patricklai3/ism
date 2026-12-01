@@ -69,6 +69,7 @@ class ServicePackage(Document):
 		self.format_package_name()
 		self.sync_generation_compatibility()
 		self._validate_scoped_uniqueness()
+		self._validate_pricing_and_items()
 		self.validate_duplicate_tags()
 		self.validate_required_skills()
 
@@ -123,6 +124,28 @@ class ServicePackage(Document):
 
 		self._validate_self_serve_catalog()
 		self._validate_time_calibration_fields()
+
+	def _validate_pricing_and_items(self):
+		"""Reject negative labor/rate fields and non-positive child part quantities."""
+		if flt(self.standard_labor_hours) < 0:
+			frappe.throw(_("Standard Labor Hours cannot be negative."), frappe.ValidationError)
+		if flt(self.hourly_rate) < 0:
+			frappe.throw(_("Hourly Rate cannot be negative."), frappe.ValidationError)
+		if flt(self.service_rate) < 0:
+			frappe.throw(_("Service Rate cannot be negative."), frappe.ValidationError)
+
+		for idx, row in enumerate(self.items or [], start=1):
+			row_num = row.idx or idx
+			if flt(getattr(row, "qty", 0)) <= 0:
+				frappe.throw(
+					_("Quantity must be greater than 0 at row #{0}.").format(row_num),
+					frappe.ValidationError,
+				)
+			if flt(getattr(row, "rate", 0)) < 0:
+				frappe.throw(
+					_("Rate cannot be negative at row #{0}.").format(row_num),
+					frappe.ValidationError,
+				)
 
 	def validate_duplicate_tags(self):
 		"""Reject duplicate Equipment Tag rows and strip blank rows."""

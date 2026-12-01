@@ -20,6 +20,7 @@ from ism.api._validation import (
 	require_str,
 	scalar_str,
 )
+from ism.permissions import is_technician_scoped_user
 
 _BIN_DIM_CACHE_KEY = "ism:bin_dimension_meta:v2"
 _SAFE_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -777,7 +778,24 @@ def _get_ro_parts_stock_internal(
 						target_items.append(code)
 
 	ro_data = _extract_ro_metadata(ro) if ro else None
-	return get_items_available_stock_batch(target_items, target_wh, ro_name, ro_data=ro_data)
+	stock_map = get_items_available_stock_batch(target_items, target_wh, ro_name, ro_data=ro_data)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		readable_ros: dict[str, bool] = {}
+		for info in stock_map.values():
+			filtered_orders: list[dict[str, Any]] = []
+			for entry in info.get("committed_orders") or []:
+				ref_ro = entry.get("repair_order")
+				if not ref_ro:
+					continue
+				if ref_ro not in readable_ros:
+					if frappe.has_permission("Repair Order", "read", doc=ref_ro):
+						readable_ros[ref_ro] = True
+					else:
+						readable_ros[ref_ro] = False
+				if readable_ros[ref_ro]:
+					filtered_orders.append(entry)
+			info["committed_orders"] = filtered_orders
+	return stock_map
 
 
 @frappe.whitelist()
