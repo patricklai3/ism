@@ -3846,6 +3846,128 @@ class TestAgentFacade(ISMTestCase):
 		self.assertAlmostEqual(db_vals["calibrated_overlap_factor"], 0.55, places=3)
 		self.assertAlmostEqual(db_vals["effective_overlap_factor"], 0.68, places=3)
 
+	def test_ch1144_get_time_calibration_inputs_bounds_truncation_and_chunking(self):
+		"""CH-1144: get_time_calibration_inputs enforces max_repair_orders bounds, sets truncated, and chunks child-table IN queries."""
+		from ism.api.agent import get_time_calibration_inputs
+
+		for bad_limit in (0, -5, 2501, True, "not-an-int"):
+			with self.assertRaises(frappe.ValidationError):
+				get_time_calibration_inputs(max_repair_orders=bad_limit)
+
+		fake_ros = [
+			{
+				"name": f"RO-CH1144-{i:04d}",
+				"status": "Work Completed",
+				"creation": "2026-11-01 09:00:00",
+				"modified": "2026-11-01 10:00:00",
+				"vehicle": f"VEH-CH1144-{i:04d}",
+				"picked_up_at": None,
+				"parked_at": None,
+				"total_bay_hours": 1.0,
+				"manual_parts_hold": 0,
+			}
+			for i in range(551)
+		]
+		chunk_sizes: dict[str, list[int]] = {
+			"Repair Vehicle": [],
+			"Repair Order Service": [],
+			"Repair Order Time Log": [],
+			"Repair Order Approval Log": [],
+		}
+		captured_ro_limit: list[int | None] = []
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype in ("Service Package", "Service Overlap Group", "Holiday"):
+				return []
+			if doctype == "Repair Order":
+				captured_ro_limit.append(kwargs.get("limit_page_length"))
+				return fake_ros
+			if doctype in chunk_sizes:
+				filters = kwargs.get("filters") or {}
+				in_key = "name" if doctype == "Repair Vehicle" else "parent"
+				ids = filters[in_key][1]
+				chunk_sizes[doctype].append(len(ids))
+				if doctype == "Repair Order Service":
+					return [
+						{
+							"name": f"SVC-{ids[0]}",
+							"parent": ids[0],
+							"idx": 1,
+							"service_title": "Brake Service",
+							"labor_hours": 1.0,
+							"status": "Approved",
+							"is_completed": 1,
+						}
+					]
+				return []
+			return []
+
+		with patch("ism.api.agent_calibration.frappe.get_all", side_effect=_fake_get_all):
+			res = get_time_calibration_inputs(lookback_days=30, max_repair_orders=550)
+
+		self.assertTrue(res["success"])
+		data = res["data"]
+		self.assertEqual(captured_ro_limit, [551])
+		self.assertEqual(data["max_repair_orders"], 550)
+		self.assertTrue(data["truncated"])
+		self.assertEqual(data["counts"]["repair_orders"], 550)
+		for dt, sizes in chunk_sizes.items():
+			self.assertEqual(sizes, [500, 50], f"Expected [500, 50] chunks for {dt}, got {sizes}")
+		ro_by_name = {r["name"]: r for r in data["repair_orders"]}
+		self.assertEqual(len(ro_by_name["RO-CH1144-0000"]["services"]), 1)
+		self.assertEqual(len(ro_by_name["RO-CH1144-0500"]["services"]), 1)
+
+	def test_ch908_update_appointment_status_blocks_terminal_transitions(self):
+		"""CH-908: update_appointment_status rejects mutating Completed or Cancelled Schedule Entries to another status."""
+		from frappe.utils import add_days
+
+		target_date = add_days(today(), 15)
+		completed_se = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			service_bay=None,
+		)
+		done_res = update_appointment_status(schedule_entry=completed_se.name, status="Completed")
+		self.assertTrue(done_res["success"])
+		self.assertEqual(done_res["data"]["status"], "Completed")
+
+		for next_status in ("Confirmed", "In Progress", "Cancelled"):
+			with self.assertRaises(frappe.ValidationError):
+				update_appointment_status(schedule_entry=completed_se.name, status=next_status)
+
+		idempotent_done = update_appointment_status(
+			schedule_entry=completed_se.name,
+			status="Completed",
+			notes="Post-completion note",
+		)
+		self.assertTrue(idempotent_done["success"])
+		self.assertEqual(idempotent_done["data"]["status"], "Completed")
+
+		cancelled_se = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="11:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			service_bay=None,
+		)
+		cancel_res = update_appointment_status(schedule_entry=cancelled_se.name, status="Cancelled")
+		self.assertTrue(cancel_res["success"])
+		self.assertEqual(cancel_res["data"]["status"], "Cancelled")
+
+		for next_status in ("Confirmed", "In Progress", "Completed"):
+			with self.assertRaises(frappe.ValidationError):
+				update_appointment_status(schedule_entry=cancelled_se.name, status=next_status)
+
+		idempotent_cancel = update_appointment_status(
+			schedule_entry=cancelled_se.name,
+			status="Cancelled",
+			notes="Cancellation follow-up",
+		)
+		self.assertTrue(idempotent_cancel["success"])
+		self.assertEqual(idempotent_cancel["data"]["status"], "Cancelled")
+
 
 
 

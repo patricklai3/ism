@@ -1027,6 +1027,90 @@ class TestMonitoringCockpit(ISMTestCase):
 		self.assertIn(se.name, conflicts)
 		self.assertIn(leave.name, conflicts[se.name]["leave_names"])
 
+	def test_ch909_parts_summary_excludes_customer_supplied_master_and_respects_warehouse_override(self):
+		"""CH-909: _compute_batch_parts_summaries excludes Customer Supplied master items and keys FIFO stock by per-part warehouse."""
+		import json
+		from unittest.mock import patch
+
+		from ism.api.agent_monitoring import _compute_batch_parts_summaries
+
+		active_ros = [
+			{"name": "RO-CH909-1", "company": "Test Co", "approval_status": "Approved"},
+			{"name": "RO-CH909-2", "company": "Test Co", "approval_status": "Approved"},
+			{"name": "RO-CH909-3", "company": "Test Co", "approval_status": "Approved"},
+		]
+		fifo_ros = [
+			{"name": "RO-CH909-1", "company": "Test Co", "creation": "2026-11-25 08:00:00", "sales_invoice": None},
+			{"name": "RO-CH909-2", "company": "Test Co", "creation": "2026-11-25 09:00:00", "sales_invoice": None},
+			{"name": "RO-CH909-3", "company": "Test Co", "creation": "2026-11-25 10:00:00", "sales_invoice": None},
+		]
+		# RO-1 & RO-2 pre-populated as get_cockpit_snapshot does; RO-3 loaded via extra_svcs fallback
+		ro_required_parts = {
+			"RO-CH909-1": {
+				("Overflow - ISM", "PART-WH"): 1.0,
+				(None, "PART-CS-MASTER"): 2.0,
+			},
+			"RO-CH909-2": {
+				(None, "PART-WH"): 1.0,
+			},
+		}
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype == "Repair Order":
+				return fifo_ros
+			if doctype == "Repair Order Service":
+				return [
+					{
+						"parent": "RO-CH909-3",
+						"parts": json.dumps(
+							[
+								{"item_code": "PART-WH", "qty": 1.0, "warehouse": "Overflow - ISM"},
+								{"item_code": "PART-CS-MASTER", "qty": 1.0},
+							]
+						),
+					}
+				]
+			if doctype == "Item":
+				fields = kwargs.get("fields") or []
+				self.assertIn("part_source", fields)
+				return [
+					{"name": "PART-WH", "item_name": "Warehouse Part", "part_source": "OEM"},
+					{"name": "PART-CS-MASTER", "item_name": "Customer Part", "part_source": "Customer Supplied"},
+				]
+			return []
+
+		stock_by_wh = {
+			"Stores - ISM": {"PART-WH": 0.0},
+			"Overflow - ISM": {"PART-WH": 1.0},
+		}
+
+		def _fake_stock_map(codes, warehouse=None):
+			wh_map = stock_by_wh.get(warehouse, {})
+			return {c: wh_map.get(c, 0.0) for c in codes}
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_all", side_effect=_fake_get_all),
+			patch("ism.api.agent_monitoring.frappe.db.has_column", return_value=True),
+			patch("ism.api.agent_monitoring._resolve_default_warehouse", return_value="Stores - ISM"),
+			patch("ism.api.agent_monitoring._get_items_stock_qty_map", side_effect=_fake_stock_map),
+		):
+			summaries = _compute_batch_parts_summaries(active_ros, ro_required_parts)
+
+		# RO-1 uses Overflow - ISM (qty 1.0 available) and skips PART-CS-MASTER -> ready
+		self.assertEqual(summaries["RO-CH909-1"]["required_count"], 1)
+		self.assertFalse(summaries["RO-CH909-1"]["has_stock_deficit"])
+		self.assertTrue(summaries["RO-CH909-1"]["all_parts_ready"])
+
+		# RO-2 uses default Stores - ISM (qty 0.0 available) -> deficit
+		self.assertEqual(summaries["RO-CH909-2"]["required_count"], 1)
+		self.assertTrue(summaries["RO-CH909-2"]["has_stock_deficit"])
+		self.assertEqual(summaries["RO-CH909-2"]["deficit_items"][0]["warehouse"], "Stores - ISM")
+
+		# RO-3 uses Overflow - ISM after RO-1 consumed its 1.0 unit -> FIFO deficit in Overflow - ISM, CS master skipped
+		self.assertEqual(summaries["RO-CH909-3"]["required_count"], 1)
+		self.assertTrue(summaries["RO-CH909-3"]["has_stock_deficit"])
+		self.assertEqual(summaries["RO-CH909-3"]["deficit_items"][0]["warehouse"], "Overflow - ISM")
+
 
 
 

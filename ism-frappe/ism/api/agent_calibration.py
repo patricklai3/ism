@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_url, now_datetime
 
-from ism.api._validation import optional_str, parse_json_arg
+from ism.api._validation import optional_int, optional_str, parse_json_arg
 from ism.api.agent_serializers import build_agent_envelope
 from ism.scheduling.calibration_runtime import (
 	ALPHA_CLAMP_MAX,
@@ -26,6 +26,9 @@ from ism.scheduling.time_utils import get_shop_settings, normalize_date, normali
 from ism.utils.tesla.catalog import get_category_for_correction_code
 
 _MANAGER_ONLY_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
+_DEFAULT_MAX_REPAIR_ORDERS = 1000
+_MAX_REPAIR_ORDERS = 2500
+_CHILD_TABLE_CHUNK_SIZE = 500
 _COMPLETED_RO_STATUSES: Tuple[str, ...] = (
 	"Work Completed",
 	"Billed / Paid",
@@ -102,14 +105,31 @@ def _parse_finite_float(value: Any, *, label: str) -> float:
 	return num
 
 
+def _iter_chunks(items: list[str], chunk_size: int = _CHILD_TABLE_CHUNK_SIZE):
+	for idx in range(0, len(items), chunk_size):
+		yield items[idx : idx + chunk_size]
+
+
 @frappe.whitelist(methods=["GET"])
 def get_time_calibration_inputs(
-	since_date: Optional[str] = None,
+	since_date: str | None = None,
 	lookback_days: int = 365,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
+	max_repair_orders: int | None = None,
+) -> dict[str, Any]:
 	"""Return batched completed ROs, services, time logs, packages, and overlap groups for Agent OS calibration."""
 	_require_manager_only()
+
+	ro_limit = (
+		optional_int(
+			max_repair_orders,
+			"max_repair_orders",
+			min_val=1,
+			max_val=_MAX_REPAIR_ORDERS,
+			default=_DEFAULT_MAX_REPAIR_ORDERS,
+		)
+		or _DEFAULT_MAX_REPAIR_ORDERS
+	)
 
 	now = now_datetime()
 	clean_since = optional_str(since_date, "since_date")
@@ -243,134 +263,142 @@ def get_time_calibration_inputs(
 			"manual_parts_hold",
 		],
 		order_by="modified desc",
-		limit_page_length=0,
+		limit_page_length=ro_limit + 1,
 	)
+	truncated = len(ro_rows) > ro_limit
+	if truncated:
+		ro_rows = ro_rows[:ro_limit]
 	ro_names = [r["name"] for r in ro_rows]
 
-	vehicle_map: Dict[str, Dict[str, Any]] = {}
+	vehicle_map: dict[str, dict[str, Any]] = {}
 	vehicle_names = sorted({r["vehicle"] for r in ro_rows if r.get("vehicle")})
 	if vehicle_names and frappe.db.exists("DocType", "Repair Vehicle"):
-		veh_rows = frappe.get_all(
-			"Repair Vehicle",
-			filters={"name": ["in", vehicle_names]},
-			fields=["name", "model", "vehicle_generation"],
-			limit_page_length=0,
-		)
-		vehicle_map = {v["name"]: v for v in veh_rows}
-
-	services_by_ro: Dict[str, List[Dict[str, Any]]] = {}
-	logs_by_ro: Dict[str, List[Dict[str, Any]]] = {}
-	approvals_by_ro: Dict[str, List[Dict[str, Any]]] = {}
-
-	if ro_names:
-		svc_rows = frappe.get_all(
-			"Repair Order Service",
-			filters={"parent": ["in", ro_names], "parenttype": "Repair Order"},
-			fields=[
-				"name",
-				"parent",
-				"idx",
-				"service_package",
-				"service_title",
-				"correction_code",
-				"service_position",
-				"labor_hours",
-				"labor_amount",
-				"status",
-				"is_completed",
-				"completed_at",
-				"assigned_technician",
-				"is_supplement",
-				"authorized_at",
-				"creation",
-			],
-			order_by="parent asc, idx asc",
-			limit_page_length=0,
-		)
-		for s in svc_rows:
-			pkg_meta = pkg_map.get(s.get("service_package") or "")
-			explicit_group = pkg_meta.get("overlap_group") if pkg_meta else None
-			corr_code = s.get("correction_code") or (pkg_meta.get("correction_code") if pkg_meta else None)
-			grp_code, grp_label, _is_auto_derived = derive_overlap_group_info(corr_code, explicit_group)
-			services_by_ro.setdefault(s["parent"], []).append(
-				{
-					"name": s["name"],
-					"idx": cint(s.get("idx")),
-					"service_package": s.get("service_package") or None,
-					"service_title": s.get("service_title") or "",
-					"correction_code": s.get("correction_code") or "",
-					"service_position": s.get("service_position") or "None",
-					"labor_hours": flt(s.get("labor_hours")),
-					"labor_amount": flt(s.get("labor_amount")),
-					"status": s.get("status") or "",
-					"is_completed": cint(s.get("is_completed")),
-					"completed_at": _fmt_dt(s.get("completed_at")),
-					"assigned_technician": s.get("assigned_technician") or None,
-					"is_supplement": cint(s.get("is_supplement")),
-					"authorized_at": _fmt_dt(s.get("authorized_at")),
-					"creation": _fmt_dt(s.get("creation")),
-					"derived_overlap_group": grp_code,
-					"derived_overlap_label": grp_label,
-				}
-			)
-
-		tl_rows = frappe.get_all(
-			"Repair Order Time Log",
-			filters={"parent": ["in", ro_names], "parenttype": "Repair Order"},
-			fields=[
-				"name",
-				"parent",
-				"idx",
-				"technician",
-				"actor_user",
-				"session_status",
-				"from_time",
-				"to_time",
-				"time_in_hours",
-				"raw_hours",
-				"deducted_overlap_hours",
-				"spans_overnight",
-				"needs_review",
-				"exclude_from_calibration",
-				"flag_reason",
-				"notes",
-			],
-			order_by="parent asc, from_time asc, idx asc",
-			limit_page_length=0,
-		)
-		for tl in tl_rows:
-			logs_by_ro.setdefault(tl["parent"], []).append(
-				{
-					"name": tl["name"],
-					"idx": cint(tl.get("idx")),
-					"technician": tl.get("technician") or None,
-					"actor_user": tl.get("actor_user") or None,
-					"session_status": tl.get("session_status") or "Closed",
-					"from_time": _fmt_dt(tl.get("from_time")),
-					"to_time": _fmt_dt(tl.get("to_time")),
-					"time_in_hours": flt(tl.get("time_in_hours")),
-					"raw_hours": flt(tl.get("raw_hours")),
-					"deducted_overlap_hours": flt(tl.get("deducted_overlap_hours")),
-					"spans_overnight": cint(tl.get("spans_overnight")),
-					"needs_review": cint(tl.get("needs_review")),
-					"exclude_from_calibration": cint(tl.get("exclude_from_calibration")),
-					"flag_reason": tl.get("flag_reason") or "",
-					"notes": tl.get("notes") or "",
-				}
-			)
-
-		if frappe.db.exists("DocType", "Repair Order Approval Log"):
-			appr_rows = frappe.get_all(
-				"Repair Order Approval Log",
-				filters={"parent": ["in", ro_names], "parenttype": "Repair Order"},
-				fields=["parent", "approval_datetime"],
-				order_by="parent asc, approval_datetime asc",
+		for veh_chunk in _iter_chunks(vehicle_names):
+			veh_rows = frappe.get_all(
+				"Repair Vehicle",
+				filters={"name": ["in", veh_chunk]},
+				fields=["name", "model", "vehicle_generation"],
 				limit_page_length=0,
 			)
-			for ap in appr_rows:
-				approvals_by_ro.setdefault(ap["parent"], []).append(
-					{"approval_datetime": _fmt_dt(ap.get("approval_datetime"))}
+			for v in veh_rows:
+				vehicle_map[v["name"]] = v
+
+	services_by_ro: dict[str, list[dict[str, Any]]] = {}
+	logs_by_ro: dict[str, list[dict[str, Any]]] = {}
+	approvals_by_ro: dict[str, list[dict[str, Any]]] = {}
+
+	if ro_names:
+		for ro_chunk in _iter_chunks(ro_names):
+			svc_rows = frappe.get_all(
+				"Repair Order Service",
+				filters={"parent": ["in", ro_chunk], "parenttype": "Repair Order"},
+				fields=[
+					"name",
+					"parent",
+					"idx",
+					"service_package",
+					"service_title",
+					"correction_code",
+					"service_position",
+					"labor_hours",
+					"labor_amount",
+					"status",
+					"is_completed",
+					"completed_at",
+					"assigned_technician",
+					"is_supplement",
+					"authorized_at",
+					"creation",
+				],
+				order_by="parent asc, idx asc",
+				limit_page_length=0,
+			)
+			for s in svc_rows:
+				pkg_meta = pkg_map.get(s.get("service_package") or "")
+				explicit_group = pkg_meta.get("overlap_group") if pkg_meta else None
+				corr_code = s.get("correction_code") or (pkg_meta.get("correction_code") if pkg_meta else None)
+				grp_code, grp_label, _is_auto_derived = derive_overlap_group_info(corr_code, explicit_group)
+				services_by_ro.setdefault(s["parent"], []).append(
+					{
+						"name": s["name"],
+						"idx": cint(s.get("idx")),
+						"service_package": s.get("service_package") or None,
+						"service_title": s.get("service_title") or "",
+						"correction_code": s.get("correction_code") or "",
+						"service_position": s.get("service_position") or "None",
+						"labor_hours": flt(s.get("labor_hours")),
+						"labor_amount": flt(s.get("labor_amount")),
+						"status": s.get("status") or "",
+						"is_completed": cint(s.get("is_completed")),
+						"completed_at": _fmt_dt(s.get("completed_at")),
+						"assigned_technician": s.get("assigned_technician") or None,
+						"is_supplement": cint(s.get("is_supplement")),
+						"authorized_at": _fmt_dt(s.get("authorized_at")),
+						"creation": _fmt_dt(s.get("creation")),
+						"derived_overlap_group": grp_code,
+						"derived_overlap_label": grp_label,
+					}
 				)
+
+		for ro_chunk in _iter_chunks(ro_names):
+			tl_rows = frappe.get_all(
+				"Repair Order Time Log",
+				filters={"parent": ["in", ro_chunk], "parenttype": "Repair Order"},
+				fields=[
+					"name",
+					"parent",
+					"idx",
+					"technician",
+					"actor_user",
+					"session_status",
+					"from_time",
+					"to_time",
+					"time_in_hours",
+					"raw_hours",
+					"deducted_overlap_hours",
+					"spans_overnight",
+					"needs_review",
+					"exclude_from_calibration",
+					"flag_reason",
+					"notes",
+				],
+				order_by="parent asc, from_time asc, idx asc",
+				limit_page_length=0,
+			)
+			for tl in tl_rows:
+				logs_by_ro.setdefault(tl["parent"], []).append(
+					{
+						"name": tl["name"],
+						"idx": cint(tl.get("idx")),
+						"technician": tl.get("technician") or None,
+						"actor_user": tl.get("actor_user") or None,
+						"session_status": tl.get("session_status") or "Closed",
+						"from_time": _fmt_dt(tl.get("from_time")),
+						"to_time": _fmt_dt(tl.get("to_time")),
+						"time_in_hours": flt(tl.get("time_in_hours")),
+						"raw_hours": flt(tl.get("raw_hours")),
+						"deducted_overlap_hours": flt(tl.get("deducted_overlap_hours")),
+						"spans_overnight": cint(tl.get("spans_overnight")),
+						"needs_review": cint(tl.get("needs_review")),
+						"exclude_from_calibration": cint(tl.get("exclude_from_calibration")),
+						"flag_reason": tl.get("flag_reason") or "",
+						"notes": tl.get("notes") or "",
+					}
+				)
+
+		if frappe.db.exists("DocType", "Repair Order Approval Log"):
+			for ro_chunk in _iter_chunks(ro_names):
+				appr_rows = frappe.get_all(
+					"Repair Order Approval Log",
+					filters={"parent": ["in", ro_chunk], "parenttype": "Repair Order"},
+					fields=["parent", "approval_datetime"],
+					order_by="parent asc, approval_datetime asc",
+					limit_page_length=0,
+				)
+				for ap in appr_rows:
+					approvals_by_ro.setdefault(ap["parent"], []).append(
+						{"approval_datetime": _fmt_dt(ap.get("approval_datetime"))}
+					)
 
 	repair_orders_out: List[Dict[str, Any]] = []
 	for ro in ro_rows:
@@ -398,6 +426,8 @@ def get_time_calibration_inputs(
 		"as_of": str(now),
 		"cutoff": cutoff_str,
 		"lookback_days": effective_lookback,
+		"max_repair_orders": ro_limit,
+		"truncated": truncated,
 		"default_sigma": round(default_sigma, 3),
 		"default_labor_rate": round(default_labor_rate, 2),
 		"shop_hours": shop_hours,

@@ -1295,15 +1295,17 @@ def record_check_in_inspection(
 
 @frappe.whitelist(methods=["GET"])
 def get_time_calibration_inputs(
-	since_date: Optional[str] = None,
+	since_date: str | None = None,
 	lookback_days: int = 365,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
+	max_repair_orders: int | None = None,
+) -> dict[str, Any]:
 	"""Return batched completed ROs, services, time logs, packages, and overlap groups for calibration."""
 	return _get_time_calibration_inputs_impl(
 		since_date=since_date,
 		lookback_days=lookback_days,
 		include_summary=include_summary,
+		max_repair_orders=max_repair_orders,
 	)
 
 
