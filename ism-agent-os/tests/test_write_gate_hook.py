@@ -257,14 +257,14 @@ class TestIsmWriteGateHook(unittest.TestCase):
 				self.assertEqual(decision, "allow", f"Expected allow for {cmd}: {reason}")
 
 	def test_direct_housekeeping_resolve_action_bypass_and_validation(self) -> None:
-		# action-cards is read-only and allowed without summary
+		# open-signals is read-only and allowed without summary
 		d_ro, r_ro = hook_mod.evaluate_hook_payload({
 			"toolCall": {
 				"name": "run_command",
-				"args": {"CommandLine": "python -m tools.cli --json action-cards --action-item ACT-2026-00012"},
+				"args": {"CommandLine": "python -m tools.cli --json open-signals --limit 50"},
 			},
 		})
-		self.assertEqual(d_ro, "allow", f"Expected read-only allow for action-cards: {r_ro}")
+		self.assertEqual(d_ro, "allow", f"Expected read-only allow for open-signals: {r_ro}")
 
 		# Valid resolve-action is allowed directly without transcript confirmation
 		valid_resolve = 'python -m tools.cli --json resolve-action --action-item ACT-2026-00012 --notes "Added supplement"'

@@ -96,7 +96,7 @@
         "vehicle-info",
         "decode-vin",
         "action-items",
-        "action-cards",
+        "open-signals",
         "board-threads",
         "board-thread",
         "list-docs",
@@ -121,7 +121,7 @@
         "get-inspection",
         "deferred",
         "action-items",
-        "action-cards",
+        "open-signals",
         "board-threads",
         "board-thread",
         "list-docs",
@@ -139,8 +139,7 @@
         "job-status",
         "board-post",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {
         "job-status": {
@@ -161,7 +160,7 @@
         "unscheduled",
         "rebalance-day",
         "action-items",
-        "action-cards",
+        "open-signals",
         "board-threads",
         "board-thread",
         "list-docs",
@@ -173,8 +172,7 @@
         "job-status",
         "board-post",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {
         "job-status": {
@@ -197,7 +195,7 @@
         "tesla-generations",
         "estimate",
         "action-items",
-        "action-cards",
+        "open-signals",
         "list-docs",
         "get-doc",
         "create-bin",
@@ -210,8 +208,7 @@
         "import-tesla",
         "ingest-tesla",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {}
     },
@@ -226,7 +223,7 @@
         "pnl-digest",
         "cockpit",
         "action-items",
-        "action-cards",
+        "open-signals",
         "list-docs",
         "get-doc",
         "deposit",
@@ -234,8 +231,7 @@
         "purchase-invoice",
         "pay-purchase",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {}
     },
@@ -247,14 +243,13 @@
         "test",
         "verify-connection",
         "action-items",
-        "action-cards",
+        "open-signals",
         "list-docs",
         "get-doc",
         "send-approval",
         "call-method",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {
         "call-method": {
@@ -283,14 +278,13 @@
         "tech-overview",
         "rebalance-day",
         "action-items",
-        "action-cards",
+        "open-signals",
         "board-threads",
         "board-thread",
         "list-docs",
         "get-doc",
         "resolve-action",
-        "create-action",
-        "sync-action"
+        "create-action"
       ],
       "command_constraints": {}
     }

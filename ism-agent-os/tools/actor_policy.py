@@ -15,7 +15,7 @@ from .cli_validation import READ_ONLY_COMMANDS
 
 _DEFAULT_POLICY_PATH = Path(__file__).resolve().parent.parent / "rules" / "autonomy_policy.json"
 _POOLED_SUFFIX_RE = re.compile(r"-\d+$")
-_SHADOW_SAFE_COMMANDS = frozenset({"resolve-action", "create-action", "sync-action"})
+_SHADOW_SAFE_COMMANDS = frozenset({"resolve-action", "create-action"})
 
 
 class ActorBoundaryError(ValueError):

@@ -256,6 +256,56 @@ class FrappeTransport:
 				raise IsmApiError(f"Connection failed to {safe_url}: {exc}", status_code=503) from exc
 		return {}
 
+	def request_bytes(
+		self,
+		url: str,
+		http_method: str = "GET",
+		*,
+		accept: str = "*/*",
+		retryable: bool | None = None,
+	) -> tuple[bytes, dict[str, str]]:
+		"""Send an authenticated HTTP request returning raw bytes and lowercased response headers."""
+		safe_url = _sanitize_url_for_log(url)
+		try:
+			parsed = urllib.parse.urlsplit(url)
+		except ValueError as exc:
+			raise IsmApiError(f"Unsupported or invalid request URL: {safe_url}", status_code=400) from exc
+		scheme = parsed.scheme.lower()
+		if (
+			scheme not in ("http", "https")
+			or not parsed.hostname
+			or parsed.username is not None
+			or parsed.password is not None
+			or "@" in parsed.netloc
+		):
+			raise IsmApiError(f"Unsupported or invalid request URL: {safe_url}", status_code=400)
+
+		headers = {"Accept": accept}
+		if self.config.auth_header:
+			headers["Authorization"] = self.config.auth_header
+		if self.config.site:
+			headers["X-Frappe-Site-Name"] = self.config.site
+
+		verb = http_method.upper()
+		is_retryable = verb in _SAFE_HTTP_METHODS if retryable is None else bool(retryable)
+		req = urllib.request.Request(url, headers=headers, method=verb)
+		max_attempts = 2 if is_retryable else 1
+		for attempt in range(max_attempts):
+			try:
+				with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
+					raw_headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
+					return resp.read(), raw_headers
+			except http.client.RemoteDisconnected as exc:
+				if attempt + 1 < max_attempts:
+					continue
+				raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
+			except urllib.error.HTTPError as exc:
+				raw_err = exc.read().decode("utf-8", errors="replace")
+				raise IsmApiError(_format_http_error(exc.code, raw_err), status_code=exc.code, details=raw_err) from exc
+			except urllib.error.URLError as exc:
+				raise IsmApiError(f"Connection failed to {safe_url}: {exc.reason}", status_code=503) from exc
+		return b"", {}
+
 
 def _is_pooled_socket_stale(conn: http.client.HTTPConnection) -> bool:
 	"""Return True if an idle pooled socket is already readable/EOF or errored."""

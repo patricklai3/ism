@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone localhost Frappe <-> Paperclip event bridge & human-intake ingress daemon."""
+"""Standalone localhost Frappe <-> Paperclip unified signal bridge & human-intake ingress daemon."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import signal
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -28,14 +30,16 @@ from tools.client import IsmAgentClient, IsmApiError
 from tools.config import IsmConfig
 from tools.event_poller import (
 	bind_ticket,
-	compute_action_fingerprint,
 	compute_rebalance_fingerprint,
+	compute_signal_fingerprint,
 	is_action_snoozed,
 	is_agent_created_action,
 	load_poller_state,
+	prune_media_cache,
 	resolve_bridge_data_dir,
 	resolve_ticket,
 	save_poller_state,
+	unbind_ticket,
 )
 from tools.technician_assignment import (
 	load_technician_assignment_config,
@@ -51,10 +55,9 @@ from paperclip.scripts.provision_paperclip import load_paperclip_env
 
 LOGGER = logging.getLogger("ism_paperclip_bridge")
 
-_BILLING_KEYWORDS = ("ap_receiving", "purchase invoice", "sales invoice", "payment", "square", "billing", "deposit", "checkout", "vendor bill")
-_PARTS_KEYWORDS = ("parts", "procurement", "stock", "purchase order", "supplier", "bin")
-_CAPACITY_KEYWORDS = ("schedule", "dispatch", "rebalance", "leave", "bay conflict", "capacity")
-_COMMS_KEYWORDS = ("sms opt", "comms", "inbound sms", "delivery failure")
+_OPEN_PAPERCLIP_STATUSES = frozenset({"todo", "in_progress", "in_review", "blocked", "backlog"})
+_PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
+_SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
@@ -77,23 +80,9 @@ def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
 		return default
 
 
-def _unwrap_items(resp: Any) -> list[dict[str, Any]]:
-	if isinstance(resp, list):
-		return [r for r in resp if isinstance(r, dict)]
-	if isinstance(resp, dict):
-		data = resp.get("data")
-		if isinstance(data, list):
-			return [r for r in data if isinstance(r, dict)]
-		if isinstance(data, dict):
-			for key in ("items", "action_items", "results"):
-				val = data.get(key)
-				if isinstance(val, list):
-					return [r for r in val if isinstance(r, dict)]
-		for key in ("items", "action_items", "results", "message"):
-			val = resp.get(key)
-			if isinstance(val, list):
-				return [r for r in val if isinstance(r, dict)]
-	return []
+def _safe_path_segment(value: Any, fallback: str = "item") -> str:
+	cleaned = _SAFE_SEGMENT_RE.sub("_", str(value or "").strip()).strip("._")
+	return (cleaned or fallback)[:96]
 
 
 def _unwrap_doc(resp: Any) -> dict[str, Any]:
@@ -105,34 +94,21 @@ def _unwrap_doc(resp: Any) -> dict[str, Any]:
 	return {}
 
 
-def classify_action_role(item: Mapping[str, Any]) -> str:
-	"""Deterministically route a Shop Action Item to its owning Paperclip actor role (zero LLM tokens)."""
-	ref_dt = str(item.get("reference_doctype") or "").strip()
-	thread_key = str(item.get("thread_key") or "").strip().upper()
-	haystack = " ".join(
-		str(item.get(k) or "")
-		for k in ("category", "source", "title", "details", "dedup_key", "thread_key")
-	).lower()
-
-	if thread_key.startswith("SHOP:AP_RECEIVING") or ref_dt in ("Purchase Invoice", "Sales Invoice", "Payment Entry"):
-		return "billing-actor"
-	if thread_key.startswith("SHOP:DISPATCH"):
-		return "capacity-actor"
-	if thread_key.startswith("SHOP:INTAKE"):
-		return "intake-router"
-
-	if ref_dt in ("Repair Order", "Schedule Entry"):
-		return "car-worker"
-
-	if any(kw in haystack for kw in _BILLING_KEYWORDS):
-		return "billing-actor"
-	if any(kw in haystack for kw in _PARTS_KEYWORDS):
-		return "parts-actor"
-	if any(kw in haystack for kw in _CAPACITY_KEYWORDS):
-		return "capacity-actor"
-	if any(kw in haystack for kw in _COMMS_KEYWORDS):
-		return "comms-actor"
-	return "intake-router"
+def _unwrap_signals_payload(resp: Any) -> tuple[list[dict[str, Any]], list[str]]:
+	"""Extract ``(signals, closed_parent_keys)`` from an ``ism.api.agent.get_open_signals`` response."""
+	payload: Any = resp
+	if isinstance(resp, dict) and isinstance(resp.get("data"), dict):
+		payload = resp["data"]
+	elif isinstance(resp, dict) and isinstance(resp.get("message"), dict):
+		msg = resp["message"]
+		payload = msg.get("data") if isinstance(msg.get("data"), dict) else msg
+	if not isinstance(payload, Mapping):
+		return ([], [])
+	raw_signals = payload.get("signals") or []
+	signals = [dict(s) for s in raw_signals if isinstance(s, Mapping)]
+	raw_closed = payload.get("closed_parent_keys") or []
+	closed_keys = list(dict.fromkeys(str(k).strip() for k in raw_closed if str(k or "").strip()))
+	return (signals, closed_keys)
 
 
 def _map_priority(frappe_priority: Any) -> str:
@@ -144,6 +120,16 @@ def _map_priority(frappe_priority: Any) -> str:
 	if val == "low":
 		return "low"
 	return "medium"
+
+
+def _is_missing_method_error(exc: IsmApiError) -> bool:
+	if getattr(exc, "status_code", 0) == 404:
+		return True
+	msg = f"{exc} {getattr(exc, 'details', '') or ''}".lower()
+	return any(
+		token in msg
+		for token in ("has no attribute", "not whitelisted", "method not found", "does not exist")
+	)
 
 
 @dataclass(frozen=True)
@@ -162,6 +148,7 @@ class BridgeConfig:
 	morning_rebalance_hour: int
 	dry_run: bool
 	data_dir: Path
+	media_ttl_days: int = 7
 
 	@classmethod
 	def from_env(
@@ -191,17 +178,18 @@ class BridgeConfig:
 			bridge_host=str(env.get("ISM_BRIDGE_HOST") or "127.0.0.1").strip() or "127.0.0.1",
 			bridge_port=_env_int(env, "ISM_BRIDGE_PORT", 3190),
 			webhook_secret=str(env.get("ISM_BRIDGE_WEBHOOK_SECRET") or "").strip(),
-			poll_interval_sec=_env_float(env, "ISM_POLL_INTERVAL_SEC", 8.0),
+			poll_interval_sec=_env_float(env, "ISM_POLL_INTERVAL_SEC", 5.0),
 			rebalance_poll_interval_sec=_env_float(env, "ISM_REBALANCE_POLL_INTERVAL_SEC", 60.0),
 			rebalance_lookahead_days=max(0, _env_int(env, "ISM_REBALANCE_LOOKAHEAD_DAYS", 7)),
 			morning_rebalance_hour=max(0, min(23, _env_int(env, "ISM_MORNING_REBALANCE_HOUR", 7))),
 			dry_run=bool(dry_run),
 			data_dir=resolved_data,
+			media_ttl_days=max(1, _env_int(env, "ISM_MEDIA_CACHE_TTL_DAYS", 7)),
 		)
 
 
 class FrappePaperclipBridge:
-	"""Polls ism-frappe signals and bridges them deterministically into Paperclip issues + wakeups."""
+	"""Polls unified ism-frappe signals and reconciles Paperclip Car Cases + child sub-issues."""
 
 	def __init__(
 		self,
@@ -245,51 +233,277 @@ class FrappePaperclipBridge:
 		cursors[role] = (idx + 1) % len(candidates)
 		return candidates[idx]
 
-	def resolve_item_ticket(self, item: Mapping[str, Any]) -> tuple[str, list[str], str | None, str]:
-		"""Resolve canonical group key, alias keys, existing Paperclip issue_id, and assignee."""
-		ref_dt = str(item.get("reference_doctype") or "").strip()
-		ref_name = str(item.get("reference_name") or "").strip()
-		data_dir = self.config.data_dir
+	def _get_issue_status_safe(self, issue_id: str) -> str | None:
+		if not issue_id or not hasattr(self.paperclip, "get_issue"):
+			return None
+		try:
+			issue = self.paperclip.get_issue(issue_id)
+		except PaperclipApiError as exc:
+			if exc.status_code == 404:
+				return "deleted"
+			LOGGER.warning("Failed to inspect Paperclip issue %s: %s", issue_id, exc)
+			return None
+		except (OSError, ValueError, TypeError) as exc:
+			LOGGER.warning("Failed to inspect Paperclip issue %s: %s", issue_id, exc)
+			return None
+		if not isinstance(issue, Mapping):
+			return None
+		status = str(issue.get("status") or "").strip().lower()
+		return status or None
 
-		if ref_dt == "Schedule Entry" and ref_name:
-			keys = [f"SE:{ref_name}"]
-			issue_id, assignee = resolve_ticket(keys, data_dir=data_dir)
-			ro_name = ""
-			if issue_id is None:
+	def _resolve_frappe_action_safe(self, action_item: str, resolution_notes: str) -> bool:
+		clean = str(action_item or "").strip()
+		if not clean or self.config.dry_run or not hasattr(self.frappe, "resolve_shop_action_item"):
+			return False
+		try:
+			self.frappe.resolve_shop_action_item(clean, resolution_notes=resolution_notes)
+			return True
+		except (IsmApiError, OSError, ValueError, TypeError) as exc:
+			LOGGER.warning("Failed to resolve Frappe outbox item %s: %s", clean, exc)
+			return False
+
+	def _dismiss_frappe_action_safe(self, action_item: str, reason: str) -> bool:
+		clean = str(action_item or "").strip()
+		if not clean or self.config.dry_run:
+			return False
+		if hasattr(self.frappe, "dismiss_shop_action_item"):
+			try:
+				self.frappe.dismiss_shop_action_item(clean, reason=reason)
+				return True
+			except IsmApiError as exc:
+				if not _is_missing_method_error(exc):
+					LOGGER.warning("Failed to dismiss Frappe outbox item %s: %s", clean, exc)
+					return False
+			except (OSError, ValueError, TypeError) as exc:
+				LOGGER.warning("Failed to dismiss Frappe outbox item %s: %s", clean, exc)
+				return False
+		return self._resolve_frappe_action_safe(clean, resolution_notes=reason)
+
+	def _build_media_url(self, event_name: str, file_ref: str) -> str:
+		if hasattr(self.frappe, "build_board_media_url"):
+			return str(self.frappe.build_board_media_url(event_name, file_ref))
+		qs = urllib.parse.urlencode({"event_name": str(event_name), "file_ref": str(file_ref)})
+		return f"{self.config.frappe_url.rstrip('/')}/api/method/ism.api.board.get_media?{qs}"
+
+	def _download_signal_media(self, sig: Mapping[str, Any]) -> list[dict[str, str]]:
+		raw_refs = sig.get("media_refs") or []
+		if not isinstance(raw_refs, Sequence) or isinstance(raw_refs, (str, bytes)):
+			return []
+		default_event = str(sig.get("board_event") or "").strip()
+		ref_name = str(sig.get("reference_name") or sig.get("parent_key") or "general").strip()
+		safe_ro = _safe_path_segment(ref_name.split(":", 1)[-1], fallback="general")
+		safe_ev = _safe_path_segment(default_event or str(sig.get("signal_key") or "event"), fallback="event")
+		dest_dir = self.config.data_dir / "media" / safe_ro / safe_ev
+
+		downloaded: list[dict[str, str]] = []
+		for item in raw_refs:
+			if isinstance(item, Mapping):
+				file_ref = str(
+					item.get("file_ref") or item.get("file_url") or item.get("url") or item.get("name") or ""
+				).strip()
+				event_name = str(item.get("event_name") or default_event).strip()
+				filename = str(item.get("filename") or item.get("file_name") or "").strip() or None
+				content_type = str(item.get("content_type") or item.get("mime_type") or "").strip() or None
+			elif isinstance(item, str):
+				file_ref = item.strip()
+				event_name = default_event
+				filename = None
+				content_type = None
+			else:
+				continue
+			if not file_ref or not event_name:
+				continue
+
+			media_url = self._build_media_url(event_name, file_ref)
+			record: dict[str, str] = {
+				"event_name": event_name,
+				"file_ref": file_ref,
+				"url": media_url,
+				"content_type": content_type or "",
+			}
+			if self.config.dry_run:
+				record["local_path"] = str(dest_dir / _safe_path_segment(filename or Path(file_ref).name, "media"))
+				downloaded.append(record)
+				continue
+
+			if hasattr(self.frappe, "download_board_media"):
 				try:
-					doc = _unwrap_doc(self.frappe.get_document("Schedule Entry", ref_name))
-				except (IsmApiError, OSError, ValueError, TypeError):
-					doc = {}
-				ro_name = str(doc.get("repair_order") or "").strip()
-				if ro_name:
-					keys.append(f"RO:{ro_name}")
-					issue_id, assignee = resolve_ticket(keys, data_dir=data_dir)
-			group_key = f"RO:{ro_name}" if ro_name else f"SE:{ref_name}"
-			return (group_key, list(dict.fromkeys(keys)), issue_id, assignee)
+					local_path = self.frappe.download_board_media(
+						event_name,
+						file_ref,
+						dest_dir=dest_dir,
+						filename=filename,
+						content_type=content_type,
+					)
+					record["local_path"] = str(local_path)
+				except (IsmApiError, OSError, ValueError, TypeError) as exc:
+					LOGGER.warning("Failed to download board media (%s / %s): %s", event_name, file_ref, exc)
+					record["error"] = str(exc)
+			downloaded.append(record)
+		return downloaded
 
-		if ref_dt == "Repair Order" and ref_name:
-			keys = [f"RO:{ref_name}"]
-			issue_id, assignee = resolve_ticket(keys, data_dir=data_dir)
-			if issue_id is None:
-				try:
-					doc = _unwrap_doc(self.frappe.get_document("Repair Order", ref_name))
-				except (IsmApiError, OSError, ValueError, TypeError):
-					doc = {}
-				origin_se = str(doc.get("origin_schedule_entry") or "").strip()
-				if origin_se:
-					keys.append(f"SE:{origin_se}")
-				for row in (doc.get("schedule_entries") or []):
-					if isinstance(row, Mapping):
-						se_val = str(row.get("schedule_entry") or "").strip()
-						if se_val:
-							keys.append(f"SE:{se_val}")
-				keys = list(dict.fromkeys(keys))
-				issue_id, assignee = resolve_ticket(keys, data_dir=data_dir)
-			return (f"RO:{ref_name}", keys, issue_id, assignee)
+	def _ensure_parent_car_case(
+		self,
+		parent_key: str,
+		alias_keys: Sequence[str],
+		sig: Mapping[str, Any],
+		state: dict[str, Any],
+	) -> tuple[str | None, str]:
+		"""Ensure ONE Paperclip Car Case parent issue exists for ``parent_key`` (never wakes car-worker)."""
+		all_keys = list(dict.fromkeys([parent_key, *(str(k).strip() for k in alias_keys if str(k or "").strip())]))
+		issue_id, assignee = resolve_ticket(all_keys, data_dir=self.config.data_dir)
+		if issue_id:
+			bind_ticket(all_keys, issue_id, assignee_agent_id=assignee, data_dir=self.config.data_dir)
+			closed_parents = state.get("closed_parents")
+			if isinstance(closed_parents, dict):
+				closed_parents.pop(parent_key, None)
+			return (issue_id, assignee)
 
-		act_key = f"ACT:{item.get('name') or ''}"
-		issue_id, assignee = resolve_ticket([act_key], data_dir=data_dir)
-		return (act_key, [act_key], issue_id, assignee)
+		car_assignee = self.select_agent_for_role("car-worker", state) or ""
+		if self.config.dry_run:
+			return (f"dry-run:{parent_key}", car_assignee)
+		if not self.company_id:
+			LOGGER.error("Missing PAPERCLIP_COMPANY_ID / routing_map.json; run provision_paperclip.py --apply first.")
+			return (None, "")
+
+		meta = sig.get("metadata") if isinstance(sig.get("metadata"), Mapping) else {}
+		vehicle_label = str(meta.get("vehicle_display") or meta.get("vehicle") or "").strip()
+		customer_label = str(meta.get("customer") or "").strip()
+		suffix = " — ".join(part for part in (vehicle_label, customer_label) if part)
+		title = f"[{parent_key}] {suffix}" if suffix else f"[{parent_key}] Car Case"
+		prefix_label = parent_key.split(":", 1)[0].lower()
+		description = "\n".join(
+			[
+				f"### Car Case (`{parent_key}`)",
+				f"- **Alias Keys:** {', '.join(f'`{k}`' for k in all_keys)}",
+				f"- **Reference:** `{sig.get('reference_doctype') or ''}` `{sig.get('reference_name') or ''}`",
+				"",
+				(
+					"Active action tasks for this vehicle visit are tracked as child sub-issues under this Car Case. "
+					"Quiet operational updates (portal PIN/phone-key, successful Square payments) are appended here as comments."
+				),
+			]
+		)
+		payload: dict[str, Any] = {
+			"title": title,
+			"description": description,
+			"priority": "medium",
+			"status": "in_progress",
+			"labels": list(dict.fromkeys(["car-case", "car-worker", prefix_label])),
+			"metadata": {
+				"ism_target_key": parent_key,
+				"ism_role": "car-worker",
+				"ism_issue_kind": "car_case",
+				"ism_alias_keys": all_keys,
+			},
+		}
+		if car_assignee:
+			payload["assigneeAgentId"] = car_assignee
+
+		try:
+			created = self.paperclip.create_issue(self.company_id, payload)
+		except PaperclipApiError as exc:
+			LOGGER.error("Failed to create parent Car Case for %s: %s", parent_key, exc)
+			return (None, "")
+
+		created_id = str(created.get("id") or "").strip()
+		if not created_id:
+			return (None, "")
+
+		bind_ticket(all_keys, created_id, assignee_agent_id=car_assignee, data_dir=self.config.data_dir)
+		closed_parents = state.get("closed_parents")
+		if isinstance(closed_parents, dict):
+			closed_parents.pop(parent_key, None)
+		return (created_id, car_assignee)
+
+	def _format_parent_comment(self, sig: Mapping[str, Any]) -> str:
+		title = str(sig.get("title") or sig.get("signal_kind") or "Shop Update").strip()
+		details = str(sig.get("details") or "").strip()
+		lines = [f"**{title}** (`{sig.get('signal_kind') or 'info'}`)"]
+		if details:
+			lines.append(details)
+		act_item = str(sig.get("action_item") or "").strip()
+		if act_item:
+			lines.append(f"_Frappe outbox `{act_item}` logged quietly (no agent wakeup)._")
+		return "\n\n".join(lines)
+
+	def _format_task_body(self, sig: Mapping[str, Any], media_items: Sequence[Mapping[str, str]]) -> str:
+		sig_key = str(sig.get("signal_key") or "").strip()
+		sig_kind = str(sig.get("signal_kind") or "").strip()
+		origin = str(sig.get("origin") or "derived").strip()
+		owner_role = str(sig.get("owner_role") or "").strip()
+		ref_dt = str(sig.get("reference_doctype") or "").strip()
+		ref_name = str(sig.get("reference_name") or "").strip()
+		act_item = str(sig.get("action_item") or "").strip()
+		board_event = str(sig.get("board_event") or "").strip()
+		details = str(sig.get("details") or "").strip()
+
+		lines = [
+			f"### Frappe Signal `{sig_key}` (`{sig_kind}` / `{origin}`)",
+			f"- **Owner Role:** `{owner_role}`",
+			f"- **Priority:** `{sig.get('priority') or 'Medium'}` | **Category:** `{sig.get('category') or 'General'}`",
+		]
+		if ref_dt or ref_name:
+			lines.append(f"- **Reference:** `{ref_dt}` `{ref_name}`")
+		if act_item:
+			lines.append(f"- **Outbox Action Item:** `{act_item}`")
+		if board_event:
+			lines.append(f"- **Board Event:** `{board_event}`")
+		if details:
+			lines.extend(["", details])
+
+		if media_items:
+			lines.extend(["", "#### Downloaded Tech Media (Inspect Natively via `read_file`)"])
+			for idx, m in enumerate(media_items, start=1):
+				local_path = m.get("local_path") or ""
+				media_url = m.get("url") or ""
+				ctype = m.get("content_type") or ""
+				label = f"Attachment {idx}" + (f" (`{ctype}`)" if ctype else "")
+				if local_path:
+					lines.append(f"- {label}: `{local_path}`")
+				elif m.get("error"):
+					lines.append(f"- {label}: _download failed ({m['error']})_")
+				if media_url:
+					lines.append(f"  - Frappe media link: {media_url}")
+
+		if sig_kind == "tech_capture":
+			ro_hint = ref_name or "<RO>"
+			lines.extend(
+				[
+					"",
+					"#### Tech Capture Checklist (`car-worker`)",
+					"1. Inspect any downloaded photo/audio/video attachment natively using `read_file` on the local file path above (zero transcription pipeline).",
+					"2. Post a brief 1–2 line summary comment on this issue for human managers.",
+					"3. Handle the floor request or delegate cleanly via `handoff.py` (`parts-actor`, `capacity-actor`, `billing-actor`, `comms-actor`).",
+					f"4. Reply to the technician via `python -m tools.cli --json board-post --repair-order {ro_hint} --text \"<tech-safe reply>\"` (preserve Tech Pricing/PII Firewall).",
+				]
+			)
+			if act_item:
+				lines.append(
+					f"5. Resolve the Frappe outbox item: `python -m tools.cli --json resolve-action --action-item {act_item} --notes \"<summary>\"`."
+				)
+		elif act_item:
+			lines.extend(
+				[
+					"",
+					f"When handled, resolve the outbox item: `python -m tools.cli --json resolve-action --action-item {act_item} --notes \"<summary>\"`.",
+				]
+			)
+		return "\n".join(lines)
+
+	def _close_paperclip_issue_safe(self, issue_id: str, comment: str, metadata: Mapping[str, Any]) -> bool:
+		if not issue_id or self.config.dry_run:
+			return False
+		status = self._get_issue_status_safe(issue_id)
+		if status is None or status not in _OPEN_PAPERCLIP_STATUSES:
+			return False
+		try:
+			self.paperclip.update_issue(issue_id, {"status": "done"})
+			self.paperclip.add_comment(issue_id, comment, metadata=dict(metadata))
+			return True
+		except PaperclipApiError as exc:
+			LOGGER.warning("Failed to auto-close Paperclip issue %s: %s", issue_id, exc)
+			return False
 
 	def _dispatch_to_paperclip(
 		self,
@@ -304,168 +518,430 @@ class FrappePaperclipBridge:
 		priority: str,
 		wake_reason: str,
 		state: dict[str, Any],
-	) -> tuple[bool, str | None]:
+		parent_id: str | None = None,
+		labels: Sequence[str] | None = None,
+		metadata: Mapping[str, Any] | None = None,
+		wake: bool = True,
+	) -> tuple[bool, str | None, str]:
 		assignee = existing_assignee or self.select_agent_for_role(role, state) or ""
 		if self.config.dry_run:
 			LOGGER.info(
-				"[DRY-RUN] role=%s key=%s issue=%s assignee=%s reason=%s",
+				"[DRY-RUN] role=%s key=%s parent=%s issue=%s assignee=%s wake=%s reason=%s",
 				role,
 				target_key,
+				parent_id or "<none>",
 				existing_issue_id or "<new>",
 				assignee or "<unassigned>",
+				wake,
 				wake_reason,
 			)
-			return (True, existing_issue_id or f"dry-run:{target_key}")
+			return (True, existing_issue_id or f"dry-run:{target_key}", assignee)
 
 		if not self.company_id:
 			LOGGER.error("Missing PAPERCLIP_COMPANY_ID / routing_map.json; run provision_paperclip.py --apply first.")
-			return (False, None)
+			return (False, None, assignee)
 
 		try:
 			if existing_issue_id:
 				self.paperclip.add_comment(
 					existing_issue_id,
 					body,
-					metadata={"source": "ism_frappe_bridge", "target_key": target_key, "role": role},
+					metadata={"source": "ism_frappe_bridge", "target_key": target_key, "role": role, **dict(metadata or {})},
 				)
 				issue_id = existing_issue_id
 			else:
+				issue_labels = list(dict.fromkeys(labels or [role, target_key.split(":", 1)[0].lower()]))
 				payload: dict[str, Any] = {
 					"title": title,
 					"description": body,
 					"priority": priority,
 					"status": "todo",
-					"labels": [role, target_key.split(":", 1)[0].lower()],
-					"metadata": {"ism_target_key": target_key, "ism_role": role},
+					"labels": issue_labels,
+					"metadata": {"ism_target_key": target_key, "ism_role": role, **dict(metadata or {})},
 				}
+				if parent_id:
+					payload["parentId"] = parent_id
 				if assignee:
 					payload["assigneeAgentId"] = assignee
 				created = self.paperclip.create_issue(self.company_id, payload)
 				issue_id = str(created.get("id") or "").strip()
 				if not issue_id:
-					return (False, None)
+					return (False, None, assignee)
 
 			bind_ticket(alias_keys, issue_id, assignee_agent_id=assignee, data_dir=self.config.data_dir)
-			if assignee:
+			if wake and assignee:
 				self.paperclip.wake_agent(
 					assignee,
 					wake_reason=wake_reason,
 					issue_id=issue_id,
-					context={"target_key": target_key, "role": role},
+					context={"target_key": target_key, "role": role, **dict(metadata or {})},
 				)
-			return (True, issue_id)
+			return (True, issue_id, assignee)
 		except PaperclipApiError as exc:
 			LOGGER.error("Paperclip dispatch failed for %s: %s", target_key, exc)
-			return (False, None)
+			return (False, None, assignee)
 
-	def poll_action_items(self, now: datetime | None = None, *, seed_only: bool = False) -> dict[str, Any]:
+	def poll_signals(self, now: datetime | None = None, *, seed_only: bool = False) -> dict[str, Any]:
+		"""Poll ``ism.api.agent.get_open_signals``, reconcile lifecycle state, and dispatch to Paperclip."""
 		with self._lock:
 			current_now = now or datetime.now()
-			resp = self.frappe.list_shop_action_items(status="Open", limit=100)
-			all_open = _unwrap_items(resp)
+			resp = self.frappe.get_open_signals(limit=200)
+			signals, closed_parent_keys = _unwrap_signals_payload(resp)
 			self.last_action_poll_at = current_now.isoformat(timespec="seconds")
 
-			open_names = {str(it.get("name") or "").strip() for it in all_open if it.get("name")}
-			eligible: list[tuple[dict[str, Any], str]] = []
-			snoozed_names: set[str] = set()
-			for item in all_open:
-				name = str(item.get("name") or "").strip()
-				if not name:
+			prune_media_cache(
+				data_dir=self.config.data_dir,
+				max_age_seconds=self.config.media_ttl_days * 86400,
+				now_ts=current_now.timestamp(),
+			)
+
+			open_by_key: dict[str, tuple[dict[str, Any], str]] = {}
+			snoozed_keys: set[str] = set()
+			agent_ignored_keys: set[str] = set()
+
+			for sig in signals:
+				sig_key = str(sig.get("signal_key") or "").strip()
+				if not sig_key:
 					continue
-				if str(item.get("source") or "").strip() == "Rule Snooze":
+				meta = sig.get("metadata") if isinstance(sig.get("metadata"), Mapping) else {}
+				if is_action_snoozed(sig, current_now) or is_action_snoozed(meta, current_now):
+					snoozed_keys.add(sig_key)
 					continue
-				if is_action_snoozed(item, current_now):
-					snoozed_names.add(name)
+				act_item = str(sig.get("action_item") or "").strip()
+				if act_item and is_agent_created_action(act_item, data_dir=self.config.data_dir):
+					agent_ignored_keys.add(sig_key)
 					continue
-				if is_agent_created_action(name, data_dir=self.config.data_dir):
-					continue
-				eligible.append((item, compute_action_fingerprint(item)))
+				fp = compute_signal_fingerprint(sig)
+				open_by_key[sig_key] = (sig, fp)
 
 			state = load_poller_state(data_dir=self.config.data_dir)
-			if seed_only or not state.get("initialized"):
-				state["action_fingerprints"] = {str(item["name"]): fp for item, fp in eligible}
+			active_signals: dict[str, dict[str, Any]] = dict(state.get("active_signals") or {})
+			suppressed_signals: dict[str, str] = dict(state.get("suppressed_signals") or {})
+			logged_comments: dict[str, str] = dict(state.get("logged_comments") or {})
+			closed_parents: dict[str, str] = dict(state.get("closed_parents") or {})
+			seeded_fps: dict[str, str] = dict(state.get("seeded_fingerprints") or {})
+
+			if seed_only:
+				for sig_key, (_sig, fp) in open_by_key.items():
+					seeded_fps[sig_key] = fp
 				state["initialized"] = True
+				state["seeded_fingerprints"] = seeded_fps
 				save_poller_state(state, data_dir=self.config.data_dir)
-				return {"seeded": len(eligible), "dispatched": 0}
+				return {
+					"seeded": len(open_by_key),
+					"dispatched": 0,
+					"quiet_comments": 0,
+					"auto_closed": 0,
+					"auto_closed_parents": 0,
+					"cancelled_suppressed": 0,
+				}
 
-			fps: dict[str, str] = dict(state.get("action_fingerprints") or {})
-			pruned = False
-			for existing_name in list(fps.keys()):
-				if existing_name not in open_names and existing_name not in snoozed_names:
-					fps.pop(existing_name, None)
-					pruned = True
+			state["initialized"] = True
 
-			pending = [(item, fp) for item, fp in eligible if fps.get(str(item["name"])) != fp]
-			if not pending:
-				if pruned:
-					state["action_fingerprints"] = fps
-					save_poller_state(state, data_dir=self.config.data_dir)
-				return {"seeded": 0, "dispatched": 0}
-
-			bundles: dict[str, dict[str, Any]] = {}
-			for item, fp in pending:
-				role = classify_action_role(item)
-				target_key, alias_keys, issue_id, assignee = self.resolve_item_ticket(item)
-				bucket = f"ISSUE:{issue_id}" if issue_id else f"KEY:{role}:{target_key}"
-				if bucket not in bundles:
-					bundles[bucket] = {
-						"role": role,
-						"target_key": target_key,
-						"alias_keys": [],
-						"issue_id": issue_id,
-						"assignee": assignee,
-						"items": [],
-						"fps": [],
-					}
-				b = bundles[bucket]
-				for ak in alias_keys:
-					if ak not in b["alias_keys"]:
-						b["alias_keys"].append(ak)
-				b["items"].append(item)
-				b["fps"].append((str(item["name"]), fp))
-
+			auto_closed = 0
+			auto_closed_parents = 0
+			cancelled_suppressed = 0
+			quiet_comments = 0
 			dispatched = 0
-			for b in bundles.values():
-				act_ids = [str(it.get("name") or "") for it in b["items"]]
-				lines = [
-					f"### Frappe Shop Action Bundle ({b['target_key']})",
-					f"- **Routed Role:** `{b['role']}`",
-					f"- **Action Items:** {', '.join(f'`{a}`' for a in act_ids)}",
-					"",
-				]
-				for it in b["items"]:
-					lines.append(
-						f"- `{it.get('name')}` [{it.get('priority', 'Medium')}] "
-						f"**{it.get('title', 'Action Item')}** "
-						f"({it.get('reference_doctype') or 'General'} {it.get('reference_name') or ''}): "
-						f"{str(it.get('details') or '')[:300]}"
-					)
-				lines.append("")
-				lines.append(
-					f"Run `python -m tools.cli --json action-cards --action-item {' '.join(act_ids)}` "
-					"to fetch full context and resolve."
-				)
-				top_priority = _map_priority(b["items"][0].get("priority"))
-				ok, _ = self._dispatch_to_paperclip(
-					role=b["role"],
-					target_key=b["target_key"],
-					alias_keys=b["alias_keys"],
-					existing_issue_id=b["issue_id"],
-					existing_assignee=b["assignee"],
-					title=f"[{b['target_key']}] {b['items'][0].get('title') or 'Shop Action'}",
-					body="\n".join(lines),
-					priority=top_priority,
-					wake_reason=f"frappe_action_items:{b['target_key']}",
-					state=state,
-				)
-				if ok:
-					for act_name, fp in b["fps"]:
-						fps[act_name] = fp
-					dispatched += 1
 
-			state["action_fingerprints"] = fps
+			# Phase 1: Reconcile previously active signals (auto-close cleared, detect cancelled)
+			for sig_key, tracked in list(active_signals.items()):
+				if not isinstance(tracked, Mapping):
+					active_signals.pop(sig_key, None)
+					continue
+				issue_id = str(tracked.get("issue_id") or "").strip()
+				if sig_key not in open_by_key:
+					if sig_key in snoozed_keys:
+						continue
+					if issue_id and self._close_paperclip_issue_safe(
+						issue_id,
+						"Auto-closed: ERP condition cleared in Frappe.",
+						{"source": "ism_frappe_bridge", "auto_closed": True, "signal_key": sig_key},
+					):
+						auto_closed += 1
+					active_signals.pop(sig_key, None)
+					suppressed_signals.pop(sig_key, None)
+					continue
+
+				if not issue_id or self.config.dry_run:
+					continue
+				status = self._get_issue_status_safe(issue_id)
+				cur_sig, cur_fp = open_by_key[sig_key]
+				tracked_fp = str(tracked.get("fingerprint") or "")
+
+				if status == "cancelled":
+					active_signals.pop(sig_key, None)
+					if not tracked_fp or cur_fp == tracked_fp:
+						suppressed_signals[sig_key] = cur_fp
+						act_item = str(cur_sig.get("action_item") or tracked.get("action_item") or "").strip()
+						if act_item:
+							self._dismiss_frappe_action_safe(act_item, reason="Cancelled in Paperclip")
+						cancelled_suppressed += 1
+					else:
+						# ERP state materially changed after cancel -> clear suppression & re-trigger fresh
+						suppressed_signals.pop(sig_key, None)
+						unbind_ticket([f"SIG:{sig_key}"], data_dir=self.config.data_dir)
+				elif status in ("done", "deleted") and cur_fp != tracked_fp:
+					active_signals.pop(sig_key, None)
+					unbind_ticket([f"SIG:{sig_key}"], data_dir=self.config.data_dir)
+
+			# Prune stale suppression / seeded entries for conditions that cleared in Frappe
+			for sig_key in list(suppressed_signals.keys()):
+				if sig_key not in open_by_key and sig_key not in snoozed_keys:
+					suppressed_signals.pop(sig_key, None)
+			for sig_key in list(seeded_fps.keys()):
+				if sig_key not in open_by_key and sig_key not in snoozed_keys:
+					seeded_fps.pop(sig_key, None)
+
+			# Phase 2: Dispatch open signals (quiet parent_comment vs actionable task)
+			car_worker_touched_parents: set[str] = set()
+			car_worker_top_wakes: list[tuple[str, dict[str, Any]]] = []
+
+			for sig_key, (sig, fp) in open_by_key.items():
+				delivery_mode = str(sig.get("delivery_mode") or "task").strip().lower()
+				signal_kind = str(sig.get("signal_kind") or "manual_action").strip()
+				origin = str(sig.get("origin") or "derived").strip()
+				parent_key = str(sig.get("parent_key") or "").strip()
+				alias_keys = [str(k).strip() for k in (sig.get("alias_keys") or []) if str(k or "").strip()]
+				act_item = str(sig.get("action_item") or "").strip() or None
+
+				if delivery_mode == "parent_comment":
+					if logged_comments.get(sig_key) == fp:
+						continue
+					if not parent_key:
+						if act_item:
+							self._resolve_frappe_action_safe(act_item, "Logged quietly on Paperclip Car Case")
+						logged_comments[sig_key] = fp
+						continue
+					parent_issue_id, _ = self._ensure_parent_car_case(parent_key, alias_keys, sig, state)
+					if not parent_issue_id:
+						continue
+					comment_body = self._format_parent_comment(sig)
+					if not self.config.dry_run:
+						try:
+							self.paperclip.add_comment(
+								parent_issue_id,
+								comment_body,
+								metadata={
+									"source": "ism_frappe_bridge",
+									"signal_key": sig_key,
+									"signal_kind": signal_kind,
+									"delivery_mode": "parent_comment",
+									"quiet": True,
+								},
+							)
+						except PaperclipApiError as exc:
+							LOGGER.warning("Failed to append quiet comment on %s: %s", parent_issue_id, exc)
+							continue
+						if act_item:
+							self._resolve_frappe_action_safe(act_item, "Logged quietly on Paperclip Car Case")
+					logged_comments[sig_key] = fp
+					quiet_comments += 1
+					continue
+
+				# delivery_mode == "task"
+				if seeded_fps.get(sig_key) == fp:
+					continue
+				seeded_fps.pop(sig_key, None)
+
+				if sig_key in suppressed_signals:
+					if suppressed_signals[sig_key] == fp:
+						continue
+					# Fingerprint materially changed -> clear suppression and create fresh child issue
+					suppressed_signals.pop(sig_key, None)
+					unbind_ticket([f"SIG:{sig_key}"], data_dir=self.config.data_dir)
+
+				tracked = active_signals.get(sig_key)
+				if isinstance(tracked, Mapping) and str(tracked.get("fingerprint") or "") == fp:
+					continue
+
+				owner_role = str(sig.get("owner_role") or "").strip()
+				if not owner_role:
+					owner_role = "car-worker" if parent_key.startswith(("RO:", "SE:")) else "intake-router"
+
+				parent_issue_id: str | None = None
+				if parent_key:
+					parent_issue_id, _ = self._ensure_parent_car_case(parent_key, alias_keys, sig, state)
+
+				child_ticket_key = f"SIG:{sig_key}"
+				existing_child_id, existing_child_assignee = resolve_ticket([child_ticket_key], data_dir=self.config.data_dir)
+				if existing_child_id and not self.config.dry_run:
+					child_status = self._get_issue_status_safe(existing_child_id)
+					if child_status == "cancelled":
+						# Guard against stale ticket_map pointing to a cancelled issue
+						if tracked and str(tracked.get("fingerprint") or "") == fp:
+							suppressed_signals[sig_key] = fp
+							if act_item:
+								self._dismiss_frappe_action_safe(act_item, reason="Cancelled in Paperclip")
+							cancelled_suppressed += 1
+							continue
+						unbind_ticket([child_ticket_key], data_dir=self.config.data_dir)
+						existing_child_id = None
+						existing_child_assignee = ""
+					elif child_status in ("done", "deleted"):
+						unbind_ticket([child_ticket_key], data_dir=self.config.data_dir)
+						existing_child_id = None
+						existing_child_assignee = ""
+
+				media_items = self._download_signal_media(sig) if sig.get("media_refs") else []
+				body = self._format_task_body(sig, media_items)
+				mapped_priority = _map_priority(sig.get("priority"))
+				raw_title = str(sig.get("title") or signal_kind).strip()
+				title = raw_title if raw_title.startswith("[") else f"[{signal_kind}] {raw_title}"
+				is_car_worker = owner_role == "car-worker"
+
+				ok, child_issue_id, assigned_agent = self._dispatch_to_paperclip(
+					role=owner_role,
+					target_key=child_ticket_key,
+					alias_keys=[child_ticket_key],
+					existing_issue_id=existing_child_id,
+					existing_assignee=existing_child_assignee,
+					title=title,
+					body=body,
+					priority=mapped_priority,
+					wake_reason=f"frappe_signal:{signal_kind}:{sig_key}",
+					state=state,
+					parent_id=parent_issue_id,
+					labels=[owner_role, signal_kind, origin],
+					metadata={
+						"ism_signal_key": sig_key,
+						"ism_signal_kind": signal_kind,
+						"ism_origin": origin,
+						"ism_parent_key": parent_key,
+						"ism_action_item": act_item,
+						"ism_board_event": sig.get("board_event"),
+						"ism_fingerprint": fp,
+					},
+					wake=not is_car_worker,
+				)
+				if not ok or not child_issue_id:
+					continue
+
+				entry = {
+					"issue_id": child_issue_id,
+					"fingerprint": fp,
+					"action_item": act_item,
+					"parent_key": parent_key,
+					"parent_issue_id": parent_issue_id,
+					"origin": origin,
+					"owner_role": owner_role,
+					"signal_kind": signal_kind,
+					"priority": mapped_priority,
+					"assignee_agent_id": assigned_agent,
+				}
+				active_signals[sig_key] = entry
+				dispatched += 1
+
+				if is_car_worker:
+					if parent_key:
+						car_worker_touched_parents.add(parent_key)
+					else:
+						car_worker_top_wakes.append((sig_key, entry))
+
+			# Phase 3: Per-RO car-worker serialization guard (wake ONCE per parent_key on highest-priority open child)
+			if not self.config.dry_run:
+				for pkey in sorted(car_worker_touched_parents):
+					open_car_children = [
+						(sk, ent)
+						for sk, ent in active_signals.items()
+						if isinstance(ent, Mapping)
+						and ent.get("owner_role") == "car-worker"
+						and ent.get("parent_key") == pkey
+						and ent.get("issue_id")
+					]
+					if not open_car_children:
+						continue
+					open_car_children.sort(
+						key=lambda pair: (
+							_PRIORITY_RANK.get(str(pair[1].get("priority") or "medium"), 2),
+							0 if pair[1].get("signal_kind") == "tech_capture" else 1,
+							pair[0],
+						)
+					)
+					primary_key, primary_ent = open_car_children[0]
+					sibling_ids = [
+						str(ent["issue_id"])
+						for _sk, ent in open_car_children[1:]
+						if str(ent.get("issue_id") or "").strip()
+					]
+					assignee = str(primary_ent.get("assignee_agent_id") or "").strip() or (
+						self.select_agent_for_role("car-worker", state) or ""
+					)
+					if assignee:
+						try:
+							self.paperclip.wake_agent(
+								assignee,
+								wake_reason=f"frappe_signal:{primary_ent.get('signal_kind')}:{primary_key}",
+								issue_id=str(primary_ent["issue_id"]),
+								context={
+									"signal_key": primary_key,
+									"signal_kind": primary_ent.get("signal_kind"),
+									"parent_key": pkey,
+									"parent_issue_id": primary_ent.get("parent_issue_id"),
+									"role": "car-worker",
+									"sibling_open_issue_ids": sibling_ids,
+								},
+							)
+						except PaperclipApiError as exc:
+							LOGGER.warning("Failed to wake car-worker for %s: %s", pkey, exc)
+
+				for sig_key, ent in car_worker_top_wakes:
+					assignee = str(ent.get("assignee_agent_id") or "").strip()
+					if assignee and ent.get("issue_id"):
+						try:
+							self.paperclip.wake_agent(
+								assignee,
+								wake_reason=f"frappe_signal:{ent.get('signal_kind')}:{sig_key}",
+								issue_id=str(ent["issue_id"]),
+								context={"signal_key": sig_key, "role": "car-worker"},
+							)
+						except PaperclipApiError as exc:
+							LOGGER.warning("Failed to wake car-worker for %s: %s", sig_key, exc)
+
+			# Phase 4: Auto-close parent Car Cases listed in closed_parent_keys (and any remaining open children)
+			for pkey in closed_parent_keys:
+				for sig_key, ent in list(active_signals.items()):
+					if isinstance(ent, Mapping) and str(ent.get("parent_key") or "").strip() == pkey:
+						child_id = str(ent.get("issue_id") or "").strip()
+						if child_id and self._close_paperclip_issue_safe(
+							child_id,
+							f"Auto-closed: Parent Car Case `{pkey}` closed in Frappe.",
+							{"source": "ism_frappe_bridge", "auto_closed": True, "parent_key": pkey, "signal_key": sig_key},
+						):
+							auto_closed += 1
+						active_signals.pop(sig_key, None)
+
+				parent_id, _ = resolve_ticket([pkey], data_dir=self.config.data_dir)
+				if not parent_id:
+					continue
+				if closed_parents.get(pkey) == parent_id:
+					continue
+				if self._close_paperclip_issue_safe(
+					parent_id,
+					f"Auto-closed: Parent Car Case `{pkey}` closed in Frappe.",
+					{"source": "ism_frappe_bridge", "auto_closed": True, "parent_key": pkey},
+				):
+					auto_closed_parents += 1
+				closed_parents[pkey] = parent_id
+
+			state["active_signals"] = active_signals
+			state["suppressed_signals"] = suppressed_signals
+			state["logged_comments"] = logged_comments
+			state["closed_parents"] = closed_parents
+			state["seeded_fingerprints"] = seeded_fps
 			save_poller_state(state, data_dir=self.config.data_dir)
-			return {"seeded": 0, "dispatched": dispatched}
+			return {
+				"seeded": 0,
+				"dispatched": dispatched,
+				"quiet_comments": quiet_comments,
+				"auto_closed": auto_closed,
+				"auto_closed_parents": auto_closed_parents,
+				"cancelled_suppressed": cancelled_suppressed,
+			}
+
+	def poll_action_items(self, now: datetime | None = None, *, seed_only: bool = False) -> dict[str, Any]:
+		"""Backward-compatible alias for :meth:`poll_signals`."""
+		return self.poll_signals(now=now, seed_only=seed_only)
 
 	def poll_rebalance_signals(self, now: datetime | None = None, *, seed_only: bool = False) -> dict[str, Any]:
 		with self._lock:
@@ -531,7 +1007,7 @@ class FrappePaperclipBridge:
 					f"Run `python -m tools.cli --json rebalance-day --date {iso_date} --output rebalance_payload.json` "
 					"and apply valid unlocked moves via `apply-rebalance`."
 				)
-				ok, _ = self._dispatch_to_paperclip(
+				ok, _, _ = self._dispatch_to_paperclip(
 					role="capacity-actor",
 					target_key=rebal_key,
 					alias_keys=[rebal_key],
@@ -575,7 +1051,7 @@ class FrappePaperclipBridge:
 				f"{text}\n\n"
 				f"Metadata:\n```json\n{json.dumps(payload.get('metadata') or {}, indent=2)}\n```"
 			)
-			ok, created_id = self._dispatch_to_paperclip(
+			ok, created_id, _ = self._dispatch_to_paperclip(
 				role="intake-router",
 				target_key=ref_key,
 				alias_keys=[ref_key],
@@ -649,7 +1125,7 @@ def start_ingress_http_server(bridge: FrappePaperclipBridge) -> ThreadingHTTPSer
 
 			route = self.path.rstrip("/")
 			if route == "/hooks/frappe":
-				res = bridge.poll_action_items()
+				res = bridge.poll_signals()
 				self._send_json(200, {"ok": True, "poll_result": res})
 				return
 			if route == "/intake":
@@ -669,7 +1145,7 @@ def _build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Run the localhost Frappe <-> Paperclip bridge.")
 	parser.add_argument("--env-file", default=None, help="Path to .env.paperclip")
 	parser.add_argument("--data-dir", default=None, help="Override bridge runtime state directory")
-	parser.add_argument("--once", action="store_true", help="Run one action + rebalance poll cycle and exit")
+	parser.add_argument("--once", action="store_true", help="Run one signal + rebalance poll cycle and exit")
 	parser.add_argument("--dry-run", action="store_true", help="Log Paperclip dispatches without mutating Paperclip")
 	parser.add_argument("--no-http", action="store_true", help="Disable the local HTTP ingress server")
 	return parser
@@ -699,9 +1175,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 		bridge = FrappePaperclipBridge(cfg, frappe_client, pc_client)
 
 		if args.once:
-			act_res = bridge.poll_action_items()
+			sig_res = bridge.poll_signals()
 			reb_res = bridge.poll_rebalance_signals()
-			print(json.dumps({"action_items": act_res, "rebalance": reb_res}, indent=2))
+			print(json.dumps({"signals": sig_res, "rebalance": reb_res}, indent=2))
 			return 0
 
 		http_server = None if args.no_http else start_ingress_http_server(bridge)
@@ -709,9 +1185,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 		try:
 			while not stop_event.is_set():
 				try:
-					bridge.poll_action_items()
+					bridge.poll_signals()
 				except (IsmApiError, PaperclipApiError, OSError, ValueError) as exc:
-					LOGGER.warning("Action poll error: %s", exc)
+					LOGGER.warning("Signal poll error: %s", exc)
 
 				now_mono = time.monotonic()
 				if now_mono >= next_rebalance:
