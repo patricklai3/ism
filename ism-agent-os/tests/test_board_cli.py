@@ -1,13 +1,15 @@
-"""Tests for Shop Board OS client methods, CLI parsers, validation, and --dry-run gating."""
+"""Tests for Shop Board OS & unified signal client methods, media downloads, CLI parsers, and --dry-run gating."""
 
 from __future__ import annotations
 
 import argparse
 import io
 import json
+import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from tools import cli
@@ -24,9 +26,10 @@ from tools.config import IsmConfig
 
 
 class _FakeHttpResponse:
-	def __init__(self, payload: dict, status: int = 200) -> None:
-		self._raw = json.dumps(payload).encode("utf-8")
+	def __init__(self, payload: dict | bytes, status: int = 200, headers: dict[str, str] | None = None) -> None:
+		self._raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
 		self.status = status
+		self.headers = dict(headers or {})
 
 	def read(self) -> bytes:
 		return self._raw
@@ -38,7 +41,7 @@ class _FakeHttpResponse:
 		return None
 
 
-class TestBoardClientMethods(unittest.TestCase):
+class TestBoardAndSignalClientMethods(unittest.TestCase):
 	def setUp(self) -> None:
 		self.cfg = IsmConfig(url="http://localhost:8000", api_key="k1", api_secret="s1")
 		self.client = IsmAgentClient(self.cfg)
@@ -46,23 +49,25 @@ class TestBoardClientMethods(unittest.TestCase):
 	def test_removed_legacy_board_methods_absent(self) -> None:
 		self.assertFalse(hasattr(self.client, "resolve_board_card"))
 		self.assertFalse(hasattr(self.client, "undo_board_receipt"))
+		self.assertFalse(hasattr(self.client, "get_action_cards_context"))
+		self.assertFalse(hasattr(self.client, "sync_action_item_state"))
 
-	def test_board_client_methods_route_and_strip_none(self) -> None:
+	def test_board_and_signal_client_methods_route_and_strip_none(self) -> None:
 		cases = [
 			(
-				lambda: self.client.get_action_cards_context(
-					action_items=["ACT-2026-00012", "ACT-2026-00013"],
-					repair_order="RO-2026-00011",
-					status="Open",
-					include_events_limit=15,
-				),
-				"ism.api.board.get_action_cards_context",
-				{
-					"action_items": ["ACT-2026-00012", "ACT-2026-00013"],
-					"repair_order": "RO-2026-00011",
-					"status": "Open",
-					"include_events_limit": 15,
-				},
+				lambda: self.client.get_open_signals(date="2026-12-01", limit=150),
+				"ism.api.agent.get_open_signals",
+				{"date": "2026-12-01", "limit": 150},
+			),
+			(
+				lambda: self.client.dismiss_shop_action_item("ACT-2026-00012", reason="Cancelled in Paperclip"),
+				"ism.api.agent.dismiss_shop_action_item",
+				{"action_item": "ACT-2026-00012", "reason": "Cancelled in Paperclip"},
+			),
+			(
+				lambda: self.client.get_cockpit_dashboard(date="2026-12-01"),
+				"ism.api.board.get_cockpit_dashboard",
+				{"date": "2026-12-01"},
 			),
 			(
 				lambda: self.client.list_board_threads(
@@ -138,6 +143,53 @@ class TestBoardClientMethods(unittest.TestCase):
 				self.assertEqual(sent, expected_payload)
 				self.assertTrue(res["success"])
 
+	def test_dismiss_shop_action_item_falls_back_to_resolve_on_404(self) -> None:
+		err_404 = urllib.error.HTTPError(
+			"http://localhost:8000/api/method/ism.api.agent.dismiss_shop_action_item",
+			404,
+			"Not Found",
+			{},
+			io.BytesIO(json.dumps({"message": "Method not found"}).encode("utf-8")),
+		)
+		responses = [
+			err_404,
+			_FakeHttpResponse({"message": {"success": True, "fallback": "resolved"}}),
+		]
+		with patch("urllib.request.urlopen", side_effect=responses) as mock_open:
+			res = self.client.dismiss_shop_action_item("ACT-404", reason="Cancelled in Paperclip")
+
+		self.assertTrue(res["success"])
+		self.assertEqual(res["fallback"], "resolved")
+		self.assertEqual(mock_open.call_count, 2)
+		second_req = mock_open.call_args_list[1][0][0]
+		self.assertEqual(second_req.full_url, "http://localhost:8000/api/method/ism.api.agent.resolve_shop_action_item")
+		self.assertEqual(
+			json.loads(second_req.data.decode("utf-8")),
+			{"action_item": "ACT-404", "resolution_notes": "Cancelled in Paperclip"},
+		)
+
+	def test_download_board_media_uses_token_auth_and_sanitizes_filename(self) -> None:
+		binary_blob = b"\xff\xd8\xff\xe0FAKEJPEG"
+		with tempfile.TemporaryDirectory() as tmp:
+			with patch(
+				"urllib.request.urlopen",
+				return_value=_FakeHttpResponse(
+					binary_blob,
+					headers={"Content-Type": "image/jpeg", "Content-Disposition": 'inline; filename="../evil/strut photo.jpg"'},
+				),
+			) as mock_open:
+				saved = self.client.download_board_media("BE-0042", "ref/123", dest_dir=Path(tmp) / "RO-1" / "BE-0042")
+
+			self.assertTrue(saved.is_file())
+			self.assertEqual(saved.read_bytes(), binary_blob)
+			self.assertEqual(saved.name, "strut_photo.jpg")
+			req_obj = mock_open.call_args[0][0]
+			self.assertEqual(req_obj.get_method(), "GET")
+			self.assertEqual(req_obj.get_header("Authorization"), "token k1:s1")
+			self.assertIn("/api/method/ism.api.board.get_media?", req_obj.full_url)
+			self.assertIn("event_name=BE-0042", req_obj.full_url)
+			self.assertIn("file_ref=ref%2F123", req_obj.full_url)
+
 	def test_board_api_error_propagates_cleanly(self) -> None:
 		err_payload = json.dumps({
 			"_server_messages": [json.dumps({"message": "Captures are locked for closed Repair Orders."})]
@@ -166,7 +218,7 @@ class TestBoardCliParsingAndGating(unittest.TestCase):
 		}
 
 	def test_read_only_housekeeping_and_write_metadata_classification(self) -> None:
-		for ro_cmd in ("action-cards", "board-threads", "board-thread"):
+		for ro_cmd in ("open-signals", "board-threads", "board-thread"):
 			self.assertIn(ro_cmd, READ_ONLY_COMMANDS)
 			self.assertNotIn(ro_cmd, WRITE_COMMAND_META)
 
@@ -176,33 +228,17 @@ class TestBoardCliParsingAndGating(unittest.TestCase):
 
 		parser = _build_parser()
 		subcommands = parser._subparsers._group_actions[0].choices
-		for removed_cmd in ("board-resolve", "board-undo"):
+		for removed_cmd in ("board-resolve", "board-undo", "action-cards", "sync-action"):
 			self.assertNotIn(removed_cmd, subcommands)
 			self.assertNotIn(removed_cmd, WRITE_COMMAND_META)
 			self.assertNotIn(removed_cmd, READ_ONLY_COMMANDS)
 
-	def test_action_cards_and_board_parsers(self) -> None:
+	def test_open_signals_and_board_parsers(self) -> None:
 		parser = _build_parser()
 
-		ns_ac = parser.parse_args([
-			"action-cards",
-			"--action-item",
-			"ACT-2026-00012",
-			"ACT-2026-00013",
-			"--repair-order",
-			"RO-2026-00011",
-			"--status",
-			"Open",
-			"--limit",
-			"10",
-			"--events-limit",
-			"12",
-		])
-		self.assertEqual(ns_ac.action_item, ["ACT-2026-00012", "ACT-2026-00013"])
-		self.assertEqual(ns_ac.repair_order, "RO-2026-00011")
-		self.assertEqual(ns_ac.status, "Open")
-		self.assertEqual(ns_ac.limit, 10)
-		self.assertEqual(ns_ac.events_limit, 12)
+		ns_sig = parser.parse_args(["open-signals", "--date", "2026-12-01", "--limit", "50"])
+		self.assertEqual(ns_sig.date, "2026-12-01")
+		self.assertEqual(ns_sig.limit, 50)
 
 		ns_bts = parser.parse_args(["board-threads"])
 		self.assertEqual(ns_bts.status, "OPEN")
@@ -210,8 +246,8 @@ class TestBoardCliParsingAndGating(unittest.TestCase):
 			with self.assertRaises(SystemExit):
 				parser.parse_args(["board-threads", "--thread-type", "REPAIR_ORDER"])
 
-		ns_ca = parser.parse_args(["create-action", "--title", "Needs quote", "--source", "Board AI"])
-		self.assertEqual(ns_ca.source, "Board AI")
+		ns_ca = parser.parse_args(["create-action", "--title", "Needs quote", "--source", "Agent"])
+		self.assertEqual(ns_ca.source, "Agent")
 
 	def test_thread_key_and_repair_order_mutual_exclusion_and_required(self) -> None:
 		parser = _build_parser()
@@ -240,7 +276,6 @@ class TestBoardCliParsingAndGating(unittest.TestCase):
 		ns_ai = parser.parse_args(["board-post", "--repair-order", "RO-2026-00011", "--text", "Need supplement", "--run-ai"])
 		self.assertTrue(ns_ai.run_ai)
 
-		# Direct Namespace validation also rejects mutually exclusive targets (e.g. batch dict).
 		both_ns = argparse.Namespace(
 			command="board-post",
 			thread_key="RO:RO-1",
@@ -269,18 +304,13 @@ class TestBoardCliParsingAndGating(unittest.TestCase):
 		self.assertIn("board-post:--text", summary["missing_required"])
 		self.assertIn("board-post:--thread-key/--repair-order (one required)", summary["missing_required"])
 
-	def test_cli_main_executes_board_commands_with_skip_ai_and_propagates_errors(self) -> None:
+	def test_cli_main_executes_board_and_signal_commands_and_propagates_errors(self) -> None:
 		with patch.dict("os.environ", self.env_vars, clear=False):
 			cases = [
 				(
-					["--json", "action-cards", "--action-item", "ACT-2026-00012", "ACT-2026-00013", "--events-limit", "10"],
-					"ism.api.board.get_action_cards_context",
-					{
-						"action_items": ["ACT-2026-00012", "ACT-2026-00013"],
-						"status": "Open",
-						"include_events_limit": 10,
-						"limit": 20,
-					},
+					["--json", "open-signals", "--date", "2026-12-01", "--limit", "50"],
+					"ism.api.agent.get_open_signals",
+					{"date": "2026-12-01", "limit": 50},
 				),
 				(
 					["--json", "board-threads", "--status", "NEEDS_ACTION", "--assigned-only"],

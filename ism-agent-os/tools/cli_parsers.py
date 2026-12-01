@@ -270,6 +270,10 @@ def _register_floor_and_action_parsers(sub: argparse._SubParsersAction) -> None:
 	p_lai.add_argument("--category")
 	p_lai.add_argument("--limit", type=int, default=20)
 
+	p_os = sub.add_parser("open-signals", help="Fetch unified open ERP + outbox signals for Paperclip bridge")
+	p_os.add_argument("--date", help="Target date (ISO YYYY-MM-DD, defaults to today)")
+	p_os.add_argument("--limit", type=int, default=200, help="Maximum signals to return (default 200)")
+
 	p_cai = sub.add_parser("create-action", help="Create Shop Action Item")
 	p_cai.add_argument("--title", required=True)
 	p_cai.add_argument("--category", default="Shop Floor Discrepancy")
@@ -279,22 +283,13 @@ def _register_floor_and_action_parsers(sub: argparse._SubParsersAction) -> None:
 	p_cai.add_argument("--item-code")
 	p_cai.add_argument("--details")
 	p_cai.add_argument("--dedup-key")
-	p_cai.add_argument("--source", choices=("Manual", "Agent", "Board AI", "Rule Snooze"))
+	p_cai.add_argument("--source", choices=("Manual", "Agent", "Board AI"))
 
 	p_rai = sub.add_parser("resolve-action", help="Resolve a Shop Action Item")
 	p_rai.add_argument("--action-item", "--name", dest="action_item", required=True)
 	p_rai.add_argument("--notes")
 
-	p_sai = sub.add_parser("sync-action", help="Snooze, dismiss, or reopen a synced Shop Action Item key")
-	p_sai.add_argument("--dedup-key", required=True)
-	p_sai.add_argument("--action", required=True, choices=("snooze", "dismiss", "reopen"))
-	p_sai.add_argument("--snooze-minutes", type=int)
-	p_sai.add_argument("--title")
-	p_sai.add_argument("--notes")
-	p_sai.add_argument("--ref-doctype")
-	p_sai.add_argument("--ref-name")
-
-	p_cockpit = sub.add_parser("cockpit", help="Compute Monitoring Cockpit gauges, action queue, and swimlane JSON")
+	p_cockpit = sub.add_parser("cockpit", help="Fetch live Monitoring Cockpit gauges and swimlane JSON from Frappe")
 	p_cockpit.add_argument("--date", help="Snapshot date (ISO YYYY-MM-DD, defaults to today)")
 	p_cockpit.add_argument("--data-only", action="store_true", help=argparse.SUPPRESS)
 
@@ -580,21 +575,6 @@ def _register_parts_and_rest_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def _register_board_parsers(sub: argparse._SubParsersAction) -> None:
-	p_ac = sub.add_parser(
-		"action-cards",
-		help="Fetch Shop Board action card(s) with RO summary, capture transcript, media links, and clearing conditions",
-	)
-	p_ac.add_argument(
-		"--action-item",
-		action="extend",
-		nargs="+",
-		help="One or more Shop Action Item IDs (e.g. ACT-2026-00012)",
-	)
-	p_ac.add_argument("--repair-order", help="Filter action cards for a specific Repair Order")
-	p_ac.add_argument("--status", default="Open", help="Filter by action item status (default Open)")
-	p_ac.add_argument("--limit", type=int, default=20, help="Maximum action cards to return (default 20)")
-	p_ac.add_argument("--events-limit", type=int, default=20, help="Maximum recent RO board events to include (default 20)")
-
 	p_bts = sub.add_parser("board-threads", help="List active Repair Order Shop Board threads")
 	p_bts.add_argument(
 		"--status",

@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+import os
+import re
+import tempfile
+import urllib.parse
+from pathlib import Path
 from typing import Any, Optional
 
 from .config import IsmConfig, validate_tesla_url
@@ -22,6 +28,7 @@ _READ_ONLY_AGENT_ENDPOINTS = frozenset(
 		"get_component_alternates",
 		"get_deferred_services",
 		"get_inspection_template",
+		"get_open_signals",
 		"get_pnl_digest_inputs",
 		"get_rebalance_inputs",
 		"get_shop_floor_status",
@@ -35,6 +42,23 @@ _READ_ONLY_AGENT_ENDPOINTS = frozenset(
 		"search_vehicles",
 	}
 )
+_CONTENT_TYPE_EXT_MAP = {
+	"image/jpeg": ".jpg",
+	"image/jpg": ".jpg",
+	"image/png": ".png",
+	"image/webp": ".webp",
+	"image/heic": ".heic",
+	"audio/webm": ".webm",
+	"audio/ogg": ".ogg",
+	"audio/mp4": ".m4a",
+	"audio/mpeg": ".mp3",
+	"audio/wav": ".wav",
+	"video/mp4": ".mp4",
+	"video/webm": ".webm",
+	"video/quicktime": ".mov",
+}
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_CONTENT_DISPOSITION_RE = re.compile(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', re.IGNORECASE)
 
 
 class IsmAgentClient:
@@ -1100,39 +1124,40 @@ class IsmAgentClient:
 			source=source,
 		)
 
-	def sync_action_item_state(
+	def get_open_signals(
 		self,
-		dedup_key: str,
-		action: str,
-		snooze_minutes: Optional[int] = None,
-		title: Optional[str] = None,
-		notes: Optional[str] = None,
-		reference_doctype: Optional[str] = None,
-		reference_name: Optional[str] = None,
+		date: str | None = None,
+		limit: int = 200,
 		include_summary: bool = False,
 	) -> dict[str, Any]:
-		"""Snooze, dismiss, or reopen a deduplicated Shop Action Item across managers."""
+		"""Fetch unified open ERP derived signals, outbox items, and closed parent keys."""
 		return self._call_agent(
-			"sync_action_item_state",
+			"get_open_signals",
 			include_summary=include_summary,
-			dedup_key=dedup_key,
-			action=action,
-			snooze_minutes=snooze_minutes,
-			title=title,
-			notes=notes,
-			reference_doctype=reference_doctype,
-			reference_name=reference_name,
+			date=date,
+			limit=limit,
 		)
 
 	def get_cockpit_snapshot(
 		self,
-		date: Optional[str] = None,
+		date: str | None = None,
 		include_summary: bool = False,
 	) -> dict[str, Any]:
 		"""Fetch batched shop monitoring snapshot, capacities, overlays, and cached scores."""
 		return self._call_agent(
 			"get_cockpit_snapshot",
 			include_summary=include_summary,
+			date=date,
+		)
+
+	def get_cockpit_dashboard(
+		self,
+		date: str | None = None,
+	) -> dict[str, Any]:
+		"""Fetch Frappe-computed Monitoring Cockpit dashboard gauges and swimlane telemetry."""
+		return self._call_board(
+			"get_cockpit_dashboard",
+			retryable=True,
 			date=date,
 		)
 
@@ -1190,6 +1215,29 @@ class IsmAgentClient:
 			resolution_notes=resolution_notes,
 		)
 
+	def dismiss_shop_action_item(
+		self,
+		action_item: str,
+		reason: str | None = None,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Mark a Shop Action Item as Dismissed, falling back to resolve if endpoint is absent."""
+		try:
+			return self._call_agent(
+				"dismiss_shop_action_item",
+				include_summary=include_summary,
+				action_item=action_item,
+				reason=reason,
+			)
+		except IsmApiError as exc:
+			if _is_missing_method_error(exc):
+				return self.resolve_shop_action_item(
+					action_item=action_item,
+					resolution_notes=reason or "Dismissed",
+					include_summary=include_summary,
+				)
+			raise
+
 	def _call_board(
 		self,
 		endpoint: str,
@@ -1202,24 +1250,46 @@ class IsmAgentClient:
 
 	# --- Shop Board OS Methods ---
 
-	def get_action_cards_context(
+	def build_board_media_url(self, event_name: str, file_ref: str) -> str:
+		"""Build the authenticated Frappe board media download URL for an event attachment."""
+		qs = urllib.parse.urlencode({"event_name": str(event_name), "file_ref": str(file_ref)})
+		return f"{self.config.base_url}/api/method/ism.api.board.get_media?{qs}"
+
+	def download_board_media(
 		self,
-		action_items: Optional[list[str] | str] = None,
-		repair_order: Optional[str] = None,
-		status: str = "Open",
-		include_events_limit: int = 20,
-		limit: Optional[int] = None,
-	) -> dict[str, Any]:
-		"""Fetch Shop Board action card context bundle for one or more action items or a Repair Order."""
-		return self._call_board(
-			"get_action_cards_context",
-			retryable=True,
-			action_items=action_items,
-			repair_order=repair_order,
-			status=status,
-			include_events_limit=include_events_limit,
-			limit=limit,
+		event_name: str,
+		file_ref: str,
+		dest_dir: str | Path,
+		*,
+		filename: str | None = None,
+		content_type: str | None = None,
+	) -> Path:
+		"""Download a Shop Board media attachment over authenticated HTTP into ``dest_dir``."""
+		url = self.build_board_media_url(event_name, file_ref)
+		raw_bytes, headers = self._tx.request_bytes(url, "GET", retryable=True)
+		safe_name = _resolve_safe_media_filename(
+			filename=filename,
+			file_ref=file_ref,
+			content_disposition=headers.get("content-disposition"),
+			content_type=content_type or headers.get("content-type"),
 		)
+		out_dir = Path(dest_dir).expanduser().resolve()
+		out_dir.mkdir(parents=True, exist_ok=True)
+		target_path = out_dir / safe_name
+		fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_name}.", suffix=".tmp", dir=str(out_dir))
+		tmp_path = Path(tmp_name)
+		try:
+			with os.fdopen(fd, "wb") as fh:
+				fh.write(raw_bytes)
+				fh.flush()
+			os.replace(tmp_path, target_path)
+		except Exception:
+			try:
+				tmp_path.unlink(missing_ok=True)
+			except OSError:
+				pass
+			raise
+		return target_path
 
 	def list_board_threads(
 		self,
@@ -1389,3 +1459,44 @@ class IsmAgentClient:
 
 def _drop_none(data: dict[str, Any]) -> dict[str, Any]:
 	return {k: v for k, v in data.items() if v is not None}
+
+
+def _is_missing_method_error(exc: IsmApiError) -> bool:
+	if exc.status_code == 404:
+		return True
+	msg = f"{exc} {exc.details or ''}".lower()
+	return any(
+		token in msg
+		for token in (
+			"has no attribute",
+			"not whitelisted",
+			"method not found",
+			"does not exist",
+		)
+	)
+
+
+def _resolve_safe_media_filename(
+	*,
+	filename: str | None,
+	file_ref: str,
+	content_disposition: str | None,
+	content_type: str | None,
+) -> str:
+	candidate = (filename or "").strip()
+	if not candidate and content_disposition:
+		match = _CONTENT_DISPOSITION_RE.search(content_disposition)
+		if match:
+			candidate = urllib.parse.unquote(match.group(1)).strip()
+	if not candidate:
+		parsed_ref = urllib.parse.urlsplit(str(file_ref or "")).path
+		candidate = Path(parsed_ref).name
+	candidate = Path(candidate.replace("\\", "/")).name
+	sanitized = _SAFE_FILENAME_RE.sub("_", candidate).strip("._")
+	if not sanitized:
+		sanitized = "media"
+	if "." not in sanitized:
+		mime = str(content_type or "").split(";", 1)[0].strip().lower()
+		ext = _CONTENT_TYPE_EXT_MAP.get(mime) or (mimetypes.guess_extension(mime) if mime else None) or ".bin"
+		sanitized = f"{sanitized}{ext}"
+	return sanitized[:160]

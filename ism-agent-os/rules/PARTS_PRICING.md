@@ -6,7 +6,7 @@ This document defines the preliminary baseline for parts pricing in `ism-agent-o
 
 - **Anchor to Tesla Canada OEM retail**: Price parts at a discount below Tesla's Canada OEM price (`CAD`) rather than marking up from purchase cost.
 - **Protect low-dollar and high-cost parts**: Never sell a part at a loss or razor-thin margin when Tesla's retail price is low or our purchase cost is high.
-- **Keep comparison internal**: Tesla OEM reference prices, cost floors, margins, and warnings are shown only in CLI JSON and `### ISM Pre-Dispatch Summary` blocks—never on customer-facing quote or invoice descriptions.
+- **Keep comparison internal**: Tesla OEM reference prices, cost floors, margins, and warnings belong strictly in CLI JSON, internal Paperclip sub-issue payloads/comments, or Inbox escalation cards—never on customer-facing quote/invoice descriptions or `comms-actor` payloads.
 
 ## 2. Preliminary Baseline Rules
 
@@ -62,4 +62,4 @@ This document defines the preliminary baseline for parts pricing in `ism-agent-o
    - Confirm the page region is Canada (`en-CA`, `CAD`).
    - Verify vehicle model and generation compatibility (name searches often match multiple models).
    - Resolve superseded part numbers when the original number no longer appears in Tesla's catalog.
-4. **Calculate & dispatch**: Run `python -m tools.cli --json price-part ...` (or `ingest-parts` with a `tesla_oem_price` column) and surface the internal breakdown in `### ISM Pre-Dispatch Summary` before dispatching writes.
+4. **Calculate & dispatch**: Run `python -m tools.cli --json price-part ...` (or `ingest-parts` with a `tesla_oem_price` column) inside `parts-actor`, keeping the internal breakdown strictly inside internal Paperclip payloads or Inbox escalation cards.
