@@ -637,3 +637,79 @@ class TestBillingAndDeposits(ISMTestCase):
 		post_map = {b["bin_location"]: b["qty"] for b in post["bins"]}
 		self.assertEqual(post_map[bin_short], 1.0)
 		self.assertEqual(post_map[bin_full], 2.0)
+
+	def test_locking_reads_for_deposits_and_recompute_use_party_index_and_share_locks(self):
+		"""CH-1058: deposit queries and payment-state recomputation use LOCK IN SHARE MODE with party filter."""
+		from unittest.mock import patch
+
+		from ism.ism.doctype.repair_order.billing import (
+			_get_ro_deposit_payment_entries,
+			_recompute_ro_payment_state,
+		)
+
+		ro = self._create_approved_ro(
+			services=[
+				{
+					"service_title": "Locking Read Billing Check",
+					"status": "Approved",
+					"labor_hours": 2.0,
+					"labor_rate": 100.0,
+				}
+			]
+		)
+
+		# Record a deposit and verify locking_read=True uses LOCK IN SHARE MODE + party = %s
+		dep_res = ro.record_deposit(amount=75.0, payment_method="Cash")
+		self.track("Payment Entry", dep_res["payment_entry"])
+
+		executed_sql: list[tuple[str, object]] = []
+		real_sql = frappe.db.sql
+
+		def _recording_sql(query, values=(), *args, **kwargs):
+			executed_sql.append((str(query), values))
+			return real_sql(query, values, *args, **kwargs)
+
+		with patch("frappe.db.sql", side_effect=_recording_sql):
+			locked_pes = _get_ro_deposit_payment_entries(
+				ro.name,
+				customer=ro.customer,
+				only_unallocated=True,
+				locking_read=True,
+			)
+		self.assertEqual(len(locked_pes), 1)
+		self.assertEqual(locked_pes[0]["name"], dep_res["payment_entry"])
+		pe_lock_queries = [q for q, _v in executed_sql if "`tabPayment Entry`" in q and "LOCK IN SHARE MODE" in q]
+		self.assertEqual(len(pe_lock_queries), 1)
+		self.assertIn("party = %s", pe_lock_queries[0])
+
+		# Complete checkout to produce a submitted Sales Invoice + Payment Entry Reference
+		chk = ro.process_payment_and_release(payment_method="Cash", odometer_out=40100)
+		self.track("Sales Invoice", chk["sales_invoice"])
+		for pe_name in chk.get("payment_entries") or []:
+			self.track("Payment Entry", pe_name)
+
+		# Recompute payment state and verify LOCK IN SHARE MODE on Payment Entry, Sales Invoice, and PE Reference
+		executed_sql.clear()
+		with patch("frappe.db.sql", side_effect=_recording_sql):
+			_recompute_ro_payment_state(ro.name)
+
+		has_pe_lock = any(
+			"`tabPayment Entry`" in q and "party = %s" in q and "LOCK IN SHARE MODE" in q
+			for q, _v in executed_sql
+		)
+		has_si_lock = any(
+			"`tabSales Invoice`" in q and "LOCK IN SHARE MODE" in q
+			for q, _v in executed_sql
+		)
+		has_per_lock = any(
+			"`tabPayment Entry Reference`" in q and "LOCK IN SHARE MODE" in q
+			for q, _v in executed_sql
+		)
+		self.assertTrue(has_pe_lock, "Expected LOCK IN SHARE MODE on tabPayment Entry with party = %s")
+		self.assertTrue(has_si_lock, "Expected LOCK IN SHARE MODE on tabSales Invoice")
+		self.assertTrue(has_per_lock, "Expected LOCK IN SHARE MODE on tabPayment Entry Reference")
+
+		ro.reload()
+		self.assertEqual(flt(ro.deposit_amount, 2), 75.0)
+		self.assertEqual(flt(ro.outstanding_amount, 2), 0.0)
+		self.assertEqual(ro.payment_status, "Paid")

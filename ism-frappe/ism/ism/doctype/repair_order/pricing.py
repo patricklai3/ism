@@ -90,7 +90,7 @@ def _expand_package_parts(
 	fallback_to_standard_rate: bool = True,
 ) -> tuple[List[Dict[str, Any]], float]:
 	"""Expand Service Package items matching target_side into normalized RO part dicts."""
-	parts_list: List[Dict[str, Any]] = []
+	parts_list: list[dict[str, Any]] = []
 	parts_total = 0.0
 	for row in getattr(pkg, "items", None) or []:
 		row_side = getattr(row, "side", None) or "Both"
@@ -677,31 +677,63 @@ def add_supplement_to_ro(
 	rate = flt(labor_rate) if (labor_rate is not None and str(labor_rate).strip() != "") else _get_default_labor_rate()
 	labor_amount = flt(hours * rate, 2)
 
-	parts_list: List[Dict[str, Any]] = []
+	parts_list: list[dict[str, Any]] = []
 	parts_total = 0.0
-	if parts:
+	if parts is not None and parts != "":
 		if isinstance(parts, str):
-			parts = json.loads(parts)
+			stripped_parts = parts.strip()
+			if not stripped_parts:
+				parts = []
+			else:
+				try:
+					parts = json.loads(stripped_parts)
+				except json.JSONDecodeError:
+					frappe.throw(_("Invalid parts JSON payload."), frappe.ValidationError)
+		if not isinstance(parts, list):
+			frappe.throw(_("Parts payload must be a JSON list of part objects."), frappe.ValidationError)
+		for p in parts:
+			if not isinstance(p, dict):
+				frappe.throw(_("Each part entry must be a JSON object."), frappe.ValidationError)
+
 		default_wh = get_default_warehouse(ro.company)
-		item_codes = [p.get("item_code") for p in parts if isinstance(p, dict) and p.get("item_code")]
-		wh_names = [p.get("warehouse") for p in parts if isinstance(p, dict) and p.get("warehouse")]
+		item_codes = list(
+			dict.fromkeys(
+				str(p.get("item_code") or "").strip()
+				for p in parts
+				if str(p.get("item_code") or "").strip()
+			)
+		)
+		wh_names = list(
+			dict.fromkeys(
+				str(p.get("warehouse") or "").strip()
+				for p in parts
+				if str(p.get("warehouse") or "").strip()
+			)
+		)
 		valid_items = (
 			set(frappe.get_all("Item", filters={"name": ["in", item_codes]}, pluck="name"))
 			if item_codes
 			else set()
 		)
+		unknown_items = [code for code in item_codes if code not in valid_items]
+		if unknown_items:
+			frappe.throw(
+				_("Unknown Item Code in supplement parts: {0}").format(", ".join(unknown_items)),
+				frappe.ValidationError,
+			)
 		valid_whs = (
 			set(frappe.get_all("Warehouse", filters={"name": ["in", wh_names]}, pluck="name"))
 			if wh_names
 			else set()
 		)
 		for p in parts:
-			if not isinstance(p, dict):
-				continue
-			item_code = p.get("item_code")
-			if item_code and item_code in valid_items:
+			item_code = str(p.get("item_code") or "").strip()
+			qty = flt(p.get("qty", 1.0)) or 1.0
+			part_wh = str(p.get("warehouse") or "").strip()
+			resolved_wh = part_wh if (part_wh and part_wh in valid_whs) else default_wh
+
+			if item_code:
 				item_doc = frappe.get_cached_doc("Item", item_code)
-				qty = flt(p.get("qty", 1.0)) or 1.0
 				raw_source = p.get("part_source") or getattr(item_doc, "part_source", "") or ""
 				if _is_customer_supplied_part(raw_source):
 					part_source = "Customer Supplied"
@@ -710,19 +742,49 @@ def add_supplement_to_ro(
 				else:
 					part_source = raw_source
 					raw_rate = p.get("rate")
-					part_rate = flt(raw_rate) if raw_rate is not None else flt(item_doc.standard_rate or 0.0)
+					part_rate = (
+						flt(raw_rate)
+						if (raw_rate is not None and str(raw_rate).strip() != "")
+						else flt(item_doc.standard_rate or 0.0)
+					)
 					amt = flt(qty * part_rate, 2)
-				parts_total += amt
-				part_wh = p.get("warehouse")
+				parts_total = flt(parts_total + amt, 2)
 				parts_list.append({
 					"item_code": item_code,
 					"item_name": item_doc.item_name,
 					"part_source": part_source,
 					"qty": qty,
-					"uom": getattr(item_doc, "stock_uom", "Nos"),
+					"uom": str(p.get("uom") or "").strip() or getattr(item_doc, "stock_uom", "Nos") or "Nos",
 					"rate": part_rate,
 					"amount": amt,
-					"warehouse": part_wh if (part_wh and part_wh in valid_whs) else default_wh,
+					"warehouse": resolved_wh,
+				})
+			else:
+				item_name = str(p.get("item_name") or p.get("description") or "").strip()
+				if not item_name:
+					frappe.throw(
+						_("Supplement part without an Item Code must specify an item_name."),
+						frappe.ValidationError,
+					)
+				raw_source = p.get("part_source") or ""
+				if _is_customer_supplied_part(raw_source):
+					part_source = "Customer Supplied"
+					part_rate = 0.0
+					amt = 0.0
+				else:
+					part_source = raw_source
+					part_rate = flt(p.get("rate", 0.0))
+					amt = flt(qty * part_rate, 2)
+				parts_total = flt(parts_total + amt, 2)
+				parts_list.append({
+					"item_code": "",
+					"item_name": item_name,
+					"part_source": part_source,
+					"qty": qty,
+					"uom": str(p.get("uom") or "").strip() or "Nos",
+					"rate": part_rate,
+					"amount": amt,
+					"warehouse": resolved_wh,
 				})
 
 	ro.append("services", {

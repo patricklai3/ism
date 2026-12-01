@@ -316,6 +316,84 @@ def authorize_ro_for_portal(
 	}
 
 
+def _fetch_locked_ro_child_tables(ro_name: str, locked_services: list[dict]) -> dict[str, list[dict]]:
+	"""Fetch current-read rows for all Repair Order child tables under LOCK IN SHARE MODE."""
+	locked_approval_logs = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabRepair Order Approval Log`
+		WHERE parent = %s
+		AND parenttype = 'Repair Order'
+		ORDER BY idx ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name,),
+		as_dict=True,
+	)
+	locked_inspection_items = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabVehicle Check-in Item`
+		WHERE parent = %s
+		AND parenttype = 'Repair Order'
+		ORDER BY idx ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name,),
+		as_dict=True,
+	)
+	locked_schedule_entries = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabRepair Order Schedule Entry`
+		WHERE parent = %s
+		AND parenttype = 'Repair Order'
+		ORDER BY idx ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name,),
+		as_dict=True,
+	)
+	locked_time_logs = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabRepair Order Time Log`
+		WHERE parent = %s
+		AND parenttype = 'Repair Order'
+		ORDER BY idx ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name,),
+		as_dict=True,
+	)
+	return {
+		"services": locked_services,
+		"approval_logs": locked_approval_logs,
+		"inspection_items": locked_inspection_items,
+		"schedule_entries": locked_schedule_entries,
+		"time_logs": locked_time_logs,
+	}
+
+
+def _sync_ro_doc_from_current_read(
+	doc,
+	locked_ro: dict,
+	locked_child_tables: dict[str, list[dict]],
+) -> None:
+	"""Hydrate a Repair Order doc with InnoDB current-read rows to avoid stale REPEATABLE READ state."""
+	child_table_fields = {df.fieldname for df in doc.meta.get_table_fields()}
+	for fieldname, value in locked_ro.items():
+		if fieldname not in child_table_fields:
+			setattr(doc, fieldname, value)
+	if "modified" in locked_ro:
+		doc.modified = locked_ro["modified"]
+		doc._original_modified = locked_ro["modified"]
+
+	for fieldname, rows in locked_child_tables.items():
+		if fieldname in child_table_fields:
+			doc.set(fieldname, [dict(row) for row in rows])
+
+
 @frappe.whitelist(allow_guest=True)
 def submit_customer_approval(
 	token: str,
@@ -341,7 +419,7 @@ def submit_customer_approval(
 
 	locked_rows = frappe.db.sql(
 		"""
-		SELECT name
+		SELECT *
 		FROM `tabRepair Order`
 		WHERE approval_token = %s
 		FOR UPDATE
@@ -352,9 +430,40 @@ def submit_customer_approval(
 	if not locked_rows:
 		frappe.throw(_("Repair Order not found for token."))
 
-	doc = frappe.get_doc("Repair Order", locked_rows[0].name)
-	if doc.approval_token_expiry and now_datetime() > get_datetime(doc.approval_token_expiry):
+	locked_ro = locked_rows[0]
+	ro_name = locked_ro["name"]
+
+	assert_ro_mutating_unlocked(locked_ro.get("status"))
+
+	if locked_ro.get("approval_token_expiry") and now_datetime() > get_datetime(
+		locked_ro.get("approval_token_expiry")
+	):
 		frappe.throw(_("Authorization token has expired."))
+
+	locked_services = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabRepair Order Service`
+		WHERE parent = %s
+		AND parenttype = 'Repair Order'
+		ORDER BY idx ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name,),
+		as_dict=True,
+	)
+	has_pending = any(s.get("status") in ("Draft", "Estimating", "Pending Approval") for s in locked_services)
+	if (
+		not has_pending
+		and locked_ro.get("approval_status") in ("Approved", "Partially Approved", "Declined")
+		and (locked_ro.get("signature_image") or locked_ro.get("authorized_at"))
+	):
+		frappe.throw(_("This repair estimate has already been authorized."))
+
+	locked_child_tables = _fetch_locked_ro_child_tables(ro_name, locked_services)
+
+	doc = frappe.get_doc("Repair Order", ro_name)
+	_sync_ro_doc_from_current_read(doc, locked_ro, locked_child_tables)
 
 	if getattr(frappe.local, "request", None):
 		client_ip = getattr(frappe.local, "request_ip", None)

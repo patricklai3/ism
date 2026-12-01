@@ -307,27 +307,81 @@ def _get_ro_deposit_payment_entries(
 	customer: str | None = None,
 	only_unallocated: bool = False,
 	excluded_pe_name: str | None = None,
-) -> List[Dict[str, Any]]:
+	locking_read: bool = False,
+) -> list[dict[str, Any]]:
 	"""Fetch submitted advance deposit Payment Entries tagged for the given Repair Order."""
 	if not ro_name:
 		return []
-	filters: Dict[str, Any] = {
-		"docstatus": 1,
-		"payment_type": "Receive",
-		"party_type": "Customer",
-		"remarks": ["like", f"%{ro_name}%"],
-	}
-	if customer:
-		filters["party"] = customer
-	if only_unallocated:
-		filters["unallocated_amount"] = [">", 0]
 
-	rows = frappe.get_all(
-		"Payment Entry",
-		filters=filters,
-		fields=["name", "paid_amount", "received_amount", "unallocated_amount", "remarks"],
-		order_by="creation asc, name asc",
-	)
+	if locking_read:
+		resolved_customer = customer
+		if not resolved_customer:
+			ro_rows = frappe.db.sql(
+				"""
+				SELECT customer
+				FROM `tabRepair Order`
+				WHERE name = %s
+				LOCK IN SHARE MODE
+				""",
+				(ro_name,),
+				as_dict=True,
+			)
+			resolved_customer = ro_rows[0].get("customer") if ro_rows else None
+		if not resolved_customer:
+			return []
+
+		if only_unallocated:
+			rows = frappe.db.sql(
+				"""
+				SELECT name, paid_amount, received_amount, unallocated_amount, remarks
+				FROM `tabPayment Entry`
+				WHERE docstatus = 1
+				AND payment_type = 'Receive'
+				AND party_type = 'Customer'
+				AND party = %s
+				AND remarks LIKE %s
+				AND unallocated_amount > 0
+				ORDER BY creation ASC, name ASC
+				LOCK IN SHARE MODE
+				""",
+				(resolved_customer, f"%{ro_name}%"),
+				as_dict=True,
+			)
+		else:
+			rows = frappe.db.sql(
+				"""
+				SELECT name, paid_amount, received_amount, unallocated_amount, remarks
+				FROM `tabPayment Entry`
+				WHERE docstatus = 1
+				AND payment_type = 'Receive'
+				AND party_type = 'Customer'
+				AND party = %s
+				AND remarks LIKE %s
+				ORDER BY creation ASC, name ASC
+				LOCK IN SHARE MODE
+				""",
+				(resolved_customer, f"%{ro_name}%"),
+				as_dict=True,
+			)
+	else:
+		filters: dict[str, Any] = {
+			"docstatus": 1,
+			"payment_type": "Receive",
+			"party_type": "Customer",
+			"remarks": ["like", f"%{ro_name}%"],
+		}
+		if customer:
+			filters["party"] = customer
+		if only_unallocated:
+			filters["unallocated_amount"] = [">", 0]
+
+		rows = frappe.get_all(
+			"Payment Entry",
+			filters=filters,
+			fields=["name", "paid_amount", "received_amount", "unallocated_amount", "remarks"],
+			order_by="creation asc, name asc",
+		)
+
 	return [
 		r
 		for r in rows
@@ -447,17 +501,26 @@ def _recompute_ro_payment_state(
 		ro_name,
 		customer=locked.get("customer"),
 		excluded_pe_name=excluded_pe_name,
+		locking_read=True,
 	)
 	total_deposits = flt(sum(flt(pe.get("paid_amount")) for pe in deposit_pes), 2)
 	unallocated_deposits = flt(sum(flt(pe.get("unallocated_amount")) for pe in deposit_pes), 2)
 
-	if si_name and frappe.db.exists("Sales Invoice", si_name):
-		si_meta = frappe.db.get_value(
-			"Sales Invoice",
-			si_name,
-			["grand_total", "docstatus"],
+	si_meta: dict[str, Any] = {}
+	if si_name:
+		si_rows = frappe.db.sql(
+			"""
+			SELECT grand_total, docstatus
+			FROM `tabSales Invoice`
+			WHERE name = %s
+			LOCK IN SHARE MODE
+			""",
+			(si_name,),
 			as_dict=True,
-		) or {}
+		)
+		si_meta = si_rows[0] if si_rows else {}
+
+	if si_meta:
 		if cint(si_meta.get("docstatus")) == 1:
 			ref_rows = frappe.db.sql(
 				"""
@@ -465,9 +528,10 @@ def _recompute_ro_payment_state(
 				FROM `tabPayment Entry Reference` per
 				INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
 				WHERE per.reference_doctype = 'Sales Invoice'
-				  AND per.reference_name = %s
-				  AND pe.docstatus = 1
-				  AND pe.name != %s
+				AND per.reference_name = %s
+				AND pe.docstatus = 1
+				AND pe.name != %s
+				LOCK IN SHARE MODE
 				""",
 				(si_name, excluded_pe_name or ""),
 				as_dict=True,
@@ -591,7 +655,12 @@ def _validate_pre_checkout_stock(ro, approved_services: List[Any], ctx: Dict[str
 
 def _apply_ro_advances_to_invoice(si, ro_name: str, customer: str) -> float:
 	"""Attach only unallocated advance Payment Entries belonging to this Repair Order onto the Sales Invoice."""
-	advance_pes = _get_ro_deposit_payment_entries(ro_name, customer=customer, only_unallocated=True)
+	advance_pes = _get_ro_deposit_payment_entries(
+		ro_name,
+		customer=customer,
+		only_unallocated=True,
+		locking_read=True,
+	)
 	if not advance_pes:
 		return 0.0
 
@@ -701,7 +770,7 @@ def record_ro_deposit(
 		skip_ro_payment_sync=True,
 	)
 
-	deposit_pes = _get_ro_deposit_payment_entries(ro.name, customer=ro.customer)
+	deposit_pes = _get_ro_deposit_payment_entries(ro.name, customer=ro.customer, locking_read=True)
 	total_deposits = flt(sum(flt(p.get("paid_amount")) for p in deposit_pes), 2)
 	ro_grand_total = flt(locked.get("grand_total") if locked else ro.grand_total, 2)
 	paid_amount = total_deposits
@@ -1333,7 +1402,7 @@ def process_ro_payment_and_release(
 	finally:
 		frappe.flags.ism_in_billing_operation = prev_flag
 
-	deposit_pes = _get_ro_deposit_payment_entries(ro.name, customer=ro.customer)
+	deposit_pes = _get_ro_deposit_payment_entries(ro.name, customer=ro.customer, locking_read=True)
 	total_deposits = flt(sum(flt(p.get("paid_amount")) for p in deposit_pes), 2)
 	total_paid = flt(deposit_allocated + created_pe_total, 2)
 	computed_outstanding = max(0.0, flt(invoice_total - total_paid, 2))
