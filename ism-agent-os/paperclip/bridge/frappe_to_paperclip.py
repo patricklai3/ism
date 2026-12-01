@@ -666,6 +666,8 @@ class FrappePaperclipBridge:
 				if not issue_id or self.config.dry_run:
 					continue
 				status = self._get_issue_status_safe(issue_id)
+				if status is not None and isinstance(tracked, dict):
+					tracked["paperclip_status"] = status
 				cur_sig, cur_fp = open_by_key[sig_key]
 				tracked_fp = str(tracked.get("fingerprint") or "")
 
@@ -828,6 +830,7 @@ class FrappePaperclipBridge:
 					"signal_kind": signal_kind,
 					"priority": mapped_priority,
 					"assignee_agent_id": assigned_agent,
+					"paperclip_status": "todo",
 				}
 				active_signals[sig_key] = entry
 				dispatched += 1
@@ -848,6 +851,7 @@ class FrappePaperclipBridge:
 						and ent.get("owner_role") == "car-worker"
 						and ent.get("parent_key") == pkey
 						and ent.get("issue_id")
+						and ent.get("paperclip_status") not in ("done", "cancelled", "deleted")
 					]
 					if not open_car_children:
 						continue
