@@ -1,14 +1,12 @@
-"""Server-side state-aware triage, gauge, and swimlane engine for /cockpit."""
+"""Server-side gauge, capacity, bottleneck, and swimlane engine for /cockpit."""
 
 from __future__ import annotations
 
 from datetime import datetime
-import json
 from typing import Any
 
 import frappe
 
-from ism.ism.doctype.shop_action_item.clearing import CLEARING_CONDITION_DESCRIPTIONS
 from ism.utils.vehicle_display import (
 	build_vehicle_display_dict,
 	get_vehicle_display_map,
@@ -18,7 +16,6 @@ DEAD_LIFT_MINUTES_THRESHOLD = 30
 COLD_QUOTE_MINUTES_THRESHOLD = 120
 SCORE_STALE_HOURS_THRESHOLD = 24
 
-_PRIORITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 _NON_BLOCKING_STATUSES = frozenset({"Cancelled", "No Show", "Completed"})
 
 
@@ -211,9 +208,10 @@ def _thread_enrichment_for_key(
 			"open_action_count": 0,
 		}
 	info = thread_map.get(thread_key) or {}
+	ro_name = thread_key[3:] if thread_key.startswith("RO:") else thread_key
 	return {
 		"thread_key": thread_key,
-		"board_url": f"/board?thread={thread_key}",
+		"board_url": f"/tech?ro={ro_name}&view=board",
 		"board_status": info.get("board_status"),
 		"open_action_count": int(info.get("open_action_count") or 0),
 	}
@@ -227,12 +225,12 @@ def build_cockpit_view(
 	stale_hours: int = SCORE_STALE_HOURS_THRESHOLD,
 	thread_map: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-	"""Compute state-aware Action Queue, 7 cockpit gauges, and coupled Bay/Tech swimlane."""
+	"""Compute 7 cockpit gauges, dual-resource capacity, bottlenecks, and coupled Bay/Tech swimlane."""
 	data = snapshot_envelope.get("data") if "data" in snapshot_envelope else snapshot_envelope
 	if not isinstance(data, dict):
 		data = {}
 	urls = dict(snapshot_envelope.get("urls")) if isinstance(snapshot_envelope.get("urls"), dict) else {}
-	urls.setdefault("board", "/board")
+	urls.setdefault("tech", "/tech")
 	urls.setdefault("cockpit", "/cockpit")
 
 	resolved_threads = _load_shop_board_threads_map() if thread_map is None else thread_map
@@ -261,7 +259,6 @@ def build_cockpit_view(
 	next_open_techs = data.get("next_open_technicians") if isinstance(data.get("next_open_technicians"), list) else []
 	schedule_entries = data.get("schedule_entries") if isinstance(data.get("schedule_entries"), list) else []
 	active_ros = data.get("active_repair_orders") if isinstance(data.get("active_repair_orders"), list) else []
-	raw_action_items = data.get("action_items") if isinstance(data.get("action_items"), list) else []
 	health_snapshots = data.get("health_snapshots") if isinstance(data.get("health_snapshots"), dict) else {}
 	tech_profiles = data.get("technician_profiles") if isinstance(data.get("technician_profiles"), dict) else {}
 
@@ -344,28 +341,7 @@ def build_cockpit_view(
 			fallback=v_name or raw_entry.get("customer") or "",
 		)
 
-	# 1. Sync overlay maps from Shop Action Item records
-	snoozed_keys: dict[str, str] = {}
-	dismissed_keys: set[str] = set()
-	open_synced_items: list[dict[str, Any]] = []
-
-	for row in raw_action_items:
-		if not isinstance(row, dict):
-			continue
-		d_key = str(row.get("dedup_key") or "").strip()
-		status = str(row.get("status") or "")
-		source = str(row.get("source") or "Manual")
-		snooze_raw = row.get("snoozed_until")
-		snooze_dt = _parse_dt(snooze_raw)
-
-		if d_key and snooze_dt and snooze_dt > ref_now:
-			snoozed_keys[d_key] = str(snooze_raw)
-		if d_key and status == "Dismissed":
-			dismissed_keys.add(d_key)
-		if status in ("Open", "In Progress") and source != "Rule Snooze":
-			open_synced_items.append(row)
-
-	# Index today's schedule allocations and RO links
+	# 1. Index today's schedule allocations and RO links
 	today_entries = [
 		e for e in schedule_entries if isinstance(e, dict) and str(e.get("scheduled_date") or "") == target_date
 	]
@@ -374,18 +350,14 @@ def build_cockpit_view(
 	]
 
 	ro_active_bay: dict[str, str] = {}
-	ro_today_booked: set[str] = set()
 	for entry in today_entries:
 		ro_id = entry.get("repair_order")
 		st = str(entry.get("status") or "")
-		if ro_id and st not in ("Cancelled", "No Show"):
-			ro_today_booked.add(str(ro_id))
 		if ro_id and st == "In Progress" and entry.get("service_bay"):
 			ro_active_bay[str(ro_id)] = str(entry["service_bay"])
 
-	# 2. Derive live state-aware action items & gauge facts
-	derived_items: list[dict[str, Any]] = []
-	dead_lift_items_raw: list[dict[str, Any]] = []
+	# 2. Derive live gauge & swimlane telemetry (dead lifts, pending auth, unbilled WIP)
+	dead_lift_stalls: list[int] = []
 	dead_lift_ros: set[str] = set()
 	pending_auth_ros: list[dict[str, Any]] = []
 	unbilled_wip_ros: list[dict[str, Any]] = []
@@ -397,129 +369,12 @@ def build_cockpit_view(
 		if not ro_name:
 			continue
 		ro_status = str(ro.get("status") or "")
-		approval_status = str(ro.get("approval_status") or "")
-		customer = str(ro.get("customer") or "Customer")
-		vehicle_info = ro_vehicle_info_map.get(ro_name) or _resolve_ro_vehicle_info(ro)
-		vehicle = str(vehicle_info.get("display") or ro.get("vehicle") or "Vehicle")
-		vehicle_compact = str(vehicle_info.get("compact_display") or vehicle)
-		vehicle_fields = {
-			"vehicle_display": vehicle,
-			"vehicle_compact_display": vehicle_compact,
-			"vehicle_info": vehicle_info,
-		}
-		desk_url = str(ro.get("desk_url") or "")
-		parts_summary = ro.get("parts_summary") if isinstance(ro.get("parts_summary"), dict) else {}
 		in_bay = (ro.get("vehicle_location") == "In Bay / Being Serviced") or (ro_name in ro_active_bay)
 
-		# Rule 1: Build & Send Quote
-		if ro_status in ("Checked In", "Draft Estimate"):
-			age_min = _minutes_between(ro.get("creation"), ref_now)
-			svc_count = int(ro.get("total_services") or 0)
-			derived_items.append({
-				"id": f"quote_needed:{ro_name}",
-				"dedup_key": f"quote_needed:{ro_name}",
-				"kind": "derived",
-				"rule": "quote_needed",
-				"priority": "High",
-				"title": f"Build & Send Quote — {ro_name}",
-				"subtitle": f"{customer} · {vehicle} · {svc_count} service(s) ({ro_status})",
-				"age_minutes": age_min,
-				"age_display": _format_age(age_min),
-				"reference_doctype": "Repair Order",
-				"reference_name": ro_name,
-				"deep_link": desk_url,
-				"can_snooze": True,
-				"can_dismiss": False,
-				**vehicle_fields,
-			})
-
-		# Rule 2: Follow Up Cold Quote (Pending Authorization)
 		if ro_status == "Pending Authorization":
 			wait_min = _minutes_between(ro.get("approval_sent_at") or ro.get("modified"), ref_now)
 			pending_auth_ros.append({"ro": ro, "wait_minutes": wait_min})
-			if wait_min >= cold_quote_minutes:
-				derived_items.append({
-					"id": f"quote_cold:{ro_name}",
-					"dedup_key": f"quote_cold:{ro_name}",
-					"kind": "derived",
-					"rule": "quote_cold",
-					"priority": "High" if wait_min >= cold_quote_minutes * 2 else "Medium",
-					"title": f"Follow Up Quote — {ro_name}",
-					"subtitle": (
-						f"{customer} · {vehicle} · {_format_cad(ro.get('grand_total'))}"
-						f" waiting {_format_age(wait_min)}"
-					),
-					"age_minutes": wait_min,
-					"age_display": _format_age(wait_min),
-					"reference_doctype": "Repair Order",
-					"reference_name": ro_name,
-					"deep_link": desk_url,
-					"can_snooze": True,
-					"can_dismiss": False,
-					**vehicle_fields,
-				})
 
-		# Rule 3: Order Missing Parts (persistent while uncovered deficit remains)
-		if (
-			approval_status in ("Approved", "Partially Approved")
-			and ro_status not in ("Work Completed", "Billed / Paid", "Closed / Released", "Cancelled")
-			and parts_summary.get("has_uncovered_deficit")
-		):
-			deficits = parts_summary.get("deficit_items") or []
-			uncovered_labels = [
-				f"{d.get('item_code')} ×{float(d.get('uncovered_qty') or 0):g}"
-				for d in deficits
-				if float(d.get("uncovered_qty") or 0) > 0
-			]
-			parts_text = ", ".join(uncovered_labels[:3])
-			if len(uncovered_labels) > 3:
-				parts_text += f" (+{len(uncovered_labels) - 3} more)"
-			age_min = _minutes_between(ro.get("authorized_at") or ro.get("modified"), ref_now)
-			prio = "Critical" if (in_bay or ro_name in ro_today_booked) else "High"
-			derived_items.append({
-				"id": f"parts_deficit:{ro_name}",
-				"dedup_key": f"parts_deficit:{ro_name}",
-				"kind": "derived",
-				"rule": "parts_deficit",
-				"priority": prio,
-				"title": f"Order Missing Parts — {ro_name}",
-				"subtitle": f"{customer} · {vehicle} · Need: {parts_text or 'stock part'}",
-				"age_minutes": age_min,
-				"age_display": _format_age(age_min),
-				"reference_doctype": "Repair Order",
-				"reference_name": ro_name,
-				"deep_link": desk_url,
-				"can_snooze": True,
-				"can_dismiss": False,
-				**vehicle_fields,
-			})
-
-		# Rule 4: Parts Ready — Resume RO
-		if (
-			ro_status == "Waiting on Parts"
-			and parts_summary.get("all_parts_ready")
-			and not int(ro.get("manual_parts_hold") or 0)
-		):
-			age_min = _minutes_between(ro.get("modified"), ref_now)
-			derived_items.append({
-				"id": f"parts_ready:{ro_name}",
-				"dedup_key": f"parts_ready:{ro_name}",
-				"kind": "derived",
-				"rule": "parts_ready",
-				"priority": "High",
-				"title": f"Parts Ready: Resume {ro_name}",
-				"subtitle": f"{customer} · {vehicle} · Stock covers approved parts",
-				"age_minutes": age_min,
-				"age_display": _format_age(age_min),
-				"reference_doctype": "Repair Order",
-				"reference_name": ro_name,
-				"deep_link": desk_url,
-				"can_snooze": True,
-				"can_dismiss": False,
-				**vehicle_fields,
-			})
-
-		# Rule 5: Dead Lift (> 30m in active bay while waiting on parts or approval)
 		if in_bay and ro_status in ("Waiting on Parts", "Pending Authorization"):
 			picked_dt = _parse_dt(ro.get("picked_up_at"))
 			mod_dt = _parse_dt(ro.get("modified"))
@@ -529,174 +384,15 @@ def build_cockpit_view(
 				stall_anchor = picked_dt or mod_dt
 			stalled_min = max(0, int((ref_now - stall_anchor).total_seconds() // 60)) if stall_anchor else 0
 			if stalled_min >= dead_lift_minutes:
-				bay_label = ro_active_bay.get(ro_name) or "Bay"
 				dead_lift_ros.add(ro_name)
-				dl_item = {
-					"id": f"dead_lift:{ro_name}",
-					"dedup_key": f"dead_lift:{ro_name}",
-					"kind": "derived",
-					"rule": "dead_lift",
-					"priority": "Critical",
-					"title": f"Dead Lift ({_format_age(stalled_min)}) — Park {ro_name}",
-					"subtitle": f"{bay_label} blocked · {vehicle} · {ro_status}",
-					"age_minutes": stalled_min,
-					"age_display": _format_age(stalled_min),
-					"reference_doctype": "Repair Order",
-					"reference_name": ro_name,
-					"deep_link": desk_url,
-					"can_snooze": True,
-					"can_dismiss": False,
-					**vehicle_fields,
-				}
-				dead_lift_items_raw.append(dl_item)
-				derived_items.append(dl_item)
+				dead_lift_stalls.append(stalled_min)
 
-		# Rule 6: Schedule Approved RO
-		if (
-			approval_status in ("Approved", "Partially Approved")
-			and ro_status
-			not in (
-				"Authorized - In Progress",
-				"Work Completed",
-				"Billed / Paid",
-				"Closed / Released",
-				"Cancelled",
-			)
-			and int(ro.get("unscheduled_approved_services") or 0) > 0
-			and not ro.get("has_active_or_future_booking")
-		):
-			age_min = _minutes_between(ro.get("authorized_at") or ro.get("modified"), ref_now)
-			unsched = int(ro.get("unscheduled_approved_services") or 0)
-			derived_items.append({
-				"id": f"unscheduled_ro:{ro_name}",
-				"dedup_key": f"unscheduled_ro:{ro_name}",
-				"kind": "derived",
-				"rule": "unscheduled_ro",
-				"priority": "Medium",
-				"title": f"Schedule Approved RO — {ro_name}",
-				"subtitle": f"{customer} · {vehicle} · {unsched} unscheduled service(s)",
-				"age_minutes": age_min,
-				"age_display": _format_age(age_min),
-				"reference_doctype": "Repair Order",
-				"reference_name": ro_name,
-				"deep_link": desk_url,
-				"can_snooze": True,
-				"can_dismiss": False,
-				**vehicle_fields,
-			})
-
-		# Rule 7: Checkout & Release Completed Work
 		if ro_status == "Work Completed":
 			raw_out = ro.get("outstanding_amount")
 			balance = float(raw_out) if raw_out is not None else float(ro.get("grand_total") or 0.0)
 			released = int(ro.get("vehicle_released") or 0)
 			if balance > 0.01 or not released:
 				unbilled_wip_ros.append(ro)
-				age_min = _minutes_between(ro.get("modified"), ref_now)
-				derived_items.append({
-					"id": f"checkout_ready:{ro_name}",
-					"dedup_key": f"checkout_ready:{ro_name}",
-					"kind": "derived",
-					"rule": "checkout_ready",
-					"priority": "Medium",
-					"title": f"Checkout & Release — {ro_name}",
-					"subtitle": f"{customer} · {vehicle} · Balance {_format_cad(balance)}",
-					"age_minutes": age_min,
-					"age_display": _format_age(age_min),
-					"reference_doctype": "Repair Order",
-					"reference_name": ro_name,
-					"deep_link": desk_url,
-					"can_snooze": True,
-					"can_dismiss": False,
-					**vehicle_fields,
-				})
-
-	emitted_derived_keys = {it["dedup_key"] for it in derived_items}
-	all_candidates = list(derived_items)
-
-	# Rule 8: Synced irregularities, Board AI action cards, & manual Shop Action Items
-	for row in open_synced_items:
-		d_key = str(row.get("dedup_key") or "").strip() or f"sai:{row['name']}"
-		if d_key in emitted_derived_keys:
-			continue
-		age_min = _minutes_between(row.get("creation"), ref_now)
-		prio = str(row.get("priority") or "High")
-		if prio not in _PRIORITY_ORDER:
-			prio = "High"
-		ref_dt = row.get("reference_doctype")
-		ref_nm = row.get("reference_name")
-		subtitle = str(row.get("details") or "").strip()
-		if not subtitle:
-			subtitle = f"{row.get('category') or 'General'}" + (f" · {ref_nm}" if ref_nm else "")
-
-		ctype = str(row.get("clearing_condition_type") or "manual").strip() or "manual"
-		clearing_desc = ""
-		raw_cc_json = row.get("clearing_condition_json")
-		if isinstance(raw_cc_json, dict):
-			clearing_desc = str(raw_cc_json.get("description") or "").strip()
-		elif isinstance(raw_cc_json, str) and raw_cc_json.strip():
-			try:
-				parsed_cc = json.loads(raw_cc_json)
-				if isinstance(parsed_cc, dict):
-					clearing_desc = str(parsed_cc.get("description") or "").strip()
-			except Exception:
-				clearing_desc = ""
-		if not clearing_desc:
-			clearing_desc = CLEARING_CONDITION_DESCRIPTIONS.get(ctype, "")
-
-		row_name = str(row.get("name") or "")
-		synced_item: dict[str, Any] = {
-			"id": row_name or d_key,
-			"action_item_name": row_name,
-			"action_item": row_name,
-			"dedup_key": d_key,
-			"kind": "synced",
-			"rule": "synced_action",
-			"source": str(row.get("source") or "Manual"),
-			"board_event": row.get("board_event") or None,
-			"clearing_condition_type": ctype,
-			"clearing_condition_description": clearing_desc,
-			"priority": prio,
-			"title": str(row.get("title") or row_name),
-			"subtitle": subtitle,
-			"age_minutes": age_min,
-			"age_display": _format_age(age_min),
-			"reference_doctype": ref_dt,
-			"reference_name": ref_nm,
-			"deep_link": str(row.get("desk_url") or urls.get("action_items") or ""),
-			"can_snooze": True,
-			"can_dismiss": True,
-		}
-		if ref_dt == "Repair Order" and ref_nm and str(ref_nm) in ro_vehicle_info_map:
-			sv_info = ro_vehicle_info_map[str(ref_nm)]
-			synced_item["vehicle_display"] = sv_info.get("display") or ""
-			synced_item["vehicle_compact_display"] = sv_info.get("compact_display") or ""
-			synced_item["vehicle_info"] = sv_info
-		all_candidates.append(synced_item)
-
-	action_queue: list[dict[str, Any]] = []
-	suppressed_count = 0
-	for item in all_candidates:
-		d_key = item["dedup_key"]
-		if d_key in snoozed_keys:
-			suppressed_count += 1
-			continue
-		if item["kind"] == "synced" and d_key in dismissed_keys:
-			suppressed_count += 1
-			continue
-		t_key = item.get("thread_key")
-		if not t_key and item.get("reference_doctype") == "Repair Order" and item.get("reference_name"):
-			t_key = f"RO:{item['reference_name']}"
-		item.update(_thread_enrichment_for_key(t_key, resolved_threads))
-		action_queue.append(item)
-
-	action_queue.sort(
-		key=lambda it: (
-			_PRIORITY_ORDER.get(it["priority"], 9),
-			-int(it.get("age_minutes") or 0),
-			str(it.get("id") or ""),
-		)
-	)
 
 	# 3. Coupled Dual-Resource Capacity & Today Swimlane (strictly Internal Capacity Start T)
 	if is_viewing_today and op_start <= now_min < op_end:
@@ -867,7 +563,7 @@ def build_cockpit_view(
 			for part in (
 				veh_display,
 				counterpart_label,
-				f"{_minutes_to_clock(p['start_min'])}–{_minutes_to_clock(p['end_min'])}",
+				f"{_minutes_to_clock(p['start_min'])}\u2013{_minutes_to_clock(p['end_min'])}",
 			)
 			if part
 		]
@@ -965,7 +661,7 @@ def build_cockpit_view(
 		break_band = {
 			"left_pct": round(((break_s - op_start) / total_span_min) * 100.0, 2),
 			"width_pct": round(((break_e - break_s) / total_span_min) * 100.0, 2),
-			"label": f"Break {_minutes_to_clock(break_s)}–{_minutes_to_clock(break_e)}",
+			"label": f"Break {_minutes_to_clock(break_s)}\u2013{_minutes_to_clock(break_e)}",
 		}
 
 	now_marker_pct = None
@@ -998,8 +694,8 @@ def build_cockpit_view(
 	)
 	cap_pct = round(max(bay_util_pct, tech_util_pct), 1)
 
-	max_dead_min = max((int(it["age_minutes"]) for it in dead_lift_items_raw), default=0)
-	dead_count = len(dead_lift_items_raw)
+	max_dead_min = max(dead_lift_stalls, default=0)
+	dead_count = len(dead_lift_stalls)
 	dead_grade = "Critical" if dead_count > 0 else "Healthy"
 
 	pending_count = len(pending_auth_ros)
@@ -1267,14 +963,6 @@ def build_cockpit_view(
 		},
 		"gauges": gauges,
 		"supplemental_gauges": supplemental_gauges,
-		"action_queue": action_queue,
-		"action_counts": {
-			"total": len(action_queue),
-			"critical": sum(1 for it in action_queue if it["priority"] == "Critical"),
-			"high": sum(1 for it in action_queue if it["priority"] == "High"),
-			"medium": sum(1 for it in action_queue if it["priority"] == "Medium"),
-			"suppressed": suppressed_count,
-		},
 		"swimlane": swimlane,
 		"ro_rows": active_ro_rows,
 		"urls": urls,
@@ -1282,14 +970,7 @@ def build_cockpit_view(
 
 
 def get_cockpit_view(date: str | None = None) -> dict[str, Any]:
-	"""Run lightweight clearing sweep, fetch live cockpit snapshot, and build the enriched cockpit view."""
-	try:
-		from ism.ism.doctype.shop_action_item.clearing import sweep_open_action_items
-
-		sweep_open_action_items()
-	except Exception:
-		pass
-
+	"""Fetch live cockpit snapshot and build the enriched telemetry & swimlane view."""
 	from ism.api.agent_monitoring import get_cockpit_snapshot
 
 	snapshot = get_cockpit_snapshot(date=date)

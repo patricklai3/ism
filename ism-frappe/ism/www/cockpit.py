@@ -71,12 +71,14 @@ def get_context(context):
 		initial_snapshot = None
 
 	socketio_port = frappe.conf.get("socketio_port")
+	paperclip_url = str(frappe.conf.get("ism_paperclip_url") or "http://localhost:3100").strip()
 	boot_payload = {
 		"csrf_token": frappe.sessions.get_csrf_token(),
 		"user": user,
 		"full_name": full_name,
 		"roles": roles,
 		"initial_date": initial_date,
+		"paperclip_url": paperclip_url,
 		"site_name": getattr(frappe.local, "site", ""),
 		"socketio_port": socketio_port,
 		"realtime": {
@@ -86,13 +88,13 @@ def get_context(context):
 				"ism_board_thread_summary",
 				"ism_board_projection",
 				"ism_board_event",
-				"ism_board_ai_status",
 			],
 		},
 		"initial_snapshot": initial_snapshot,
 	}
 
 	context.title = _("ISM Shop OS — Cockpit")
+	context.paperclip_url = paperclip_url
 	context.user_full_name = full_name
 	context.user_role_label = (
 		"Manager"

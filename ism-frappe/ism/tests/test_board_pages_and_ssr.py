@@ -1,11 +1,10 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""SSR, RBAC, security headers, Socket.IO bundling, and asset manifest tests for /board and /cockpit."""
+"""SSR, RBAC, security headers, Socket.IO bundling, and asset manifest tests for /cockpit and retired /board."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +15,12 @@ from frappe.website.serve import get_response
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
-import ism.www.board as board_page
 import ism.www.cockpit as cockpit_page
 from ism.tests.base import ISMTestCase
 
 
 class TestBoardAndCockpitPagesSSR(ISMTestCase):
-	"""Verify /board and /cockpit SSR controllers, role gates, headers, and vendored Socket.IO assets."""
+	"""Verify /cockpit SSR controller, role gates, headers, Paperclip nav, and retired /board assets."""
 
 	def setUp(self) -> None:
 		super().setUp()
@@ -89,17 +87,8 @@ class TestBoardAndCockpitPagesSSR(ISMTestCase):
 		self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
 		self.assertEqual(headers.get("Cache-Control"), "no-store, private")
 
-	def test_guest_redirects_to_login_on_board_and_cockpit(self) -> None:
+	def test_guest_redirects_to_login_on_cockpit(self) -> None:
 		frappe.set_user("Guest")
-
-		self._attach_request("/board?thread=RO%3ARO-TEST-001")
-		ctx_board = frappe._dict()
-		with self.assertRaises(frappe.Redirect):
-			board_page.get_context(ctx_board)
-		self.assertIn("/login?redirect-to=", frappe.local.flags.redirect_location or "")
-		self.assertIn("%2Fboard", frappe.local.flags.redirect_location or "")
-		self.assertIn("RO-TEST-001", frappe.local.flags.redirect_location or "")
-		self._assert_security_headers(ctx_board.response_headers)
 
 		frappe.local.flags.pop("redirect_location", None)
 		self._attach_request("/cockpit")
@@ -109,45 +98,20 @@ class TestBoardAndCockpitPagesSSR(ISMTestCase):
 		self.assertEqual(frappe.local.flags.redirect_location, "/login?redirect-to=/cockpit")
 		self._assert_security_headers(ctx_cockpit.response_headers)
 
-	def test_unauthorized_user_restricted_on_board_and_redirected_from_cockpit(self) -> None:
+	def test_unauthorized_user_redirected_from_cockpit(self) -> None:
 		non_ism_user = self._create_user_with_roles("board_unauth", ["Guest"])
 		frappe.set_user(non_ism_user)
 
-		self._attach_request("/board")
-		ctx_board = frappe._dict()
-		board_page.get_context(ctx_board)
-		self.assertFalse(ctx_board.authorized)
-		self.assertEqual(ctx_board.actor_role, "UNAUTHORIZED")
-		self.assertFalse(ctx_board.can_access_cockpit)
-		self.assertEqual(ctx_board.boot_json, "{}")
-		self.assertTrue(bool(ctx_board.asset_version))
-		self._assert_security_headers(ctx_board.response_headers)
-
 		self._attach_request("/cockpit")
 		ctx_cockpit = frappe._dict()
 		with self.assertRaises(frappe.Redirect):
 			cockpit_page.get_context(ctx_cockpit)
 		self.assertEqual(frappe.local.flags.redirect_location, "/tech")
 
-	def test_technician_redirected_to_tech_from_board_and_cockpit(self) -> None:
+	def test_technician_redirected_to_tech_from_cockpit(self) -> None:
 		tech_user = self._create_user_with_roles("board_tech_ssr", ["ISM Technician"])
 		frappe.set_user(tech_user)
 
-		self._attach_request("/board")
-		ctx_board = frappe._dict()
-		with self.assertRaises(frappe.Redirect):
-			board_page.get_context(ctx_board)
-		self.assertEqual(frappe.local.flags.redirect_location, "/tech")
-		self._assert_security_headers(ctx_board.response_headers)
-
-		frappe.local.flags.pop("redirect_location", None)
-		self._attach_request("/board?thread=RO%3ARO-TEST-001")
-		ctx_board_deep = frappe._dict()
-		with self.assertRaises(frappe.Redirect):
-			board_page.get_context(ctx_board_deep)
-		self.assertEqual(frappe.local.flags.redirect_location, "/tech?ro=RO-TEST-001&view=board")
-		self._assert_security_headers(ctx_board_deep.response_headers)
-
 		frappe.local.flags.pop("redirect_location", None)
 		self._attach_request("/cockpit")
 		ctx_cockpit = frappe._dict()
@@ -155,47 +119,22 @@ class TestBoardAndCockpitPagesSSR(ISMTestCase):
 			cockpit_page.get_context(ctx_cockpit)
 		self.assertEqual(frappe.local.flags.redirect_location, "/tech")
 
-	def test_manager_and_advisor_live_website_response_headers_assets_and_socketio(self) -> None:
+	def test_manager_and_advisor_live_website_response_headers_assets_and_paperclip_nav(self) -> None:
 		advisor_user = self._create_user_with_roles("board_adv_ssr", ["ISM Service Advisor"])
 		manager_user = self._create_user_with_roles("board_mgr_ssr", ["ISM Manager"])
 
-		# Service Advisor SSR checks for both /board and /cockpit
+		# Service Advisor SSR checks for /cockpit
 		frappe.set_user(advisor_user)
 		self._attach_request("/cockpit")
 		ctx_adv_cockpit = frappe._dict()
 		cockpit_page.get_context(ctx_adv_cockpit)
 		self.assertEqual(ctx_adv_cockpit.user_role_label, "Service Advisor")
 		self.assertTrue(bool(ctx_adv_cockpit.asset_version))
+		self.assertTrue(bool(ctx_adv_cockpit.paperclip_url))
 		self._assert_security_headers(ctx_adv_cockpit.response_headers)
 
-		# Live Frappe HTTP responses as Manager
+		# Live Frappe HTTP response as Manager
 		frappe.set_user(manager_user)
-		self._attach_request("/board")
-		resp_board = get_response("board")
-		self.assertEqual(resp_board.status_code, 200)
-		frappe_app.process_response(resp_board)
-		self._assert_security_headers(resp_board.headers)
-		board_html = resp_board.get_data(as_text=True)
-		self.assertIn('<meta name="referrer" content="no-referrer" />', board_html.split("</head>", 1)[0])
-		self.assertIn("window.ISM_BOARD_BOOT =", board_html)
-		self.assertIn("/assets/ism/board/vendor/socket.io.min.js?v=", board_html)
-		self.assertIn("/assets/ism/board/board.css?v=", board_html)
-		self.assertIn("/assets/ism/board/app.js?v=", board_html)
-		# Active-RO-only UI markers present; legacy singleton channels & intake/AP triggers absent
-		self.assertIn("Action Feed", board_html)
-		self.assertIn("Active ROs", board_html)
-		self.assertIn("Copy Selected for Agent", board_html)
-		for forbidden in (
-			"SHOP:INTAKE",
-			"SHOP:AP_RECEIVING",
-			"SHOP:DISPATCH",
-			"+ Intake",
-			"+ New Intake",
-			"Receive / Vendor Bill",
-			"Shop Channels",
-		):
-			self.assertNotIn(forbidden, board_html)
-
 		self._attach_request("/cockpit")
 		resp_cockpit = get_response("cockpit")
 		self.assertEqual(resp_cockpit.status_code, 200)
@@ -208,9 +147,11 @@ class TestBoardAndCockpitPagesSSR(ISMTestCase):
 		self.assertIn("/assets/ism/board/board.css?v=", cockpit_html)
 		self.assertIn("/assets/ism/cockpit/cockpit.css?v=", cockpit_html)
 		self.assertIn("/assets/ism/cockpit/cockpit.js?v=", cockpit_html)
-		self.assertIn("Action Queue", cockpit_html)
 		self.assertIn("Internal Time (T)", cockpit_html)
+		self.assertIn("Paperclip", cockpit_html)
 		for forbidden in (
+			"cockpit-action-rail",
+			'href="/board"',
 			"SHOP:INTAKE",
 			"SHOP:AP_RECEIVING",
 			"SHOP:DISPATCH",
@@ -221,20 +162,29 @@ class TestBoardAndCockpitPagesSSR(ISMTestCase):
 		):
 			self.assertNotIn(forbidden, cockpit_html)
 
-	def test_board_and_cockpit_public_assets_exist_and_non_empty(self) -> None:
+	def test_retired_board_assets_absent_and_active_assets_non_empty(self) -> None:
 		ism_root = Path(frappe.get_app_path("ism"))
-		required_assets = [
+		retired_assets = [
 			ism_root / "www" / "board.py",
 			ism_root / "www" / "board.html",
+			ism_root / "public" / "board" / "app.js",
+			ism_root / "board" / "ai_providers.py",
+			ism_root / "board" / "orchestrator.py",
+		]
+		for path in retired_assets:
+			self.assertFalse(path.exists(), f"Retired Board asset should be deleted: {path}")
+
+		required_assets = [
 			ism_root / "www" / "cockpit.py",
 			ism_root / "www" / "cockpit.html",
+			ism_root / "www" / "tech.py",
+			ism_root / "www" / "tech.html",
 			ism_root / "public" / "board" / "vendor" / "socket.io.min.js",
 			ism_root / "public" / "board" / "board.css",
 			ism_root / "public" / "board" / "api.js",
 			ism_root / "public" / "board" / "realtime.js",
 			ism_root / "public" / "board" / "capture.js",
 			ism_root / "public" / "board" / "cards.js",
-			ism_root / "public" / "board" / "app.js",
 			ism_root / "public" / "cockpit" / "cockpit.css",
 			ism_root / "public" / "cockpit" / "cockpit.js",
 		]

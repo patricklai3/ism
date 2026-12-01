@@ -20,9 +20,6 @@
 			<a class="shop-os-nav__brand" href="/tech">ISM Shop OS</a>
 			<nav class="shop-os-nav__tabs" aria-label="Shop OS views">
 				<a class="shop-os-nav__tab is-active" href="/tech" aria-current="page">My Jobs</a>
-				{% if can_manage %}
-				<a class="shop-os-nav__tab" href="/board">Board</a>
-				{% endif %}
 				{% if can_access_cockpit %}
 				<a class="shop-os-nav__tab" href="/cockpit">Cockpit</a>
 				{% endif %}
@@ -30,6 +27,9 @@
 		</div>
 		<div class="shop-os-nav__right">
 			<div class="shop-os-nav__shortcuts" aria-label="Quick links">
+				{% if can_manage %}
+				<a class="shop-os-nav__pill" href="{{ (paperclip_url or 'http://localhost:3100') | e }}" target="_blank" rel="noopener">Paperclip</a>
+				{% endif %}
 				<a class="shop-os-nav__pill" href="/app/ism">Desk</a>
 			</div>
 			<div class="shop-os-nav__user" title="{{ user_full_name | e }}">
@@ -77,7 +77,7 @@
 					</button>
 				</div>
 
-				<div class="tech-rail__hint">Assigned approved ROs &amp; diagnostics only</div>
+				<div class="tech-rail__hint">Assigned approved Repair Orders only</div>
 
 				<input
 					type="search"
@@ -93,14 +93,14 @@
 			</div>
 		</aside>
 
-		<!-- RIGHT PANE: Layer 2 (Execution / Diagnostic) OR Layer 3 (Exception Chat Board) -->
+		<!-- RIGHT PANE: Layer 2 (RO Execution) OR Layer 3 (Exception Chat Board) -->
 		<main id="tech-main" class="tech-main">
-			<!-- LAYER 2: RO Execution or Pre-RO Diagnostic Schedule Entry -->
+			<!-- LAYER 2: Approved Repair Order Execution -->
 			<section id="tech-layer-2" class="tech-layer-2" aria-label="Job execution workspace">
 				<div id="tech-l2-empty" class="tech-empty-panel">
 					<div class="tech-empty-panel__card">
 						<h2>Select an Assigned Job</h2>
-						<p>Choose an approved Repair Order or Diagnostic appointment from My Assigned Jobs to begin.</p>
+						<p>Choose an approved Repair Order from My Assigned Jobs to begin.</p>
 					</div>
 				</div>
 
@@ -110,10 +110,7 @@
 					</div>
 				</div>
 
-				<!-- LAYER 2A: Unlinked Diagnostic Schedule Entry -->
-				<div id="tech-se-view" class="tech-detail-scroll is-hidden"></div>
-
-				<!-- LAYER 2B: Approved Repair Order Execution -->
+				<!-- LAYER 2: Approved Repair Order Execution -->
 				<div id="tech-ro-view" class="tech-detail-scroll is-hidden"></div>
 			</section>
 
@@ -148,7 +145,6 @@
 					<div id="tech-timeline-list" class="timeline-list">
 						<div class="timeline-empty">Loading exception board...</div>
 					</div>
-					<div id="tech-ai-status-bar" class="ai-status-bar is-hidden" role="status" aria-live="polite"></div>
 				</section>
 
 				<section id="tech-capture-dock" class="capture-dock" aria-label="Report blocker, missing part, or supplement">

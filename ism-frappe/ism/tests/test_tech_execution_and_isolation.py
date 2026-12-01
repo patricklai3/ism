@@ -11,8 +11,8 @@ import frappe
 from frappe.utils import add_days, nowdate
 from frappe.website.serve import get_response
 from werkzeug.datastructures import FileStorage, ImmutableMultiDict
-from werkzeug.wrappers import Request
 from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
 
 from ism.api import board as board_api
 from ism.api import tech as tech_api
@@ -20,9 +20,8 @@ from ism.board.projections import ensure_thread_for_ro, recompute_thread_project
 from ism.patches.v1_0 import prune_routine_board_system_events
 from ism.permissions import get_realtime_recipients_for_ro
 from ism.portal import pin_vault
-from ism.tests.base import ISMTestCase, TEST_PREFIX
+from ism.tests.base import TEST_PREFIX, ISMTestCase
 from ism.www import tech as tech_page
-
 
 FORBIDDEN_PRICING_KEYS = frozenset({
 	"grand_total",
@@ -325,13 +324,11 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		self.assertFalse(frappe.has_permission("Schedule Entry", "read", doc=se_b_unlinked.name))
 		with self.assertRaises(frappe.PermissionError):
 			frappe.get_doc("Schedule Entry", se_b_unlinked.name).check_permission("read")
-		with self.assertRaises(frappe.PermissionError):
-			tech_api.get_tech_schedule_entry(se_b_unlinked.name)
-		with self.assertRaises(frappe.PermissionError):
-			tech_api.reveal_schedule_entry_pin(se_b_unlinked.name)
+		self.assertFalse(hasattr(tech_api, "get_tech_schedule_entry"))
+		self.assertFalse(hasattr(tech_api, "reveal_schedule_entry_pin"))
 
-	def test_schedule_entry_to_repair_order_superseding(self):
-		"""Unlinked SE shows as SCHEDULE_ENTRY, hides on RO link, and yields to approved RO."""
+	def test_tech_workbench_lists_approved_repair_orders_only(self):
+		"""Pre-RO Schedule Entries and unapproved ROs stay hidden from /tech; approved ROs appear."""
 		tech_user, tech_emp = self._create_user_with_roles("tech_sup", ["ISM Technician"], link_employee=True)
 		customer = self.create_test_customer()
 		vehicle = self.create_test_vehicle(customer=customer.name, model="Model 3", model_year=2022, color="Blue")
@@ -346,33 +343,13 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			notes="Clicking noise on low-speed turn",
 			scheduled_date=add_days(nowdate(), 1),
 		)
-		pin_vault.submit_schedule_entry_pin(se.name, "0192")
-		for sai_name in frappe.get_all(
-			"Shop Action Item",
-			filters={"reference_doctype": "Schedule Entry", "reference_name": se.name},
-			pluck="name",
-		):
-			self.track("Shop Action Item", sai_name)
 
-		# 1. Unlinked SE appears in list_my_jobs(), loads in get_tech_schedule_entry(), and reveals PIN
+		# 1. Unlinked SE never appears in list_my_jobs()
 		frappe.set_user(tech_user)
 		jobs_1 = tech_api.list_my_jobs()
-		se_cards = [j for j in jobs_1["jobs"] if j["kind"] == "SCHEDULE_ENTRY" and j["id"] == se.name]
-		self.assertEqual(len(se_cards), 1)
-		self.assertTrue(se_cards[0]["has_pin"])
-		self.assertEqual(se_cards[0]["waiter_preference"], "Waiter")
+		self.assertEqual(jobs_1["jobs"], [])
 
-		se_detail = tech_api.get_tech_schedule_entry(se.name)
-		self.assertTrue(se_detail["ok"])
-		self.assertEqual(se_detail["schedule_entry"]["name"], se.name)
-		self.assertNotIn("0192", json.dumps(se_detail))
-		self.assertEqual(_find_keys_recursive(se_detail, FORBIDDEN_PRICING_KEYS), [])
-
-		pin_res = tech_api.reveal_schedule_entry_pin(se.name)
-		self.assertTrue(pin_res["available"])
-		self.assertEqual(pin_res["pin"], "0192")
-
-		# 2. Link SE to an unapproved RO -> SE disappears, unapproved RO stays hidden
+		# 2. Link SE to an unapproved RO -> still hidden
 		frappe.set_user("Administrator")
 		ro, _, _ = self._create_ro(
 			status="Pending Authorization",
@@ -389,11 +366,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		self.assertNotIn(se.name, ids_2)
 		self.assertNotIn(ro.name, ids_2)
 
-		se_sup_unapproved = tech_api.get_tech_schedule_entry(se.name)
-		self.assertEqual(se_sup_unapproved["superseded_by_ro"], ro.name)
-		self.assertFalse(se_sup_unapproved["ro_eligible"])
-
-		# 3. Approve RO & set Authorized - In Progress -> RO supersedes SE cleanly
+		# 3. Approve RO & set Authorized - In Progress -> RO appears on /tech
 		frappe.set_user("Administrator")
 		ro.reload()
 		ro.services[0].status = "Approved"
@@ -406,10 +379,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		ids_3 = {j["id"] for j in jobs_3["jobs"]}
 		self.assertNotIn(se.name, ids_3)
 		self.assertIn(ro.name, ids_3)
-
-		se_sup_ready = tech_api.get_tech_schedule_entry(se.name)
-		self.assertEqual(se_sup_ready["superseded_by_ro"], ro.name)
-		self.assertTrue(se_sup_ready["ro_eligible"])
 
 	def test_happy_path_execution_zero_pricing_and_mandatory_odometer(self):
 		"""Test full 4-state lifecycle, zero pricing leak, and mandatory odometer_out on every lot park."""
@@ -498,8 +467,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 
 	def test_exception_only_board_and_prune_patch_idempotency(self):
 		"""Routine Shop Action Items stay out of /board while prune_routine_board_system_events cleans legacy rows."""
-		mgr_user, _ = self._create_user_with_roles("tech_patch_mgr", ["ISM Manager"], link_employee=False)
-		tech_user, tech_emp = self._create_user_with_roles("tech_patch_usr", ["ISM Technician"], link_employee=True)
+		_, tech_emp = self._create_user_with_roles("tech_patch_usr", ["ISM Technician"], link_employee=True)
 		ro, _, _ = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
 		self.create_test_schedule_entry(repair_order=ro.name, assigned_technician=tech_emp, status="Confirmed")
 		tkey = ensure_thread_for_ro(ro.name)
@@ -529,10 +497,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			0,
 		)
 
-		for actor in (mgr_user, tech_user):
-			frappe.set_user(actor)
-			feed = board_api.list_board_action_feed(status="Open", repair_order=ro.name)
-			self.assertEqual(feed["items"], [])
+		self.assertFalse(hasattr(board_api, "list_board_action_feed"))
 
 		# Simulate legacy pre-existing routine STATE_MUTATION event alongside a real TECH capture
 		frappe.set_user("Administrator")
@@ -614,23 +579,25 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		boot_unlinked = json.loads(ctx_unlinked.boot_json)
 		self.assertFalse(boot_unlinked["employee_linked"])
 
-		# 3. /tech?se=<linked_to_eligible_ro> auto-redirects to /tech?ro=<id>
+		# 3. /tech?ro=<id>&view=board boots Layer 3 directly for eligible RO
 		frappe.set_user("Administrator")
 		ro, _, _ = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
-		se = self.create_test_schedule_entry(
+		self.create_test_schedule_entry(
 			repair_order=ro.name,
 			assigned_technician=emp_linked,
 			status="Confirmed",
-			entry_type="Diagnostic",
+			entry_type="Repair",
 		)
 
 		frappe.set_user(tech_linked)
-		frappe.local.flags.pop("redirect_location", None)
-		self._attach_request(f"/tech?se={se.name}")
-		ctx_se = frappe._dict()
-		with self.assertRaises(frappe.Redirect):
-			tech_page.get_context(ctx_se)
-		self.assertEqual(frappe.local.flags.redirect_location, f"/tech?ro={ro.name}")
+		self._attach_request(f"/tech?ro={ro.name}&view=board")
+		ctx_board = frappe._dict()
+		tech_page.get_context(ctx_board)
+		boot_board = json.loads(ctx_board.boot_json)
+		self.assertEqual(boot_board["initial_kind"], "REPAIR_ORDER")
+		self.assertEqual(boot_board["initial_id"], ro.name)
+		self.assertEqual(boot_board["initial_view"], "board")
+		self.assertNotIn('href="/board"', html)
 
 	def test_shop_action_item_isolation_and_standalone_self_service(self):
 		"""Scoped technicians see only assigned RO/SE items and their own standalone Shop Action Items."""
@@ -640,7 +607,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		)
 
 		mgr_email, _ = self._create_user_with_roles("tech_sai_mgr", ["ISM Manager"], link_employee=False)
-		tech_a, emp_a = self._create_user_with_roles("tech_sai_a", ["ISM Technician"], link_employee=True)
+		tech_a, _emp_a = self._create_user_with_roles("tech_sai_a", ["ISM Technician"], link_employee=True)
 		tech_b, emp_b = self._create_user_with_roles("tech_sai_b", ["ISM Technician"], link_employee=True)
 
 		frappe.set_user(mgr_email)
@@ -872,7 +839,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 
 		self.assertEqual(by_code[item_multi.name]["bin_status"], "MULTI_BIN")
 		self.assertEqual(by_code[item_multi.name]["primary_bin"], bin_a)
-		self.assertEqual(by_code[item_multi.name]["bin_display"], f"{bin_a} (×2) · {bin_b} (×1)")
+		self.assertEqual(by_code[item_multi.name]["bin_display"], f"{bin_a} (\u00d72) · {bin_b} (\u00d71)")
 		self.assertEqual(len(by_code[item_multi.name]["bin_locations"]), 2)
 
 		self.assertEqual(by_code[item_default.name]["bin_status"], "DEFAULT_ONLY")
@@ -1018,17 +985,18 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		)
 		self.create_test_schedule_entry(repair_order=active_ro.name, assigned_technician=tech_emp, status="Confirmed", entry_type="Repair")
 		self.create_test_schedule_entry(repair_order=completed_ro.name, assigned_technician=tech_emp, status="Completed", entry_type="Repair")
-		active_se = self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Scheduled", entry_type="Diagnostic")
-		completed_se = self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Completed", entry_type="Diagnostic")
+		self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Scheduled", entry_type="Diagnostic")
+		self.create_test_schedule_entry(repair_order=None, assigned_technician=tech_emp, status="Completed", entry_type="Diagnostic")
 
 		frappe.set_user(tech_user)
+		# Unlinked SEs are excluded; only approved Repair Orders are counted and returned
 		active_res = tech_api.list_my_jobs(include_completed=False, limit=1)
-		self.assertEqual((active_res["active_count"], active_res["completed_count"], len(active_res["jobs"])), (2, 2, 1))
+		self.assertEqual((active_res["active_count"], active_res["completed_count"], len(active_res["jobs"])), (1, 1, 1))
 		active_all = tech_api.list_my_jobs(include_completed=False)
-		self.assertEqual({j["id"] for j in active_all["jobs"]}, {active_ro.name, active_se.name})
+		self.assertEqual({j["id"] for j in active_all["jobs"]}, {active_ro.name})
 		completed_all = tech_api.list_my_jobs(include_completed=True)
-		self.assertEqual({j["id"] for j in completed_all["jobs"]}, {completed_ro.name, completed_se.name})
-		self.assertEqual((completed_all["active_count"], completed_all["completed_count"]), (2, 2))
+		self.assertEqual({j["id"] for j in completed_all["jobs"]}, {completed_ro.name})
+		self.assertEqual((completed_all["active_count"], completed_all["completed_count"]), (1, 1))
 
 	def test_ch625_tech_terminal_ro_write_lock_and_post_methods(self):
 		"""CH-625: repair_order_has_permission blocks tech writes on terminal ROs and tech write endpoints enforce POST + terminal lock."""
@@ -1039,7 +1007,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			tech_api.toggle_service_item,
 			tech_api.drop_off_vehicle,
 			tech_api.update_inspection_item,
-			tech_api.reveal_schedule_entry_pin,
 		):
 			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(fn), ["POST"])
 
@@ -1186,7 +1153,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		)
 
 		tech_user, tech_emp = self._create_user_with_roles("ch629_tech", ["ISM Technician"], link_employee=True)
-		mgr_user, _ = self._create_user_with_roles("ch629_mgr", ["ISM Manager"], link_employee=False)
 
 		active_se = self.create_test_schedule_entry(
 			repair_order=None, assigned_technician=tech_emp, status="Scheduled", entry_type="Diagnostic"
@@ -1215,17 +1181,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			self.assertNotIn(cancelled_se.name, visible_names)
 			self.assertNotIn(noshow_se.name, visible_names)
 
-			self.assertTrue(tech_api.get_tech_schedule_entry(active_se.name)["ok"])
-			with self.assertRaises(frappe.PermissionError):
-				tech_api.get_tech_schedule_entry(cancelled_se.name)
-			with self.assertRaises(frappe.PermissionError):
-				tech_api.get_tech_schedule_entry(noshow_se.name)
-
-			frappe.set_user(mgr_user)
-			with self.assertRaises(frappe.PermissionError):
-				tech_api.get_tech_schedule_entry(cancelled_se.name)
-			with self.assertRaises(frappe.PermissionError):
-				tech_api.get_tech_schedule_entry(noshow_se.name)
+			self.assertEqual(tech_api.list_my_jobs()["jobs"], [])
 		finally:
 			frappe.set_user("Administrator")
 
@@ -1342,7 +1298,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			scheduled_time="08:00:00",
 		)
 
-		se_active = self.create_test_schedule_entry(
+		self.create_test_schedule_entry(
 			repair_order=None,
 			assigned_technician=tech_emp,
 			status="Scheduled",
@@ -1374,25 +1330,20 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		)
 
 		frappe.set_user(tech_user)
+		# Unlinked SEs are excluded; only approved Repair Orders are returned and ordered
 		active_1 = tech_api.list_my_jobs(include_completed=False, limit=1)
-		self.assertEqual((active_1["active_count"], active_1["completed_count"]), (3, 3))
+		self.assertEqual((active_1["active_count"], active_1["completed_count"]), (2, 2))
 		self.assertEqual([j["id"] for j in active_1["jobs"]], [ro_in_bay.name])
 
-		active_2 = tech_api.list_my_jobs(include_completed=False, limit=2)
-		self.assertEqual([j["id"] for j in active_2["jobs"]], [ro_in_bay.name, ro_queued.name])
-
 		active_all = tech_api.list_my_jobs(include_completed=False, limit=10)
-		self.assertEqual([j["id"] for j in active_all["jobs"]], [ro_in_bay.name, ro_queued.name, se_active.name])
+		self.assertEqual([j["id"] for j in active_all["jobs"]], [ro_in_bay.name, ro_queued.name])
 
 		comp_1 = tech_api.list_my_jobs(include_completed=True, limit=1)
-		self.assertEqual((comp_1["active_count"], comp_1["completed_count"]), (3, 3))
+		self.assertEqual((comp_1["active_count"], comp_1["completed_count"]), (2, 2))
 		self.assertEqual([j["id"] for j in comp_1["jobs"]], [ro_new.name])
 
-		comp_2 = tech_api.list_my_jobs(include_completed=True, limit=2)
-		self.assertEqual([j["id"] for j in comp_2["jobs"]], [ro_new.name, se_mid.name])
-
 		comp_all = tech_api.list_my_jobs(include_completed=True, limit=10)
-		self.assertEqual([j["id"] for j in comp_all["jobs"]], [ro_new.name, se_mid.name, ro_old.name])
+		self.assertEqual([j["id"] for j in comp_all["jobs"]], [ro_new.name, ro_old.name])
 
 
 

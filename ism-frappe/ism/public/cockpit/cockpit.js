@@ -1,5 +1,5 @@
 // ISM Shop OS — Executive & Dispatch Cockpit (Vanilla ES Module)
-// Consumes ism.api.board.get_cockpit_dashboard & ism.api.board.sync_cockpit_action.
+// Consumes ism.api.board.get_cockpit_dashboard.
 
 import { initMatrixModals } from "./matrix.js";
 
@@ -8,11 +8,7 @@ const CSRF_TOKEN = String(BOOT.csrf_token || "");
 
 const state = {
   selectedDate: String(BOOT.initial_date || ""),
-  statusTab: "open", // "open" | "snoozed" | "dismissed" | "all"
-  priorityFilter: "ALL", // "ALL" | "Critical" | "High" | "Medium"
   view: BOOT.initial_snapshot && typeof BOOT.initial_snapshot === "object" ? BOOT.initial_snapshot : null,
-  suppressedRecords: [], // Loaded from Shop Action Item resource + session fallback
-  sessionSuppressed: new Map(), // dedup_key -> item metadata
   loading: false,
   lastFetchedAt: 0,
   realtimeMode: "fallback", // "socketio" | "fallback"
@@ -44,18 +40,13 @@ function safeHref(url) {
 
 function buildBoardThreadHref(threadKey, fallbackUrl = "") {
   if (threadKey) {
-    return `/board?thread=${encodeURIComponent(String(threadKey))}`;
-  }
-  const safe = safeHref(fallbackUrl);
-  if (safe && safe.startsWith("/board?thread=")) {
-    const rawKey = safe.slice("/board?thread=".length);
-    try {
-      return `/board?thread=${encodeURIComponent(decodeURIComponent(rawKey))}`;
-    } catch {
-      return safe;
+    const raw = String(threadKey);
+    const roName = raw.startsWith("RO:") ? raw.slice(3) : raw;
+    if (roName) {
+      return `/tech?ro=${encodeURIComponent(roName)}&view=board`;
     }
   }
-  return safe;
+  return safeHref(fallbackUrl);
 }
 
 function getLocalIsoDate(dateObj = new Date()) {
@@ -221,101 +212,6 @@ async function apiPost(methodPath, body = {}) {
   return json && json.message !== undefined ? json.message : json;
 }
 
-async function fetchSuppressedActionItems() {
-  try {
-    const fields = JSON.stringify([
-      "name",
-      "dedup_key",
-      "title",
-      "status",
-      "priority",
-      "category",
-      "source",
-      "snoozed_until",
-      "reference_doctype",
-      "reference_name",
-      "details",
-      "resolution_notes",
-      "modified",
-    ]);
-    const url =
-      `/api/resource/Shop%20Action%20Item?fields=${encodeURIComponent(fields)}` +
-      `&limit_page_length=100&order_by=${encodeURIComponent("modified desc")}`;
-    const resp = await fetch(url, {
-      method: "GET",
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
-    if (!resp.ok) return;
-    const json = await resp.json().catch(() => ({}));
-    const rows = Array.isArray(json.data) ? json.data : [];
-    state.suppressedRecords = rows;
-  } catch {
-    // Graceful fallback: keep sessionSuppressed map
-  }
-}
-
-function getCategorizedQueueItems() {
-  const view = state.view || {};
-  const openItems = Array.isArray(view.action_queue) ? view.action_queue : [];
-  const refNow = parseServerDate(view.server_now) || new Date();
-
-  const snoozedMap = new Map();
-  const dismissedMap = new Map();
-
-  for (const row of state.suppressedRecords) {
-    if (!row || typeof row !== "object") continue;
-    const key = String(row.dedup_key || "").trim() || `sai:${row.name}`;
-    const status = String(row.status || "");
-    const snoozeDt = parseServerDate(row.snoozed_until);
-    const roRef = row.reference_doctype === "Repair Order" ? row.reference_name : null;
-    const normalized = {
-      id: String(row.name || key),
-      dedup_key: key,
-      title: String(row.title || key),
-      subtitle: String(row.details || row.resolution_notes || row.category || ""),
-      priority: String(row.priority || "Medium"),
-      rule: "synced_action",
-      reference_doctype: row.reference_doctype || null,
-      reference_name: row.reference_name || null,
-      thread_key: roRef ? `RO:${roRef}` : null,
-      board_url: roRef ? `/board?thread=${encodeURIComponent(`RO:${roRef}`)}` : null,
-      snoozed_until: row.snoozed_until || null,
-      status,
-    };
-
-    if (status === "Dismissed") {
-      dismissedMap.set(key, { ...normalized, queue_bucket: "dismissed" });
-    } else if (snoozeDt && snoozeDt.getTime() > refNow.getTime()) {
-      snoozedMap.set(key, { ...normalized, queue_bucket: "snoozed" });
-    }
-  }
-
-  for (const [key, item] of state.sessionSuppressed.entries()) {
-    if (item.queue_bucket === "dismissed" && !dismissedMap.has(key)) {
-      dismissedMap.set(key, item);
-    } else if (item.queue_bucket === "snoozed" && !snoozedMap.has(key)) {
-      const snoozeDt = parseServerDate(item.snoozed_until);
-      if (!snoozeDt || snoozeDt.getTime() > refNow.getTime()) {
-        snoozedMap.set(key, item);
-      }
-    }
-  }
-
-  const openKeys = new Set(openItems.map((it) => it.dedup_key));
-  for (const key of openKeys) {
-    snoozedMap.delete(key);
-    dismissedMap.delete(key);
-    state.sessionSuppressed.delete(key);
-  }
-
-  return {
-    open: openItems.map((it) => ({ ...it, queue_bucket: "open" })),
-    snoozed: Array.from(snoozedMap.values()),
-    dismissed: Array.from(dismissedMap.values()),
-  };
-}
-
 function renderToolbar(view) {
   const cap = (view && view.capacity) || {};
   const bn = String(cap.bottleneck || "Balanced");
@@ -421,209 +317,6 @@ function renderGauges(view) {
       );
     })
     .join("");
-}
-
-function renderActionCard(it) {
-  const bucket = it.queue_bucket || "open";
-  const isSuppressed = bucket !== "open";
-  const threadKey =
-    it.thread_key ||
-    (it.reference_doctype === "Repair Order" && it.reference_name
-      ? `RO:${it.reference_name}`
-      : null);
-  const boardHref = buildBoardThreadHref(threadKey, it.board_url || "");
-  const deskHref = safeHref(it.deep_link);
-  const showDeskLink = deskHref && !deskHref.startsWith("/board");
-
-  const openActions = Number(it.open_action_count || 0);
-  const actId =
-    it.action_item ||
-    (typeof it.name === "string" && it.name.startsWith("ACT-") ? it.name : "");
-  const roName =
-    it.repair_order ||
-    (it.reference_doctype === "Repair Order" && it.reference_name ? it.reference_name : "");
-  const clearingHint = it.clearing_condition_description || it.clearing_condition || "";
-
-  const boardBadges = [
-    actId ? `<span class="cockpit-pill cockpit-pill--sky">${esc(actId)}</span>` : "",
-    it.source === "Board AI"
-      ? `<span class="cockpit-pill cockpit-pill--amber">Board AI</span>`
-      : "",
-    boardStatusPill(it.board_status),
-    openActions > 0
-      ? `<span class="cockpit-pill cockpit-pill--amber">${openActions} Action${openActions > 1 ? "s" : ""}</span>`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
-
-  const copyBtnHtml = actId
-    ? `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--subtle js-copy-agent-btn" ` +
-      `data-act-id="${esc(actId)}" data-ro="${esc(roName)}" data-title="${esc(it.title || "")}">Copy for Agent</button>`
-    : "";
-
-  let actionsHtml = "";
-  if (isSuppressed) {
-    actionsHtml =
-      copyBtnHtml +
-      `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--reopen js-sync-btn" ` +
-      `data-action="reopen" data-key="${esc(it.dedup_key)}" data-title="${esc(it.title)}">Reopen</button>`;
-  } else {
-    const snoozeBtns =
-      it.can_snooze !== false
-        ? `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--subtle js-sync-btn" ` +
-          `data-action="snooze" data-minutes="60" data-key="${esc(it.dedup_key)}" data-title="${esc(it.title)}">Snooze 1h</button>` +
-          `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--subtle js-sync-btn" ` +
-          `data-action="snooze" data-minutes="240" data-key="${esc(it.dedup_key)}" data-title="${esc(it.title)}">4h</button>`
-        : "";
-    const dismissBtn = it.can_dismiss
-      ? `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--subtle cockpit-btn--danger js-sync-btn" ` +
-        `data-action="dismiss" data-key="${esc(it.dedup_key)}" data-title="${esc(it.title)}">Dismiss</button>`
-      : "";
-    actionsHtml = copyBtnHtml + snoozeBtns + dismissBtn;
-  }
-
-  const stateBadge =
-    bucket === "snoozed"
-      ? `<span class="cockpit-pill cockpit-pill--amber">Snoozed${it.snoozed_until ? ` · ${esc(formatClock(it.snoozed_until))}` : ""}</span>`
-      : bucket === "dismissed"
-        ? `<span class="cockpit-pill cockpit-pill--muted">Dismissed</span>`
-        : `<span class="cockpit-pill ${priorityPillClass(it.priority)}">${esc(it.priority || "Medium")}</span>` +
-          `<span class="cockpit-pill">${esc(ruleBadgeLabel(it.rule))}</span>`;
-
-  const cardClass = isSuppressed
-    ? "cockpit-action-card cockpit-action-card--suppressed"
-    : `cockpit-action-card cockpit-action-card--${esc(it.priority || "Medium")}`;
-
-  const vehHtml =
-    it.vehicle_info && window.ISMVehicleDisplay
-      ? window.ISMVehicleDisplay.renderHtml(it.vehicle_info, {
-          showVin: true,
-          fallback: "",
-        })
-      : "";
-  const vehText =
-    it.vehicle_info && window.ISMVehicleDisplay
-      ? window.ISMVehicleDisplay.formatText(it.vehicle_info, { fallback: "" })
-      : "";
-  const showSubtitle =
-    Boolean(it.subtitle) && (!vehText || String(it.subtitle).trim() !== vehText);
-
-  return (
-    `<article class="${cardClass}">` +
-    `<div class="cockpit-card-top">` +
-    `<div class="cockpit-card-badges">${stateBadge}</div>` +
-    `<span class="cockpit-card-age">${esc(it.age_display || "")}</span>` +
-    `</div>` +
-    `<div class="cockpit-card-title">${esc(it.title || it.dedup_key || "Action Item")}</div>` +
-    (vehHtml ? `<div class="cockpit-card-vehicle">${vehHtml}</div>` : "") +
-    (showSubtitle ? `<div class="cockpit-card-sub">${esc(it.subtitle)}</div>` : "") +
-    (clearingHint ? `<div class="cockpit-card-sub">Auto-clears: ${esc(clearingHint)}</div>` : "") +
-    (boardBadges ? `<div class="cockpit-card-board-meta">${boardBadges}</div>` : "") +
-    `<div class="cockpit-card-foot">` +
-    `<div class="cockpit-card-links">` +
-    (boardHref
-      ? `<a class="cockpit-thread-link" href="${esc(boardHref)}">Open Thread &rarr;</a>`
-      : "") +
-    (showDeskLink
-      ? `<a class="cockpit-desk-link" href="${esc(deskHref)}" target="_blank" rel="noopener noreferrer">Desk ↗</a>`
-      : "") +
-    `</div>` +
-    `<div class="cockpit-card-actions">${actionsHtml}</div>` +
-    `</div>` +
-    `</article>`
-  );
-}
-
-function renderActionQueue(view) {
-  const listEl = document.getElementById("actionQueueList");
-  const countPill = document.getElementById("queueCountPill");
-  const suppPill = document.getElementById("suppressedPill");
-  const prioRow = document.getElementById("priorityFilters");
-  if (!listEl) return;
-
-  const counts = (view && view.action_counts) || {};
-  const buckets = getCategorizedQueueItems();
-
-  const allCount = buckets.open.length + buckets.snoozed.length + buckets.dismissed.length;
-  const tabCounts = {
-    open: buckets.open.length,
-    snoozed: buckets.snoozed.length,
-    dismissed: buckets.dismissed.length,
-    all: allCount,
-  };
-  document.querySelectorAll("[data-count-for]").forEach((el) => {
-    const key = el.getAttribute("data-count-for");
-    if (key && key in tabCounts) {
-      el.textContent = String(tabCounts[key]);
-    }
-  });
-
-  if (countPill) {
-    const openTotal = Number(counts.total ?? buckets.open.length);
-    countPill.textContent = String(openTotal);
-    countPill.className =
-      "cockpit-pill " +
-      ((counts.critical || 0) > 0
-        ? "cockpit-pill--red"
-        : openTotal > 0
-          ? "cockpit-pill--amber"
-          : "cockpit-pill--green");
-  }
-
-  if (suppPill) {
-    const suppressedTotal = Math.max(
-      Number(counts.suppressed || 0),
-      buckets.snoozed.length + buckets.dismissed.length
-    );
-    if (suppressedTotal > 0) {
-      suppPill.style.display = "inline-flex";
-      suppPill.textContent = `${suppressedTotal} snoozed/dismissed`;
-    } else {
-      suppPill.style.display = "none";
-    }
-  }
-
-  if (prioRow) {
-    prioRow.style.display =
-      state.statusTab === "open" || state.statusTab === "all" ? "flex" : "none";
-  }
-
-  let items = [];
-  if (state.statusTab === "open") {
-    items = buckets.open;
-  } else if (state.statusTab === "snoozed") {
-    items = buckets.snoozed;
-  } else if (state.statusTab === "dismissed") {
-    items = buckets.dismissed;
-  } else {
-    items = [...buckets.open, ...buckets.snoozed, ...buckets.dismissed];
-  }
-
-  if (
-    (state.statusTab === "open" || state.statusTab === "all") &&
-    state.priorityFilter !== "ALL"
-  ) {
-    items = items.filter((it) => it.priority === state.priorityFilter);
-  }
-
-  if (!items.length) {
-    const isAllClear = state.statusTab === "open" && state.priorityFilter === "ALL";
-    listEl.innerHTML =
-      `<div class="cockpit-empty-state ${isAllClear ? "" : "cockpit-empty-state--neutral"}">` +
-      `<div style="font-weight:800;font-size:0.9rem;margin-bottom:4px;">${
-        isAllClear ? "All Clear" : "No Matching Items"
-      }</div>` +
-      `<div style="font-size:0.76rem;">${
-        isAllClear
-          ? "Zero open manager exceptions right now."
-          : `No ${esc(state.statusTab)} items match this filter.`
-      }</div>` +
-      `</div>`;
-    return;
-  }
-
-  listEl.innerHTML = items.map(renderActionCard).join("");
 }
 
 function detectLaneCollisions(blocks) {
@@ -899,36 +592,23 @@ function renderSwimlane(view) {
   // Unscheduled Approved Jobs strip
   const unscheduledBar = document.getElementById("unscheduledBar");
   if (unscheduledBar) {
-    const queueItems = Array.isArray(view && view.action_queue) ? view.action_queue : [];
-    const fromQueue = queueItems.filter((it) => it && it.rule === "unscheduled_ro");
     const roRows = Array.isArray(view && view.ro_rows) ? view.ro_rows : [];
-    const seenRo = new Set(fromQueue.map((it) => it.reference_name).filter(Boolean));
-    const extraRos = roRows.filter(
+    const unscheduledRos = roRows.filter(
       (r) =>
         r &&
         r.name &&
-        !seenRo.has(r.name) &&
         Number(r.unscheduled_approved_services || 0) > 0 &&
         !r.has_active_or_future_booking
     );
 
-    const pills = [
-      ...fromQueue.map((it) => {
-        const roId = it.reference_name || it.id;
-        const vehText = it.vehicle_compact_display || it.vehicle_display || "";
-        const pillText = vehText ? `${roId} · ${vehText}` : roId;
-        const href = buildBoardThreadHref(it.thread_key || (roId ? `RO:${roId}` : null), it.board_url);
-        return `<a class="cockpit-pill cockpit-pill--sky" href="${esc(href)}">${esc(pillText)} &rarr;</a>`;
-      }),
-      ...extraRos.map((r) => {
-        const vehText = r.vehicle_compact_display || r.vehicle_display || "";
-        const pillText = vehText
-          ? `${r.name} · ${vehText} (${Number(r.unscheduled_approved_services)} svc)`
-          : `${r.name} (${Number(r.unscheduled_approved_services)} svc)`;
-        const href = buildBoardThreadHref(r.thread_key || `RO:${r.name}`, r.board_url);
-        return `<a class="cockpit-pill cockpit-pill--sky" href="${esc(href)}">${esc(pillText)} &rarr;</a>`;
-      }),
-    ];
+    const pills = unscheduledRos.map((r) => {
+      const vehText = r.vehicle_compact_display || r.vehicle_display || "";
+      const pillText = vehText
+        ? `${r.name} · ${vehText} (${Number(r.unscheduled_approved_services)} svc)`
+        : `${r.name} (${Number(r.unscheduled_approved_services)} svc)`;
+      const href = buildBoardThreadHref(r.thread_key || `RO:${r.name}`, r.board_url);
+      return `<a class="cockpit-pill cockpit-pill--sky" href="${esc(href)}">${esc(pillText)} &rarr;</a>`;
+    });
 
     if (pills.length) {
       unscheduledBar.style.display = "flex";
@@ -945,7 +625,6 @@ function renderAll(view) {
   if (!view || typeof view !== "object") return;
   state.view = view;
   renderToolbar(view);
-  renderActionQueue(view);
   renderGauges(view);
   renderSwimlane(view);
 }
@@ -965,12 +644,9 @@ async function loadDashboard({ silent = false } = {}) {
   if (refreshBtn && !silent) refreshBtn.disabled = true;
 
   try {
-    const [dashboard] = await Promise.all([
-      apiGet("ism.api.board.get_cockpit_dashboard", {
-        date: requestedDate || undefined,
-      }),
-      fetchSuppressedActionItems(),
-    ]);
+    const dashboard = await apiGet("ism.api.board.get_cockpit_dashboard", {
+      date: requestedDate || undefined,
+    });
 
     if (seq !== dashboardLoadSeq || requestedDate !== (state.selectedDate || "")) {
       return;
@@ -1009,58 +685,6 @@ function scheduleDebouncedRefresh(delayMs = 550) {
       loadDashboard({ silent: true });
     }
   }, delayMs);
-}
-
-async function handleSyncAction(btn) {
-  const action = btn.getAttribute("data-action");
-  const dedupKey = btn.getAttribute("data-key");
-  const title = btn.getAttribute("data-title") || dedupKey;
-  const minutesRaw = btn.getAttribute("data-minutes");
-  const snoozeMinutes = minutesRaw ? Number(minutesRaw) : action === "snooze" ? 60 : undefined;
-
-  if (!action || !dedupKey) return;
-  btn.disabled = true;
-
-  try {
-    const res = await apiPost("ism.api.board.sync_cockpit_action", {
-      dedup_key: dedupKey,
-      action,
-      snooze_minutes: snoozeMinutes,
-    });
-    if (res && res.ok === false) {
-      throw new Error(res.error || res.message || "Action sync failed");
-    }
-
-    const resData = (res && res.data) || {};
-    if (action === "snooze") {
-      state.sessionSuppressed.set(dedupKey, {
-        dedup_key: dedupKey,
-        title,
-        queue_bucket: "snoozed",
-        snoozed_until: resData.snoozed_until || null,
-        reference_doctype: resData.reference_doctype || null,
-        reference_name: resData.reference_name || null,
-      });
-      showToast(`Snoozed "${title}" for ${snoozeMinutes || 60}m`);
-    } else if (action === "dismiss") {
-      state.sessionSuppressed.set(dedupKey, {
-        dedup_key: dedupKey,
-        title,
-        queue_bucket: "dismissed",
-        reference_doctype: resData.reference_doctype || null,
-        reference_name: resData.reference_name || null,
-      });
-      showToast(`Dismissed "${title}"`);
-    } else if (action === "reopen") {
-      state.sessionSuppressed.delete(dedupKey);
-      showToast(`Reopened "${title}"`);
-    }
-
-    await loadDashboard({ silent: true });
-  } catch (err) {
-    showError(`Action sync error: ${err && err.message ? err.message : String(err)}`);
-    btn.disabled = false;
-  }
 }
 
 function syncDateToUrl(dateStr) {
@@ -1167,9 +791,6 @@ function bindEvents() {
   const refreshBtn = document.getElementById("refreshBtn");
   const openMatrixBtn = document.getElementById("openMatrixBtn");
   const swimBody = document.getElementById("swimBody");
-  const statusTabs = document.getElementById("queueStatusTabs");
-  const priorityFilters = document.getElementById("priorityFilters");
-  const actionQueueList = document.getElementById("actionQueueList");
 
   const matrixControls = initMatrixModals({
     apiGet,
@@ -1249,65 +870,6 @@ function bindEvents() {
     refreshBtn.addEventListener("click", () => loadDashboard());
   }
 
-  if (statusTabs) {
-    statusTabs.addEventListener("click", (ev) => {
-      const tab = ev.target.closest("button[data-status]");
-      if (!tab) return;
-      state.statusTab = tab.getAttribute("data-status") || "open";
-      statusTabs.querySelectorAll(".cockpit-tab").forEach((el) => {
-        const active = el === tab;
-        el.classList.toggle("is-active", active);
-        el.setAttribute("aria-selected", active ? "true" : "false");
-      });
-      if (state.view) renderActionQueue(state.view);
-    });
-  }
-
-  if (priorityFilters) {
-    priorityFilters.addEventListener("click", (ev) => {
-      const chip = ev.target.closest("button[data-prio]");
-      if (!chip) return;
-      state.priorityFilter = chip.getAttribute("data-prio") || "ALL";
-      priorityFilters.querySelectorAll(".cockpit-chip").forEach((el) => {
-        el.classList.toggle("is-active", el === chip);
-      });
-      if (state.view) renderActionQueue(state.view);
-    });
-  }
-
-  if (actionQueueList) {
-    actionQueueList.addEventListener("click", async (ev) => {
-      const copyBtn = ev.target.closest("button.js-copy-agent-btn");
-      if (copyBtn) {
-        const actId = copyBtn.getAttribute("data-act-id") || "";
-        const ro = copyBtn.getAttribute("data-ro") || "";
-        const title = copyBtn.getAttribute("data-title") || "";
-        const text = `Address ${actId}${ro ? ` (${ro})` : ""}${title ? `: ${title}` : ""}`.trim();
-        try {
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement("textarea");
-            ta.value = text;
-            ta.setAttribute("readonly", "");
-            ta.style.position = "fixed";
-            ta.style.opacity = "0";
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand("copy");
-            ta.remove();
-          }
-          showToast(`Copied ${actId} for Agent.`);
-        } catch (_err) {
-          showError("Unable to copy to clipboard.");
-        }
-        return;
-      }
-      const btn = ev.target.closest("button.js-sync-btn");
-      if (btn) handleSyncAction(btn);
-    });
-  }
-
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && Date.now() - state.lastFetchedAt > 10000) {
       scheduleDebouncedRefresh(250);
@@ -1342,9 +904,6 @@ function init() {
   bindEvents();
   if (state.view) {
     renderAll(state.view);
-    fetchSuppressedActionItems().then(() => {
-      if (state.view) renderActionQueue(state.view);
-    });
     state.lastFetchedAt = Date.now();
   } else {
     loadDashboard();

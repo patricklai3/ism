@@ -13,7 +13,6 @@ export class BoardRealtimeClient {
 		socketioPort = 9000,
 		onBoardEvent = null,
 		onProjection = null,
-		onAiStatus = null,
 		onThreadSummary = null,
 		onCatchUpSync = null,
 		onConnectionChange = null,
@@ -22,7 +21,6 @@ export class BoardRealtimeClient {
 		this.socketioPort = socketioPort || 9000;
 		this.onBoardEvent = onBoardEvent;
 		this.onProjection = onProjection;
-		this.onAiStatus = onAiStatus;
 		this.onThreadSummary = onThreadSummary;
 		this.onCatchUpSync = onCatchUpSync;
 		this.onConnectionChange = onConnectionChange;
@@ -53,7 +51,6 @@ export class BoardRealtimeClient {
 			const handlers = [
 				["ism_board_event", (payload) => this.onBoardEvent && payload && this.onBoardEvent(payload)],
 				["ism_board_projection", (payload) => this.onProjection && payload && this.onProjection(payload)],
-				["ism_board_ai_status", (payload) => this.onAiStatus && payload && this.onAiStatus(payload)],
 				["ism_board_thread_summary", (payload) => this.onThreadSummary && payload && this.onThreadSummary(payload)],
 			];
 			for (const [evt, fn] of handlers) {
@@ -112,10 +109,6 @@ export class BoardRealtimeClient {
 
 			this.socket.on("ism_board_projection", (payload) => {
 				if (this.onProjection && payload) this.onProjection(payload);
-			});
-
-			this.socket.on("ism_board_ai_status", (payload) => {
-				if (this.onAiStatus && payload) this.onAiStatus(payload);
 			});
 
 			this.socket.on("ism_board_thread_summary", (payload) => {
