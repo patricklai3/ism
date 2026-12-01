@@ -54,7 +54,7 @@ def expand_roster_agents(
 	env: Mapping[str, str],
 ) -> list[dict[str, Any]]:
 	"""Expand roster.json actors (including pooled workers) into concrete Paperclip agent payloads."""
-	adapter_type = (env.get("PAPERCLIP_ADAPTER_TYPE") or "antigravity").strip() or "antigravity"
+	adapter_type = (env.get("PAPERCLIP_ADAPTER_TYPE") or "antigravity_local").strip() or "antigravity_local"
 	autonomy_mode = (env.get("ISM_AUTONOMY_MODE") or "autonomous").strip() or "autonomous"
 	frappe_url = (env.get("FRAPPE_URL") or "http://localhost:8000").strip()
 	frappe_site = (env.get("FRAPPE_SITE") or "").strip()
@@ -64,11 +64,12 @@ def expand_roster_agents(
 	for actor in roster.get("actors") or []:
 		base_id = str(actor["id"]).strip()
 		role = str(actor["role"]).strip()
+		paperclip_role = str(actor.get("paperclip_role") or "general").strip()
 		pool_size = max(1, int(actor.get("pool_size") or 1))
 		instr_rel = str(actor["instructions_path"])
 		instr_abs = (PAPERCLIP_DIR / instr_rel).resolve()
 		instr_text = instr_abs.read_text(encoding="utf-8") if instr_abs.is_file() else ""
-		skill_paths = [str((PAPERCLIP_DIR / s).resolve()) for s in (actor.get("skills") or [])]
+		model_id = str(actor.get("model") or "gemini-4-hydrogen-medium").strip()
 
 		env_suffix = role.upper().replace("-", "_")
 		actor_env: dict[str, str] = {
@@ -86,29 +87,36 @@ def expand_roster_agents(
 			actor_env[f"FRAPPE_API_KEY_{env_suffix}"] = actor_key
 			actor_env[f"FRAPPE_API_SECRET_{env_suffix}"] = actor_secret
 
+		interval_sec = int(actor.get("heartbeat_interval_sec") or 0)
 		for idx in range(1, pool_size + 1):
 			slug = f"{base_id}-{idx}" if pool_size > 1 else base_id
-			display_name = f"{actor['name']} #{idx}" if pool_size > 1 else str(actor["name"])
+			display_name = f"{actor['name']} {idx}" if pool_size > 1 else str(actor["name"])
 			instance_env = dict(actor_env)
 			instance_env["ISM_ACTOR_INSTANCE"] = slug
+			typed_env = {k: {"type": "plain", "value": v} for k, v in instance_env.items()}
 
 			payload: dict[str, Any] = {
 				"name": display_name,
-				"slug": slug,
-				"role": role,
-				"title": display_name,
+				"role": paperclip_role,
+				"title": str(actor.get("description") or display_name)[:120],
 				"reportsTo": None,  # Flat depth-1 mesh under Human Board (zero middle managers)
+				"capabilities": str(actor.get("description") or ""),
 				"adapterType": adapter_type,
 				"adapterConfig": {
 					"cwd": str(AGENT_OS_ROOT),
+					"command": "agy",
+					"model": model_id,
+					"graceSec": 15,
+					"timeoutSec": 0,
+					"dangerouslySkipPermissions": True,
 					"instructionsFilePath": str(instr_abs),
-					"skillPaths": skill_paths,
-					"env": instance_env,
+					"instructionsBundleMode": "external",
+					"env": typed_env,
 				},
 				"runtimeConfig": {
 					"heartbeat": {
-						"enabled": bool(actor.get("heartbeat_cron")),
-						"cron": actor.get("heartbeat_cron"),
+						"enabled": interval_sec > 0,
+						"intervalSec": interval_sec if interval_sec > 0 else 3600,
 						"wakeOnDemand": True,
 						"maxConcurrentRuns": int(actor.get("max_concurrency") or 1),
 					}
@@ -149,9 +157,11 @@ def provision_paperclip(
 			"agent_count": len(agent_payloads),
 			"agents": [
 				{
-					"slug": a["slug"],
-					"role": a["role"],
+					"slug": a["metadata"]["ism_actor_slug"],
+					"role": a["metadata"]["ism_actor_role"],
+					"paperclipRole": a["role"],
 					"adapterType": a["adapterType"],
+					"model": a["adapterConfig"]["model"],
 					"maxConcurrentRuns": a["runtimeConfig"]["heartbeat"]["maxConcurrentRuns"],
 					"frappe_user": a["metadata"]["ism_frappe_user"],
 					"budgetMonthlyCents": a["budgetMonthlyCents"],
@@ -196,22 +206,23 @@ def provision_paperclip(
 
 	existing_agents = pc_client.list_agents(company_id)
 	by_slug: dict[str, dict[str, Any]] = {}
+	by_name: dict[str, dict[str, Any]] = {}
 	for ag in existing_agents:
-		slug = str(
-			ag.get("slug")
-			or (ag.get("metadata") or {}).get("ism_actor_slug")
-			or ag.get("name")
-			or ""
-		).strip()
+		meta = ag.get("metadata") if isinstance(ag.get("metadata"), Mapping) else {}
+		slug = str(meta.get("ism_actor_slug") or ag.get("slug") or ag.get("urlKey") or "").strip()
 		if slug:
 			by_slug[slug] = ag
+		ag_name = str(ag.get("name") or "").strip()
+		if ag_name:
+			by_name[ag_name] = ag
 
 	routing_roles: dict[str, list[str]] = {}
 	agent_records: list[dict[str, Any]] = []
 
 	for payload in agent_payloads:
-		slug = payload["slug"]
-		existing = by_slug.get(slug)
+		slug = str(payload["metadata"]["ism_actor_slug"])
+		ism_role = str(payload["metadata"]["ism_actor_role"])
+		existing = by_slug.get(slug) or by_name.get(str(payload["name"]))
 		if existing and existing.get("id"):
 			saved = pc_client.update_agent(str(existing["id"]), payload)
 			action = "updated"
@@ -221,9 +232,8 @@ def provision_paperclip(
 			action = "created"
 			agent_id = str(saved.get("id") or "")
 
-		role = payload["role"]
-		routing_roles.setdefault(role, []).append(agent_id)
-		agent_records.append({"slug": slug, "role": role, "agent_id": agent_id, "action": action})
+		routing_roles.setdefault(ism_role, []).append(agent_id)
+		agent_records.append({"slug": slug, "role": ism_role, "agent_id": agent_id, "action": action})
 
 	out_dir = runtime_dir or (PAPERCLIP_DIR / ".runtime")
 	out_dir.mkdir(parents=True, exist_ok=True)
