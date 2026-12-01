@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "company": {
+    "name": "ISM Autonomous Shop Operations",
+    "slug": "ism-shop-ops",
+    "description": "Flat Actor Mesh for autonomous automotive shop administration over ism-frappe."
+  },
+  "defaults": {
+    "adapter_type": "${PAPERCLIP_ADAPTER_TYPE:-antigravity}",
+    "workspace_cwd": "${ISM_AGENT_OS_ROOT}",
+    "autonomy_mode": "${ISM_AUTONOMY_MODE:-autonomous}",
+    "heartbeat_enabled": false
+  },
+  "actors": [
+    {
+      "id": "intake-router",
+      "name": "Fast Intake Router",
+      "role": "intake-router",
+      "pool_size": 1,
+      "max_concurrency": 2,
+      "model_tier": "fast",
+      "frappe_user": "agent-intake@ism.local",
+      "instructions_path": "agents/intake-router/AGENTS.md",
+      "skills": [],
+      "heartbeat_cron": null,
+      "monthly_budget_usd": 15,
+      "description": "Stateless ultra-fast intake router for human-acquirable inputs. Read-only in Frappe."
+    },
+    {
+      "id": "car-worker",
+      "name": "Car Case Worker",
+      "role": "car-worker",
+      "pool_size": 3,
+      "max_concurrency": 1,
+      "model_tier": "fast",
+      "frappe_user": "agent-car@ism.local",
+      "instructions_path": "agents/car-worker/AGENTS.md",
+      "skills": [
+        "../skills/ism-service-advisor/SKILL.md",
+        "../skills/ism-floor-technician/SKILL.md"
+      ],
+      "heartbeat_cron": null,
+      "monthly_budget_usd": 25,
+      "description": "Pooled per-car case worker (1 ticket = 1 RO/SE). Atomic checkout isolates context per vehicle."
+    },
+    {
+      "id": "capacity-actor",
+      "name": "Capacity & Schedule Actor",
+      "role": "capacity-actor",
+      "pool_size": 1,
+      "max_concurrency": 1,
+      "model_tier": "reasoning",
+      "frappe_user": "agent-capacity@ism.local",
+      "instructions_path": "agents/capacity-actor/AGENTS.md",
+      "skills": [
+        "../skills/ism-shop-dispatcher/SKILL.md"
+      ],
+      "heartbeat_cron": "0 7 * * 1-6",
+      "monthly_budget_usd": 30,
+      "description": "Concurrency-1 singleton owning all bay/technician Schedule Entry allocations and day rebalancing."
+    },
+    {
+      "id": "parts-actor",
+      "name": "Parts & Procurement Actor",
+      "role": "parts-actor",
+      "pool_size": 1,
+      "max_concurrency": 1,
+      "model_tier": "balanced",
+      "frappe_user": "agent-parts@ism.local",
+      "instructions_path": "agents/parts-actor/AGENTS.md",
+      "skills": [
+        "../skills/ism-parts-specialist/SKILL.md"
+      ],
+      "heartbeat_cron": null,
+      "monthly_budget_usd": 25,
+      "description": "Concurrency-1 singleton serializing FIFO stock allocation, storage bins, and batched supplier POs."
+    },
+    {
+      "id": "billing-actor",
+      "name": "AP & AR Billing Actor",
+      "role": "billing-actor",
+      "pool_size": 1,
+      "max_concurrency": 1,
+      "model_tier": "balanced",
+      "frappe_user": "agent-billing@ism.local",
+      "instructions_path": "agents/billing-actor/AGENTS.md",
+      "skills": [
+        "../skills/ism-shop-executive/SKILL.md"
+      ],
+      "heartbeat_cron": "30 17 * * 1-6",
+      "monthly_budget_usd": 25,
+      "description": "Concurrency-1 singleton serializing ERPNext Sales Invoices (AR), Purchase Invoices (AP), deposits, and payments."
+    },
+    {
+      "id": "comms-actor",
+      "name": "Customer Comms Firewall Actor",
+      "role": "comms-actor",
+      "pool_size": 1,
+      "max_concurrency": 1,
+      "model_tier": "fast",
+      "frappe_user": "agent-comms@ism.local",
+      "instructions_path": "agents/comms-actor/AGENTS.md",
+      "skills": [],
+      "heartbeat_cron": null,
+      "monthly_budget_usd": 15,
+      "description": "Concurrency-1 singleton enforcing ISM Context Firewall and deduplication on all outbound customer SMS/email."
+    }
+  ]
+}

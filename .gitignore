@@ -3,6 +3,10 @@
 .env
 .env.*
 !.env.example
+!.env.paperclip.example
+
+# Paperclip local runtime state
+ism-agent-os/paperclip/.runtime/
 
 # Python caches, environments & packaging
 __pycache__/

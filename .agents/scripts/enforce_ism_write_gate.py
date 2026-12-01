@@ -17,6 +17,13 @@ AGENT_OS_ROOT = REPO_ROOT / "ism-agent-os"
 if str(AGENT_OS_ROOT) not in sys.path:
 	sys.path.insert(0, str(AGENT_OS_ROOT))
 
+from tools.actor_policy import (  # noqa: E402
+	ActorBoundaryError,
+	ContextFirewallError,
+	evaluate_autonomy_gate,
+	get_active_actor_role,
+	is_paperclip_actor_env,
+)
 from tools.cli import (  # noqa: E402
 	READ_ONLY_COMMANDS,
 	_batch_item_to_argv,
@@ -24,19 +31,9 @@ from tools.cli import (  # noqa: E402
 	_load_batch_items,
 	validate_write_command_args,
 )
-from tools.cli_validation import (  # noqa: E402
-	DIRECT_HOUSEKEEPING_COMMANDS,
-	is_sidecar_auto_executable,
-)
-from tools.sidecar_state import verify_event_nonce  # noqa: E402
+from tools.cli_validation import DIRECT_HOUSEKEEPING_COMMANDS  # noqa: E402
 
 PRE_DISPATCH_MARKER = "ISM Pre-Dispatch Summary"
-_SIDECAR_EVENT_RE = re.compile(
-	r"^(?:\s*<USER_REQUEST>\s*)?\[ISM-SIDECAR-EVENT\s+id=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
-)
-_SIDECAR_SYSTEM_EVENT_RE = re.compile(
-	r"\[Message\][^\n]*\bsender=system\b[^\n]*\bcontent=\[ISM-SIDECAR-EVENT\s+id=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
-)
 
 
 def allow() -> None:
@@ -202,26 +199,6 @@ def _is_turn_boundary(entry: dict[str, Any]) -> bool:
 		match = _AGENT_MSG_SENDER_RE.search(content)
 		if match and "/task-" not in match.group(1):
 			return True
-	return False
-
-
-def _is_verified_sidecar_turn(entries: list[dict[str, Any]]) -> bool:
-	"""Return True iff the latest turn boundary carries a valid, unexpired sidecar event nonce."""
-	for entry in reversed(entries):
-		if not _is_turn_boundary(entry):
-			continue
-		content = entry.get("content") or ""
-		etype = entry.get("type")
-		if etype == "USER_INPUT":
-			match = _SIDECAR_EVENT_RE.match(content)
-			return bool(match and verify_event_nonce(match.group(1)))
-		if etype == "SYSTEM_MESSAGE":
-			sender_match = _AGENT_MSG_SENDER_RE.search(content)
-			if not sender_match or sender_match.group(1) != "system":
-				return False
-			match = _SIDECAR_SYSTEM_EVENT_RE.match(content, sender_match.start())
-			return bool(match and verify_event_nonce(match.group(1)))
-		return False
 	return False
 
 
@@ -450,16 +427,27 @@ def evaluate_hook_payload(payload: dict[str, Any]) -> tuple[str, Optional[str]]:
 				"Run with --dry-run and present '### ISM Pre-Dispatch Summary' to the user first.",
 			)
 
+	if is_paperclip_actor_env():
+		actor_role = get_active_actor_role()
+		for ns in write_namespaces:
+			try:
+				allowed, escalation_reason = evaluate_autonomy_gate(actor_role, ns)
+			except (ActorBoundaryError, ContextFirewallError) as exc:
+				return ("deny", str(exc))
+			if not allowed:
+				return (
+					"deny",
+					f"Paperclip actor '{actor_role}' requires Board approval for '{ns.command}': "
+					f"{escalation_reason}",
+				)
+		return ("allow", None)
+
 	gated_namespaces = [ns for ns in write_namespaces if ns.command not in DIRECT_HOUSEKEEPING_COMMANDS]
 	if not gated_namespaces:
 		return ("allow", None)
 
 	transcript_path = payload.get("transcriptPath") or payload.get("transcript_path")
 	entries = _load_transcript_entries(transcript_path)
-	if _is_verified_sidecar_turn(entries):
-		gated_namespaces = [ns for ns in gated_namespaces if not is_sidecar_auto_executable(ns)]
-		if not gated_namespaces:
-			return ("allow", None)
 
 	ok, reason = _has_confirmed_summary_in_transcript(entries, [ns.command for ns in gated_namespaces])
 	if not ok:

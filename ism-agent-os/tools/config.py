@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, Optional
 from urllib.parse import urlparse, urlsplit
 
 TESLA_ALLOWED_HOSTS = ("service.tesla.com", "service.teslamotors.com")
@@ -98,8 +98,9 @@ class IsmConfig:
 	@classmethod
 	def from_env(
 		cls,
-		env_path: Optional[str | Path] = None,
-		overrides: Optional[Mapping[str, str]] = None,
+		env_path: str | Path | None = None,
+		overrides: Mapping[str, str] | None = None,
+		actor_role: str | None = None,
 	) -> IsmConfig:
 		"""Load config from .env file, process environment, and explicit overrides."""
 		merged: dict[str, str] = {}
@@ -111,15 +112,33 @@ class IsmConfig:
 			if key in os.environ and os.environ[key] != "":
 				merged[key] = os.environ[key]
 
+		# Copy any actor-scoped FRAPPE_API_KEY_<ROLE> / FRAPPE_API_SECRET_<ROLE> env vars
+		for key, value in os.environ.items():
+			if (
+				key.startswith(("FRAPPE_API_KEY_", "FRAPPE_API_SECRET_"))
+			) and value != "":
+				merged[key] = value
+
 		if overrides:
 			for key, value in overrides.items():
 				if value is not None and value != "":
 					merged[key] = str(value)
 
+		effective_role = (actor_role or merged.get("ISM_ACTOR_ROLE") or os.environ.get("ISM_ACTOR_ROLE") or "").strip()
+		api_key = merged.get("FRAPPE_API_KEY", "").strip()
+		api_secret = merged.get("FRAPPE_API_SECRET", "").strip()
+		if effective_role:
+			suffix = _actor_env_suffix(effective_role)
+			actor_key = merged.get(f"FRAPPE_API_KEY_{suffix}", "").strip()
+			actor_secret = merged.get(f"FRAPPE_API_SECRET_{suffix}", "").strip()
+			if actor_key and actor_secret:
+				api_key = actor_key
+				api_secret = actor_secret
+
 		return cls(
 			url=merged.get("FRAPPE_URL", "http://localhost:8000").strip(),
-			api_key=merged.get("FRAPPE_API_KEY", "").strip(),
-			api_secret=merged.get("FRAPPE_API_SECRET", "").strip(),
+			api_key=api_key,
+			api_secret=api_secret,
 			site=merged.get("FRAPPE_SITE", "").strip(),
 			company=merged.get("ISM_DEFAULT_COMPANY", "").strip(),
 			timeout=_parse_int(merged.get("ISM_TIMEOUT", "30"), default=30),
@@ -133,14 +152,30 @@ _ENV_KEYS = (
 	"FRAPPE_SITE",
 	"ISM_DEFAULT_COMPANY",
 	"ISM_TIMEOUT",
+	"ISM_ACTOR_ROLE",
 )
 
 
-def _candidate_env_files(explicit_path: Optional[str | Path]) -> list[Path]:
+def _actor_env_suffix(raw_role: str) -> str:
+	"""Convert actor role like 'car-worker-2' or 'billing-actor' to 'CAR_WORKER' / 'BILLING_ACTOR'."""
+	parts = [p for p in raw_role.strip().lower().replace("-", "_").split("_") if p]
+	if len(parts) >= 2 and parts[-1].isdigit():
+		parts = parts[:-1]
+	return "_".join(parts).upper()
+
+
+def _candidate_env_files(explicit_path: str | Path | None) -> list[Path]:
 	if explicit_path:
 		return [Path(explicit_path)]
 	repo_root = Path(__file__).resolve().parent.parent
 	candidates = [repo_root / ".env", Path.cwd() / ".env"]
+	paperclip_env = os.environ.get("ISM_PAPERCLIP_ENV_FILE", "").strip()
+	if paperclip_env:
+		candidates.append(Path(paperclip_env))
+	elif os.environ.get("ISM_ACTOR_ROLE", "").strip():
+		default_pc_env = repo_root / "paperclip" / ".env.paperclip"
+		if default_pc_env.is_file():
+			candidates.append(default_pc_env)
 	# Preserve order while deduplicating identical paths
 	unique: list[Path] = []
 	for path in candidates:

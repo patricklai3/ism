@@ -3,11 +3,10 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
 if not __package__:
 	_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -15,8 +14,17 @@ if not __package__:
 		sys.path.insert(0, _REPO_ROOT)
 	__package__ = "tools"
 
+from .actor_policy import (
+	ActorBoundaryError,
+	ContextFirewallError,
+	enforce_actor_allowlist,
+	evaluate_autonomy_gate,
+	get_active_actor_role,
+)
 from .cli_commands import (
 	_COMMAND_HANDLERS,
+	SupplierCatalogSanitizer,
+	TeslaManualParser,
 	_batch_item_to_argv,
 	_cmd_batch,
 	_cmd_ingest_parts,
@@ -25,8 +33,6 @@ from .cli_commands import (
 	_parse_batch_subcommand,
 	_print_result,
 	_record_sidecar_side_effects,
-	SupplierCatalogSanitizer,
-	TeslaManualParser,
 	validate_batch_step_references,
 )
 from .cli_parsers import _build_parser
@@ -54,14 +60,14 @@ from .config import IsmConfig
 from .diagnostics import run_diagnostics
 
 __all__ = [
+	"READ_ONLY_COMMANDS",
+	"WRITE_COMMAND_META",
+	"_COMMAND_HANDLERS",
 	"IsmAgentClient",
 	"IsmApiError",
 	"IsmConfig",
-	"READ_ONLY_COMMANDS",
 	"SupplierCatalogSanitizer",
 	"TeslaManualParser",
-	"WRITE_COMMAND_META",
-	"_COMMAND_HANDLERS",
 	"_batch_item_to_argv",
 	"_build_parser",
 	"_check_non_negative_int_arg",
@@ -92,9 +98,11 @@ def _emit_cli_error(exc: BaseException | str, *, raw_json: bool) -> None:
 	"""Emit a structured JSON error envelope to stdout when --json is set, in addition to stderr text."""
 	msg = str(exc)
 	if raw_json:
-		if isinstance(exc, IsmApiError):
+		if isinstance(exc, (ActorBoundaryError, ContextFirewallError)):
+			payload: dict[str, Any] = exc.to_payload()
+		elif isinstance(exc, IsmApiError):
 			details = exc.details if isinstance(exc.details, dict) else {}
-			payload: dict[str, Any] = {
+			payload = {
 				**details,
 				"success": False,
 				"error": msg,
@@ -107,7 +115,7 @@ def _emit_cli_error(exc: BaseException | str, *, raw_json: bool) -> None:
 	print(f"Error: {msg}", file=sys.stderr)
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
 	"""Parse CLI arguments and execute the requested ISM Agent OS command."""
 	parser = _build_parser()
 	args = parser.parse_args(argv)
@@ -139,6 +147,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 		return 0 if run_diagnostics(config) else 1
 
 	show_summary = bool(args.summary and not args.json)
+	actor_role = get_active_actor_role()
 	try:
 		if args.command == "batch":
 			with IsmAgentClient(config) as client:
@@ -146,6 +155,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 			_print_result(res, raw_json=args.json)
 			return 0 if res.get("success") else 1
 
+		if actor_role:
+			enforce_actor_allowlist(actor_role, args)
 		validate_batch_step_references([args], is_batch=False)
 		missing = validate_write_command_args(args)
 		if args.command in READ_ONLY_COMMANDS:
@@ -155,6 +166,20 @@ def main(argv: Optional[list[str]] = None) -> int:
 				f"Missing or invalid required field(s) for '{args.command}': {', '.join(missing)}. "
 				"Run with --dry-run to inspect and confirm before dispatching."
 			)
+		if actor_role:
+			allowed, escalation_reason = evaluate_autonomy_gate(actor_role, args)
+			if not allowed:
+				pre_dispatch = build_pre_dispatch_summary([args])
+				payload = {
+					"success": False,
+					"status": "approval_required",
+					"actor_role": actor_role,
+					"command": args.command,
+					"escalation_reason": escalation_reason,
+					"pre_dispatch_summary": pre_dispatch,
+				}
+				_print_result(payload, raw_json=args.json)
+				return 2
 		handler = _COMMAND_HANDLERS.get(args.command)
 		if not handler:
 			return 1
@@ -168,7 +193,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 		if isinstance(res, dict) and res.get("success") is False:
 			return 1
 		return 0
-	except (IsmApiError, json.JSONDecodeError, OSError, ValueError) as exc:
+	except (ActorBoundaryError, ContextFirewallError, IsmApiError, json.JSONDecodeError, OSError, ValueError) as exc:
 		_emit_cli_error(exc, raw_json=raw_json)
 		return 1
 

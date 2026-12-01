@@ -13,6 +13,13 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .actor_policy import (
+	ActorBoundaryError,
+	ContextFirewallError,
+	enforce_actor_allowlist,
+	evaluate_autonomy_gate,
+	get_active_actor_role,
+)
 from .cli_parsing import (
 	_flatten_csv_items,
 	_flatten_service_rows,
@@ -25,14 +32,15 @@ from .cli_parsing import (
 )
 from .cli_validation import (
 	READ_ONLY_COMMANDS,
+	build_pre_dispatch_summary,
 	raise_if_corrupted_step_ref,
 	validate_temporal_args,
 	validate_write_command_args,
 )
 from .client import IsmAgentClient, IsmApiError
+from .event_poller import record_agent_action
 from .monitoring import build_cockpit_view
 from .pricing import calculate_part_price, load_pricing_config
-from .sidecar_state import bind_session, record_agent_action
 from .technician_assignment import load_technician_assignment_config, run_rebalance_analysis
 from .time_calibration import load_time_calibration_config, run_time_calibration_analysis
 
@@ -808,9 +816,9 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 
 
 def _record_sidecar_side_effects(cmd: str, args: argparse.Namespace, res: Any) -> None:
-	"""Best-effort post-execution hook updating sidecar loop ledgers and SE/RO session links."""
+	"""Best-effort post-execution hook updating bridge loop-prevention ledger for agent-created actions."""
 	try:
-		if "unittest" in sys.modules and not os.environ.get("ISM_SIDECAR_DATA_DIR"):
+		if "unittest" in sys.modules and not os.environ.get("ISM_BRIDGE_DATA_DIR"):
 			return
 		if isinstance(res, dict) and res.get("success") is False:
 			return
@@ -823,12 +831,6 @@ def _record_sidecar_side_effects(cmd: str, args: argparse.Namespace, res: Any) -
 				act_name = res.get("name")
 			if isinstance(act_name, str) and act_name.strip():
 				record_agent_action(act_name.strip())
-
-		conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-		if conv_id and cmd in _SIDECAR_LINK_COMMANDS:
-			keys = _collect_job_keys(cmd, args, res)
-			if keys:
-				bind_session(keys, conv_id)
 	except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
 		return
 
@@ -843,12 +845,15 @@ def _cmd_batch(
 	items = _load_batch_items(a)
 	validate_batch_step_references(items, is_batch=True)
 	results: list[dict[str, Any]] = []
+	actor_role = get_active_actor_role()
 	for idx, item in enumerate(items):
 		cmd_label: Optional[str] = None
 		try:
 			resolved_argv = _resolve_batch_item_to_argv(item, idx, results)
 			cmd_label, sub_args = _parse_batch_subcommand(resolved_argv, parser, suppress_stderr=True)
 			cmd_label = sub_args.command
+			if actor_role:
+				enforce_actor_allowlist(actor_role, sub_args)
 			missing = validate_write_command_args(sub_args)
 			if sub_args.command in READ_ONLY_COMMANDS:
 				missing.extend(validate_temporal_args(sub_args))
@@ -856,6 +861,20 @@ def _cmd_batch(
 				raise ValueError(
 					f"Missing or invalid required field(s) for '{sub_args.command}': {', '.join(missing)}."
 				)
+			if actor_role:
+				allowed, escalation_reason = evaluate_autonomy_gate(actor_role, sub_args)
+				if not allowed:
+					results.append({
+						"index": idx,
+						"command": sub_args.command,
+						"ok": False,
+						"status": "approval_required",
+						"error": escalation_reason or "Approval required by autonomy policy.",
+						"pre_dispatch_summary": build_pre_dispatch_summary([sub_args]),
+					})
+					if a.stop_on_error:
+						break
+					continue
 			handler = _COMMAND_HANDLERS.get(sub_args.command)
 			if not handler:
 				raise ValueError(f"Unknown batch command '{sub_args.command}'.")
@@ -875,6 +894,11 @@ def _cmd_batch(
 					entry["error"] = str(err_msg)
 			results.append(entry)
 			if not is_ok and a.stop_on_error:
+				break
+		except (ActorBoundaryError, ContextFirewallError) as exc:
+			entry = {"index": idx, "command": cmd_label, "ok": False, **exc.to_payload()}
+			results.append(entry)
+			if a.stop_on_error:
 				break
 		except (IsmApiError, json.JSONDecodeError, OSError, ValueError) as exc:
 			results.append({"index": idx, "command": cmd_label, "ok": False, "error": str(exc)})
