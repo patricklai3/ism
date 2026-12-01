@@ -44,6 +44,7 @@
         "ism-frappe/ism/api/scheduling_views.py",
         "ism-frappe/ism/api/self_serve_scheduling.py",
         "ism-frappe/ism/api/technician_availability.py",
+        "ism-frappe/ism/api/technician_matrix.py",
         "ism-frappe/ism/ism/doctype/schedule_entry",
         "ism-frappe/ism/ism/doctype/schedule_entry_type",
         "ism-frappe/ism/ism/doctype/service_bay",
@@ -90,12 +91,13 @@
       "paths": [
         "ism-frappe/ism/board",
         "ism-frappe/ism/api/board.py",
+        "ism-frappe/ism/signals.py",
         "ism-frappe/ism/ism/doctype/shop_board_event",
         "ism-frappe/ism/ism/doctype/shop_board_thread",
         "ism-frappe/ism/ism/doctype/shop_action_item",
         "ism-frappe/ism/ism/doctype/shop_health_snapshot"
       ],
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
       "last_audited_at": "2026-11-27T18:33:33Z",
       "last_audited_run": "run-005",
       "last_audited_commit": "3eb6f81188bf7821c50b99e8f82cd694ac3f8e0c",
@@ -157,6 +159,8 @@
       "cooldown_days": 5,
       "paths": [
         "ism-frappe/ism/api/agent.py",
+        "ism-frappe/ism/api/agent_assignment.py",
+        "ism-frappe/ism/api/agent_calibration.py",
         "ism-frappe/ism/api/agent_fleet.py",
         "ism-frappe/ism/api/agent_monitoring.py",
         "ism-frappe/ism/api/agent_procurement.py",
@@ -225,6 +229,7 @@
       "paths": [
         "ism-agent-os/tools",
         "ism-agent-os/ingestion",
+        "ism-agent-os/paperclip",
         "ism-agent-os/tests"
       ],
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",

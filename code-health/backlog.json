@@ -4942,7 +4942,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -4951,7 +4951,13 @@
       "evidence": "ism-frappe/ism/board/ai_providers.py has 936 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/board/ai_providers.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-166",
@@ -4969,7 +4975,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -4978,7 +4984,13 @@
       "evidence": "ism-frappe/ism/board/ai_providers.py:534-838 defines `MockBoardAIProvider.analyze_capture` spanning 305 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/board/ai_providers.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-167",
@@ -4996,7 +5008,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -5005,7 +5017,13 @@
       "evidence": "ism-frappe/ism/board/ai_providers.py:850 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/board/ai_providers.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-168",
@@ -5031,8 +5049,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/cockpit_view.py has 1280 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-169",
@@ -5058,8 +5077,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/cockpit_view.py:222-1265 defines `build_cockpit_view` spanning 1044 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-170",
@@ -5085,8 +5105,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/cockpit_view.py:1274 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-171",
@@ -5145,8 +5166,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/gateways.py:231-421 defines `dispatch_board_ai_result` spanning 191 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-173",
@@ -5271,8 +5293,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/media_storage.py has 1064 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-177",
@@ -5298,8 +5321,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/media_storage.py:163 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-178",
@@ -5424,8 +5448,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/projections.py:236-367 defines `recompute_thread_projection` spanning 132 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-182",
@@ -5451,8 +5476,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/projections.py:245 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-183",
@@ -5511,8 +5537,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/projections.py:566-710 defines `_sync_linked_action_cards_in_place` spanning 145 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-185",
@@ -5538,8 +5565,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/projections.py:571 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-186",
@@ -5598,8 +5626,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:161 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-188",
@@ -5658,8 +5687,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:260-389 defines `_serialize_event` spanning 130 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-190",
@@ -5685,8 +5715,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:486 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-191",
@@ -5745,8 +5776,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:789 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-193",
@@ -5805,8 +5837,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:826 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-195",
@@ -5832,8 +5865,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:882-1070 defines `get_thread_delta` spanning 189 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-196",
@@ -5859,8 +5893,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:911 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-197",
@@ -5919,8 +5954,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:943 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-199",
@@ -5946,8 +5982,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1074-1227 defines `post_board_capture` spanning 154 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-200",
@@ -6006,8 +6043,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1269 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-202",
@@ -6033,8 +6071,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1306 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-203",
@@ -6060,8 +6099,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1347-1499 defines `get_action_cards_context` spanning 153 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-204",
@@ -6087,8 +6127,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1366 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-205",
@@ -6114,8 +6155,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1371 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-206",
@@ -6141,8 +6183,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1450 calls `frappe.get_all` inside a loop within `get_action_cards_context`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-207",
@@ -6168,8 +6211,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1469 calls `frappe.db.exists` inside a loop within `get_action_cards_context`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-208",
@@ -6195,8 +6239,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1470 calls `frappe.get_doc` inside a loop within `get_action_cards_context`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-209",
@@ -6247,7 +6292,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6256,7 +6301,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py has 991 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-211",
@@ -6274,7 +6325,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6283,7 +6334,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:145 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-212",
@@ -6334,7 +6391,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6343,7 +6400,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:161 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-214",
@@ -6427,7 +6490,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6436,7 +6499,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:237 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-217",
@@ -6454,7 +6523,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6463,7 +6532,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:314 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-218",
@@ -6481,7 +6556,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6490,7 +6565,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:342 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-219",
@@ -6508,7 +6589,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6517,7 +6598,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:356 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-220",
@@ -6535,7 +6622,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6544,7 +6631,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:375 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-221",
@@ -6562,7 +6655,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6571,7 +6664,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:429 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-222",
@@ -6589,7 +6688,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6598,7 +6697,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:460-639 defines `evaluate_clearing_condition` spanning 180 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-223",
@@ -6649,7 +6754,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6658,7 +6763,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:684 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-225",
@@ -6676,7 +6787,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6685,7 +6796,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:704 calls `frappe.get_doc` inside a loop within `evaluate_and_clear_action_items_for_reference`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-226",
@@ -6703,7 +6820,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6712,7 +6829,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:768 calls `frappe.db.exists` inside a loop within `sweep_open_action_items`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-227",
@@ -6730,7 +6853,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6739,7 +6862,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:767 calls `frappe.get_doc` inside a loop within `sweep_open_action_items`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-228",
@@ -6757,7 +6886,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6766,7 +6895,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:839 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-229",
@@ -6784,7 +6919,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6793,7 +6928,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:921 calls `frappe.get_all` inside a loop within `on_purchase_receipt_submit_clear_actions`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-230",
@@ -6811,7 +6952,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -6820,7 +6961,13 @@
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/clearing.py:921 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/ism/doctype/shop_action_item/clearing.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-231",
@@ -6846,8 +6993,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/shop_action_item.py:102-246 defines `create_shop_action_item` spanning 145 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-232",
@@ -11879,7 +12027,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -11888,7 +12036,13 @@
       "evidence": "ism-frappe/ism/public/board/app.js has 1322 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_pages_and_ssr,ism.tests.test_portal_pages_and_ssr",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/public/board/app.js)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-392",
@@ -13784,7 +13938,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -13793,7 +13947,13 @@
       "evidence": "ism-agent-os/tools/monitoring.py has 1002 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-agent-os/tools/monitoring.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-453",
@@ -13811,7 +13971,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -13824,9 +13984,13 @@
         {
           "at": "2026-11-25T09:09:08Z",
           "text": "Escalated in run-003 (verified by verifier-2): build_cockpit_view (monitoring.py:166-1002, 837 LOC) is monolithic and mixes action-queue rules, capacity math, swimlanes, and 7+ gauges; candidate for decomposition."
+        },
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-agent-os/tools/monitoring.py)."
         }
       ],
-      "updated_at": "2026-11-25T09:09:08Z"
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-454",
@@ -15505,16 +15669,22 @@
       "source": "llm-audit",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-25T00:07:35Z",
       "discovered_run": "run-002",
       "resolved_run": null,
-      "commit": null,
+      "commit": "ca45e64",
       "branch": null,
       "evidence": "get_thread_delta (L882-913) is a high-frequency polling endpoint that synchronously invokes sweep_open_action_items(repair_order=thread_doc.repair_order, limit=50) (clearing.py:725-785) on every poll, performing N+1 Shop Action Item loads, PO/PR/SMS/Communication queries, and item_doc.save() writes on read traffic even though clearing hooks already run on document updates.",
       "proposed_fix": "Throttle or remove the synchronous sweep from get_thread_delta (e.g., per-RO Redis cooldown of 30-60s or rely on reactive doc hooks + initial get_board_thread sweep) after confirming no UI flow depends on unhooked clearing conditions during delta polls.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Resolved by ca45e64: clearing.py / sweep_open_action_items retired; get_thread_delta is now strictly read-only."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-509",
@@ -16199,7 +16369,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16208,7 +16378,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:53 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-533",
@@ -16226,7 +16402,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16235,7 +16411,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:53 passes `ignore_permissions=True` inside `load_active_technician_employee_ids`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-534",
@@ -16253,7 +16435,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16262,7 +16444,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:79 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-535",
@@ -16280,7 +16468,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16289,7 +16477,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:79 passes `ignore_permissions=True` inside `fetch_leaves_with_period`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-536",
@@ -16307,7 +16501,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16316,7 +16510,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:136 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-537",
@@ -16334,7 +16534,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16343,7 +16543,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:136 passes `ignore_permissions=True` inside `compute_entries_frt_hours`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-538",
@@ -16361,7 +16567,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16370,7 +16576,13 @@
       "evidence": "ism-frappe/ism/scheduling/fairness.py:234-369 defines `compute_fairness_ledger` spanning 136 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/fairness.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-539",
@@ -16388,7 +16600,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16397,7 +16609,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py has 873 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-540",
@@ -16415,7 +16633,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16424,7 +16642,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:66 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-541",
@@ -16442,7 +16666,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16451,7 +16675,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:73 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-542",
@@ -16469,7 +16699,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16478,7 +16708,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:198 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-543",
@@ -16496,7 +16732,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16505,7 +16741,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:235 passes `ignore_permissions=True` inside `_upsert_rebalancer_action_item`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-544",
@@ -16523,7 +16765,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16532,7 +16774,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:274 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-545",
@@ -16550,7 +16798,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16559,7 +16807,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:280-464 defines `preview_rebalance_day` spanning 185 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-546",
@@ -16577,7 +16831,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16586,7 +16840,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:503 calls `frappe.db.get_value` inside a loop within `apply_rebalance_day`.",
       "proposed_fix": "Batch-fetch records before the loop with `frappe.get_all(..., filters={'name': ['in', ids]})` or `frappe.get_cached_doc` where appropriate.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-547",
@@ -16604,7 +16864,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16613,7 +16873,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:575-773 defines `on_leave_application_change` spanning 199 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-548",
@@ -16631,7 +16897,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16640,7 +16906,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:839 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-549",
@@ -16658,7 +16930,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -16667,7 +16939,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:839 passes `ignore_permissions=True` inside `on_repair_order_lock_assignments`.",
       "proposed_fix": "Verify explicit authorization/ownership check precedes the privileged call; mark wontfix once audited safe.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-550",
@@ -17272,8 +17550,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/cockpit_view.py:1302 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-572",
@@ -18244,7 +18523,6 @@
       "severity": "medium",
       "zone": "frappe-frontend-spas",
       "files": [
-        "ism-frappe/ism/public/board/app.js",
         "ism-frappe/ism/public/portal/invoices.js",
         "ism-frappe/ism/public/portal/payments.js"
       ],
@@ -18262,7 +18540,13 @@
       "evidence": "Unlike cockpit.js:safeHref() and tech/app.js:safeHttpUrl(), board/app.js:247 (openLink.href = String(revealedInviteUrl)), portal/invoices.js:61 (invoice.download_url), and portal/payments.js:107 (tx.receipt_url) assign server-returned URLs to anchor hrefs without validating http:/https: protocol via new URL(..., window.location.origin).",
       "proposed_fix": "Validate revealedInviteUrl, invoice.download_url, and tx.receipt_url through a safeHttpUrl helper (requiring parsed.protocol === 'http:' || parsed.protocol === 'https:') before rendering or assigning anchor href attributes. Validate JS syntax with node --check.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_pages_and_ssr,ism.tests.test_portal_pages_and_ssr",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Pruned retired/deleted file(s) (ism-frappe/ism/public/board/app.js) during pre-run-007 cleanup; remaining file(s) stay in scope."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-606",
@@ -20211,7 +20495,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -20220,7 +20504,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:71 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-675",
@@ -20238,7 +20528,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -20247,7 +20537,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:78 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-676",
@@ -20265,7 +20561,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -20274,7 +20570,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:203 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-677",
@@ -20292,7 +20594,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -20301,7 +20603,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:283 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-678",
@@ -20319,7 +20627,7 @@
       "source": "static-scanner",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T12:01:45Z",
       "discovered_run": "scan",
       "resolved_run": null,
@@ -20328,7 +20636,13 @@
       "evidence": "ism-frappe/ism/scheduling/rebalancer.py:482-613 defines `apply_rebalance_day` spanning 132 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-679",
@@ -21764,8 +22078,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/serializers.py:85 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-732",
@@ -21791,8 +22106,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/serializers.py:165-294 defines `_serialize_event` spanning 130 lines.",
       "proposed_fix": "Extract cohesive pure helpers while preserving public behavior and adding unit tests first.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-733",
@@ -21818,8 +22134,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py has 1347 lines (warning threshold > 800).",
       "proposed_fix": "Consider extracting cohesive helper submodules once test coverage is verified.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-734",
@@ -21845,8 +22162,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:324 declares @frappe.whitelist on `list_board_threads` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-735",
@@ -21872,8 +22190,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:446 declares @frappe.whitelist on `get_board_thread` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-736",
@@ -21899,8 +22218,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:475 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-737",
@@ -21926,8 +22246,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:568 declares @frappe.whitelist on `get_thread_delta` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-738",
@@ -21953,8 +22274,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:597 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-739",
@@ -21980,8 +22302,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:760 declares @frappe.whitelist on `post_board_capture` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-740",
@@ -22007,8 +22330,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:917 declares @frappe.whitelist on `list_board_action_feed` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-741",
@@ -22034,8 +22358,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:955 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-742",
@@ -22061,8 +22386,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1017 declares @frappe.whitelist on `update_board_action_card` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-743",
@@ -22088,8 +22414,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1033 declares @frappe.whitelist on `get_action_cards_context` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-744",
@@ -22115,8 +22442,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1052 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-745",
@@ -22142,8 +22470,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1189 declares @frappe.whitelist on `get_media` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-746",
@@ -22169,8 +22498,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1220 declares @frappe.whitelist on `reveal_ro_pin` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-747",
@@ -22196,8 +22526,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1253 declares @frappe.whitelist on `reveal_ro_phone_key` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-748",
@@ -22223,8 +22554,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1291 declares @frappe.whitelist on `get_cockpit_dashboard` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-749",
@@ -22250,8 +22582,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1301 declares @frappe.whitelist on `sync_cockpit_action` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-750",
@@ -22277,8 +22610,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1324 declares @frappe.whitelist on `test_media_storage` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-751",
@@ -22304,8 +22638,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/shop_action_item.py:72 declares @frappe.whitelist on `ShopActionItem.resolve` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-752",
@@ -22331,8 +22666,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/shop_action_item.py:102 declares @frappe.whitelist on `create_shop_action_item` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-753",
@@ -22358,8 +22694,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/ism/doctype/shop_action_item/shop_action_item.py:250 declares @frappe.whitelist on `resolve_action_item` without explicit `methods=[...]` (GET requests do not commit and may expose state mutations).",
       "proposed_fix": "Specify explicit `methods=['GET']` or `methods=['POST']` after auditing callers; mark wontfix only if intentional.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-754",
@@ -27325,14 +27662,18 @@
       "branch": null,
       "evidence": "shop_action_item.json grants ISM Technician write=1 and create=1. Unlike update_board_action_card (board.py:1017 -> gateways.py:431), resolve_action_item (shop_action_item.py:249-261) and ShopActionItem.resolve (L71-98) only check has_permission('Shop Action Item', 'write') with no manager-role check and no assert_can_access_ro check, allowing any technician to resolve any Shop Action Item on any RO and silently mark linked manager ACTION_CARDs RESOLVED. Additionally, create_shop_action_item (L197-226) matches existing open items by dedup_key alone and overwrites their fields without checking access to the existing item's linked RO. [Verifier correction: hooks.py:142 shop_action_item_has_permission blocks cross-RO IDOR on unassigned ROs, but allows assigned ISM Technician write access on visible/terminal ROs to call resolve_action_item (silently resolving manager-only linked ACTION_CARDs) or overwrite open Board AI items via dedup_key.]",
       "proposed_fix": "Enforce manager/advisor role gating (or remove write=1 for ISM Technician on Shop Action Item) on resolve_action_item and ShopActionItem.resolve, and validate caller access to the existing item's reference_doctype/reference_name before updating a dedup_key-matched record in create_shop_action_item.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
       "notes": [
         {
           "at": "2026-11-30T13:26:50Z",
           "text": "Approved Option A (ptype-aware write gating in shop_action_item_has_permission + manager gating for RO/SE/board/non-Manual items in shop_action_item.py + dedup_key existing-reference permission check; preserves standalone Manual tech self-service)"
+        },
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Post-ca45e64 addendum: also guard newly added ShopActionItem.dismiss() (shop_action_item.py:93) with _assert_can_mutate_action_item(self), skip retired clearing.py checks, and verify with ism.tests.test_unified_signals (see code-health/rfcs/CH-933.md)."
         }
       ],
-      "updated_at": "2026-11-30T13:26:50Z"
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-934",
@@ -27344,8 +27685,7 @@
       "zone": "frappe-board-backend",
       "files": [
         "ism-frappe/ism/board/gateways.py",
-        "ism-frappe/ism/board/projections.py",
-        "ism-frappe/ism/board/orchestrator.py"
+        "ism-frappe/ism/board/projections.py"
       ],
       "line_hint": 217,
       "symbol": "_publish_board_event",
@@ -27360,8 +27700,14 @@
       "branch": null,
       "evidence": "Unlike ism_board_thread_summary (projections.py:359-365) which delivers via user=recipient from get_realtime_recipients_for_ro(ro_name), _publish_board_event (gateways.py:217-223, including MANAGER ACTION_CARDs), recompute_thread_projection (projections.py:352-358), _sync_linked_action_cards_in_place (projections.py:673-699), and _publish_ai_status (orchestrator.py:120-133) publish to doctype='Shop Board Thread', docname=thread_key. Because shop_board_thread.json grants ISM Technician read=1 with no doc-level has_permission filter on ShopBoardThread, technicians can subscribe to unauthorized RO thread rooms or continue receiving events after reassignment/parts-hold. [Verifier correction: hooks.py:140 shop_board_thread_has_permission gates initial doc_subscribe, but residual Socket.IO room subscriptions persist after technician unassignment or manual_parts_hold=1 unlike ism_board_thread_summary's per-emit get_realtime_recipients_for_ro.]",
       "proposed_fix": "Fan out ism_board_event, ism_board_projection, and ism_board_ai_status to user=recipient via get_realtime_recipients_for_ro(ro_name) (matching ism_board_thread_summary) rather than broadcasting to shared Shop Board Thread document rooms.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Pruned retired/deleted file(s) (ism-frappe/ism/board/orchestrator.py) during pre-run-007 cleanup; remaining file(s) stay in scope."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-935",
@@ -27608,7 +27954,7 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-26T13:08:34Z",
       "discovered_run": "run-004",
       "resolved_run": null,
@@ -27617,7 +27963,13 @@
       "evidence": "rebalancer.py:727-732 loads conflicting Schedule Entries via snapshot-read fetch_blocking_entries before locking. Inside the reassignment loop, it evaluates assignment_locked and status from the stale snapshot (L781-784), acquires _acquire_canonical_rebalance_locks (L801), and directly writes assigned_technician via frappe.db.set_value (L823) without re-reading the locked row. A concurrent RO check-in lock (assignment_locked=1), cancellation, completion, or manual reassignment between L727 and L801 is silently overwritten.",
       "proposed_fix": "After _acquire_canonical_rebalance_locks(sched_str, shop) at L801, re-read the Schedule Entry row with LOCK IN SHARE MODE and re-verify assigned_technician == employee, assignment_locked == 0, and status in REBALANCEABLE_STATUSES before running select_technician_for_slot and frappe.db.set_value.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Closed wontfix during pre-run-007 cleanup: target file(s) retired/deleted (ism-frappe/ism/scheduling/rebalancer.py)."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-944",
@@ -28228,8 +28580,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/board/cockpit_view.py:1286 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-966",
@@ -28255,8 +28608,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:483 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-967",
@@ -28282,8 +28636,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:605 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-968",
@@ -28309,8 +28664,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:966 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-969",
@@ -28336,8 +28692,9 @@
       "branch": null,
       "evidence": "ism-frappe/ism/api/board.py:1063 catches broad exception and silently ignores it.",
       "proposed_fix": "Catch a specific exception type or log the failure via `frappe.log_error` / structured logger.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-970",
@@ -29668,8 +30025,9 @@
       "branch": null,
       "evidence": "Line 445 reads token_uri = (sa_info.get('token_uri') or GDRIVE_TOKEN_URL).strip() directly from the gdrive_service_account_json setting with no scheme or host allowlist, signs it into the JWT aud claim (L459), and sends requests.post(token_uri, ...) (L465). A tampered or misconfigured service account JSON can redirect outbound POST requests to internal/metadata endpoints or exfiltrate signed RS256 assertions.",
       "proposed_fix": "Validate token_uri with urllib.parse.urlparse against an explicit HTTPS allowlist (https://oauth2.googleapis.com/token, https://accounts.google.com/o/oauth2/token) and throw frappe.ValidationError otherwise.",
-      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_board_orchestrator_and_firewall,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
+      "notes": [],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-1018",
@@ -30670,7 +31028,13 @@
       "evidence": "rules/AGENTS.md L39 ('Always Gated Tier') omits 6 write commands present in tools/cli_validation.WRITE_COMMAND_META - SIDECAR_AUTO_EXECUTE_COMMANDS: assign-bin, create-bin, import-tesla, ingest-parts, ingest-tesla, link-vehicle-customer. test_skills_validation.py (_CLI_REF_RE, L14) only checks subcommand names and does not assert documented CLI --flags against cli._build_parser() or write-gate list parity with cli_validation.py.",
       "proposed_fix": "Add the 6 missing commands to rules/AGENTS.md L39 (keeping AGENTS.md strictly < 24,000 bytes) and extend test_skills_validation.py to validate documented --flags against cli._build_parser() and assert rules/AGENTS.md write-gate and sidecar tier sets match tools/cli_validation.py.",
       "verification_cmd": "python -m unittest discover -s ism-agent-os/tests -t ism-agent-os -v",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-01T21:57:32Z",
+          "text": "Post-ca45e64 scope note: Antigravity sidecar Always-Gated list was retired (97e6275/ca45e64) in favor of Paperclip rules/autonomy_policy.json + tools/actor_policy.py. Focus fix on test_skills_validation.py CLI --flag drift against cli._build_parser() and autonomy_policy.json / AGENTS.md gate-sync checks."
+        }
+      ],
+      "updated_at": "2026-12-01T21:57:32Z"
     },
     {
       "id": "CH-1053",
