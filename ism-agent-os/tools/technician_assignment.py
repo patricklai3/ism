@@ -1,7 +1,7 @@
 """Pure-Python technician assignment optimizer & day rebalancer for ISM Agent OS.
 
-Owns the rolling leave-normalized FRT fairness ledger, 4-stage multi-objective scorer
-(Hard Gate -> Sticky Continuity -> Role/Tier Stratification -> Blended Cost with Waiter P80 risk),
+Owns the rolling leave-normalized FRT fairness ledger, 3-stage binary-capability scorer
+(Hard Feasibility Gate -> Sticky Continuity -> Fairness + Schedule-Packing with Waiter P80 risk),
 leave-conflict detection/alerting, and day rebalancing simulation.
 Zero Frappe server or third-party dependencies.
 """
@@ -18,7 +18,6 @@ from typing import Any
 
 DEFAULT_ASSIGNMENT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "rules" / "technician_assignment.json"
 
-VALID_POLICY_MODES: tuple[str, ...] = ("Tiered Waterfall", "Equal Balance", "Weighted Share")
 DAY_NAMES: tuple[str, ...] = (
 	"Monday",
 	"Tuesday",
@@ -35,33 +34,21 @@ Z_80 = 0.8416212335729143
 
 @dataclass(frozen=True)
 class TechnicianAssignmentConfig:
-	"""Editable technician assignment policy & weights loaded from rules/technician_assignment.json."""
+	"""Editable technician assignment weights loaded from rules/technician_assignment.json."""
 
-	assignment_policy_mode: str = "Tiered Waterfall"
 	fairness_window_days: int = 7
-	tier_spillover_threshold_pct: float = 85.0
 	auto_rebalance_skew_threshold_pct: float = 25.0
-	fairness_weight: float = 0.55
-	skill_conservation_weight: float = 0.25
-	skill_preference_weight: float = 0.12
-	schedule_packing_weight: float = 0.08
+	fairness_weight: float = 0.85
+	schedule_packing_weight: float = 0.15
 	default_sigma: float = 0.25
 
 	def validate(self) -> None:
-		if self.assignment_policy_mode not in VALID_POLICY_MODES:
-			raise ValueError(
-				f"assignment_policy_mode must be one of {VALID_POLICY_MODES}, got {self.assignment_policy_mode!r}."
-			)
 		if self.fairness_window_days < 1 or self.fairness_window_days > 30:
 			raise ValueError("fairness_window_days must be between 1 and 30.")
-		if not (0.0 <= self.tier_spillover_threshold_pct <= 100.0):
-			raise ValueError("tier_spillover_threshold_pct must be between 0 and 100.")
 		if not (0.0 <= self.auto_rebalance_skew_threshold_pct <= 100.0):
 			raise ValueError("auto_rebalance_skew_threshold_pct must be between 0 and 100.")
 		for name, val in (
 			("fairness_weight", self.fairness_weight),
-			("skill_conservation_weight", self.skill_conservation_weight),
-			("skill_preference_weight", self.skill_preference_weight),
 			("schedule_packing_weight", self.schedule_packing_weight),
 		):
 			if val < 0.0:
@@ -85,14 +72,10 @@ def load_technician_assignment_config(
 		raise TypeError(f"Technician assignment config must be a JSON object: {cfg_path}")
 
 	cfg = TechnicianAssignmentConfig(
-		assignment_policy_mode=str(raw.get("assignment_policy_mode", "Tiered Waterfall")),
 		fairness_window_days=int(raw.get("fairness_window_days", 7)),
-		tier_spillover_threshold_pct=float(raw.get("tier_spillover_threshold_pct", 85.0)),
 		auto_rebalance_skew_threshold_pct=float(raw.get("auto_rebalance_skew_threshold_pct", 25.0)),
-		fairness_weight=float(raw.get("fairness_weight", 0.55)),
-		skill_conservation_weight=float(raw.get("skill_conservation_weight", 0.25)),
-		skill_preference_weight=float(raw.get("skill_preference_weight", 0.12)),
-		schedule_packing_weight=float(raw.get("schedule_packing_weight", 0.08)),
+		fairness_weight=float(raw.get("fairness_weight", 0.85)),
+		schedule_packing_weight=float(raw.get("schedule_packing_weight", 0.15)),
 		default_sigma=float(raw.get("default_sigma", 0.25)),
 	)
 	cfg.validate()
@@ -504,79 +487,96 @@ def compute_entry_target_day_minutes(
 	return round(day_mins)
 
 
-# --- Skill & Scarcity Helpers ---
+# --- Binary Capability Helpers ---
 
 
-def _normalize_required_skills(reqs: Any) -> list[tuple[str, int]]:
-	out: list[tuple[str, int]] = []
-	for item in reqs or ():
-		if isinstance(item, (list, tuple)) and len(item) >= 2:
-			skill = str(item[0] or "").strip()
-			diff = _cint(item[1], 1)
-			if skill and diff > 0:
-				out.append((skill, diff))
-		elif isinstance(item, Mapping):
-			skill = str(item.get("skill") or "").strip()
-			diff = _cint(item.get("difficulty") or item.get("required_difficulty") or 1, 1)
-			if skill and diff > 0:
-				out.append((skill, diff))
+def _normalize_capabilities(caps: Any) -> list[str]:
+	"""Normalize a capability list/JSON/legacy-skill collection into unique capability names."""
+	if caps is None:
+		return []
+	raw = caps
+	if isinstance(raw, str):
+		text = raw.strip()
+		if not text:
+			return []
+		if text.startswith(("[", "{")):
+			try:
+				raw = json.loads(text)
+			except json.JSONDecodeError:
+				raw = [part.strip() for part in text.split(",") if part.strip()]
+		else:
+			raw = [part.strip() for part in text.split(",") if part.strip()]
+
+	out: list[str] = []
+	seen: set[str] = set()
+
+	def _add(name: Any) -> None:
+		clean = str(name or "").strip()
+		if clean and clean not in seen:
+			seen.add(clean)
+			out.append(clean)
+
+	if isinstance(raw, Mapping):
+		for key, val in raw.items():
+			if isinstance(val, Mapping):
+				if any(_cint(v, 0) > 0 for k, v in val.items() if k != "skill") or bool(val):
+					_add(key)
+			elif val:
+				_add(key)
+		return out
+
+	if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+		for item in raw:
+			if isinstance(item, str):
+				_add(item)
+			elif isinstance(item, (list, tuple)) and item:
+				if len(item) >= 2 and _cint(item[1], 1) <= 0:
+					continue
+				_add(item[0])
+			elif isinstance(item, Mapping):
+				name = item.get("capability") or item.get("capability_name") or item.get("skill") or item.get("name")
+				_add(name)
 	return out
+
+
+def _extract_profile_capabilities(profile: Mapping[str, Any] | None) -> set[str]:
+	if not profile:
+		return set()
+	if "capabilities" in profile and profile.get("capabilities") is not None:
+		return set(_normalize_capabilities(profile.get("capabilities")))
+	if "capabilities_json" in profile and profile.get("capabilities_json") is not None:
+		return set(_normalize_capabilities(profile.get("capabilities_json")))
+	# Defensive fallback for legacy dict inputs containing a "skills" mapping/list
+	if "skills" in profile and profile.get("skills") is not None:
+		return set(_normalize_capabilities(profile.get("skills")))
+	return set()
+
+
+def _extract_entry_required_capabilities(entry: Mapping[str, Any]) -> list[str]:
+	if "required_capabilities" in entry and entry.get("required_capabilities") is not None:
+		return _normalize_capabilities(entry.get("required_capabilities"))
+	if "required_capabilities_json" in entry and entry.get("required_capabilities_json") is not None:
+		return _normalize_capabilities(entry.get("required_capabilities_json"))
+	# Defensive fallback for legacy dict inputs containing "required_skills"
+	if "required_skills" in entry and entry.get("required_skills") is not None:
+		return _normalize_capabilities(entry.get("required_skills"))
+	return []
 
 
 def is_technician_qualified(
 	profile: Mapping[str, Any] | None,
-	required_skills: Sequence[tuple[str, int]],
+	required_capabilities: Sequence[str] | Any,
 ) -> bool:
+	"""Return True if an active shop technician holds every required binary capability."""
 	if not profile or not _cint(profile.get("is_active", 1)):
 		return False
-	skills_map = profile.get("skills") or {}
-	for skill_name, req_diff in required_skills:
-		comp = skills_map.get(skill_name)
-		if not comp or _cint(comp.get("max_difficulty") or 0) < req_diff:
-			return False
-	return True
-
-
-def worst_skill_role(
-	profile: Mapping[str, Any],
-	required_skills: Sequence[tuple[str, int]],
-) -> str:
-	if not required_skills:
-		return "Standard"
-	skills_map = profile.get("skills") or {}
-	rank = {"Preferred": 0, "Standard": 1, "Backup": 2}
-	worst = "Preferred"
-	for skill_name, _ in required_skills:
-		role = str((skills_map.get(skill_name) or {}).get("skill_role") or "Standard").strip()
-		if rank.get(role, 1) > rank.get(worst, 1):
-			worst = role
-	return worst
-
-
-def compute_skill_scarcity_weights(
-	skills: Sequence[Mapping[str, Any]],
-	technicians: Sequence[Mapping[str, Any]],
-) -> dict[str, float]:
-	"""Compute scarcity_weight * (total_active_techs / max(1, holder_count)) per skill."""
-	base_weights: dict[str, float] = {}
-	for row in skills or ():
-		name = str(row.get("name") or "").strip()
-		if name:
-			base_weights[name] = max(0.1, _flt(row.get("scarcity_weight"), 1.0))
-
-	active_techs = [t for t in (technicians or ()) if _cint(t.get("is_active", 1))]
-	total_techs = max(1, len(active_techs))
-	holders: dict[str, int] = {}
-	for t in active_techs:
-		for s_name, comp in (t.get("skills") or {}).items():
-			if _cint((comp or {}).get("max_difficulty") or 0) > 0:
-				holders[s_name] = holders.get(s_name, 0) + 1
-				base_weights.setdefault(s_name, 1.0)
-
-	return {
-		s_name: round(base_w * (total_techs / max(1, holders.get(s_name, 0))), 4)
-		for s_name, base_w in base_weights.items()
-	}
+	if "is_shop_technician" in profile and not _cint(profile.get("is_shop_technician", 1)):
+		return False
+	req_caps = _normalize_capabilities(required_capabilities)
+	if not req_caps:
+		return True
+	tech_caps = _extract_profile_capabilities(profile)
+	return all(cap in tech_caps for cap in req_caps)
 
 
 # --- Fairness Ledger ---
@@ -626,7 +626,12 @@ def compute_fairness_ledger(
 	shop_hours = data.get("shop_hours") or {}
 	holidays = _extract_shop_hours(shop_hours)["holiday_dates"]
 
-	technicians = [t for t in (data.get("technicians") or ()) if _cint(t.get("is_active", 1))]
+	technicians = [
+		t
+		for t in (data.get("technicians") or ())
+		if _cint(t.get("is_active", 1))
+		and ("is_shop_technician" not in t or _cint(t.get("is_shop_technician", 1)))
+	]
 	if not technicians:
 		return {}
 
@@ -689,20 +694,15 @@ def compute_fairness_ledger(
 			day_shift_mins = _shift_net_minutes(eff_day_shift)
 
 		assigned_frt = round(frt_by_emp.get(emp_id, 0.0), 4)
-		weight = max(0.01, _flt(t.get("target_load_weight"), 1.0))
 		norm_load = round(assigned_frt / max(avail_hours, 1.0), 6)
-		weighted_load = round(assigned_frt / max(avail_hours * weight, 1.0), 6)
 		day_sched_mins = day_mins_by_emp.get(emp_id, 0)
 		day_util_pct = round((day_sched_mins / day_shift_mins) * 100.0, 2) if day_shift_mins > 0 else 0.0
 
 		ledger[emp_id] = {
 			"employee": emp_id,
-			"assignment_tier": max(1, _cint(t.get("assignment_tier") or 1)),
-			"target_load_weight": weight,
 			"assigned_frt_hours": assigned_frt,
 			"available_shift_hours": avail_hours,
 			"normalized_load": norm_load,
-			"weighted_load": weighted_load,
 			"target_day_scheduled_minutes": day_sched_mins,
 			"target_day_shift_minutes": round(day_shift_mins),
 			"target_day_util_pct": day_util_pct,
@@ -786,47 +786,6 @@ def _resolve_sticky_candidates_from_context(
 		_add("diagnostic_followup", "Diagnostic->Repair Follow-Up", str(pe["assigned_technician"]))
 
 	return candidates
-
-
-def _compute_overqualification_raw(
-	profile: Mapping[str, Any],
-	reqs: Sequence[tuple[str, int]],
-	skill_weights: Mapping[str, float],
-) -> float:
-	skills_map = profile.get("skills") or {}
-	req_map = dict(reqs)
-	score = 0.0
-
-	for skill_name, req_diff in reqs:
-		comp = skills_map.get(skill_name) or {}
-		max_diff = _cint(comp.get("max_difficulty") or 0)
-		surplus = max(0, max_diff - req_diff)
-		if surplus > 0:
-			score += surplus * _flt(skill_weights.get(skill_name), 1.0)
-
-	for skill_name, comp in skills_map.items():
-		if skill_name in req_map:
-			continue
-		max_diff = _cint((comp or {}).get("max_difficulty") or 0)
-		if max_diff > 0:
-			score += (max_diff ** 1.35) * _flt(skill_weights.get(skill_name), 1.0)
-
-	return round(score, 6)
-
-
-def _compute_preference_cost(
-	profile: Mapping[str, Any],
-	reqs: Sequence[tuple[str, int]],
-) -> float:
-	if not reqs:
-		return 0.0
-	skills_map = profile.get("skills") or {}
-	roles = [str((skills_map.get(skill) or {}).get("skill_role") or "Standard").strip() for skill, _ in reqs]
-	if all(r == "Preferred" for r in roles):
-		return 0.0
-	if any(r == "Preferred" for r in roles):
-		return 0.5
-	return 1.0
 
 
 def _net_gap_minutes(
@@ -927,22 +886,16 @@ def select_technician_for_slot(
 	leaves_by_emp: Mapping[str, Sequence[Mapping[str, Any]]],
 	blocking_entries: Sequence[Mapping[str, Any]],
 	ledger: Mapping[str, Mapping[str, Any]],
-	skill_weights: Mapping[str, float],
 	ro_context: Mapping[str, Mapping[str, Any]],
 	shop_hours: Mapping[str, Any],
 	config: TechnicianAssignmentConfig,
-	policy_mode: str | None = None,
 ) -> dict[str, Any]:
-	"""Run the 4-stage multi-objective technician selection pipeline for one Schedule Entry."""
-	mode = policy_mode or config.assignment_policy_mode
-	if mode not in VALID_POLICY_MODES:
-		raise ValueError(f"Invalid policy_mode {mode!r}; expected one of {VALID_POLICY_MODES}.")
-
+	"""Run the 3-stage binary-capability technician selection pipeline for one Schedule Entry."""
 	se_name = str(entry.get("name") or "")
 	iso_date = _parse_date(entry["scheduled_date"]).isoformat()
 	sched_time = str(entry.get("scheduled_time") or "08:00:00")
 	dur_mins = max(1, _cint(entry.get("estimated_duration") or 60))
-	reqs = _normalize_required_skills(entry.get("required_skills"))
+	req_caps = _extract_entry_required_capabilities(entry)
 	waiter_pref = str(entry.get("waiter_preference") or "Drop-Off")
 
 	sh = _extract_shop_hours(shop_hours)
@@ -952,7 +905,10 @@ def select_technician_for_slot(
 	cand_start_dt, cand_end_dt = entry_datetimes(entry, shop_hours=shop_hours)
 
 	profiles: dict[str, Mapping[str, Any]] = {
-		str(t["employee"]): t for t in technicians if _cint(t.get("is_active", 1))
+		str(t["employee"]): t
+		for t in technicians
+		if _cint(t.get("is_active", 1))
+		and ("is_shop_technician" not in t or _cint(t.get("is_shop_technician", 1)))
 	}
 
 	# Index blocking intervals per technician (excluding self)
@@ -976,14 +932,14 @@ def select_technician_for_slot(
 			}
 		)
 
-	# --- STAGE 1: Hard Feasibility Gate ---
+	# --- STAGE 1: Hard Feasibility Gate (Binary Capabilities + Shift/Leave + Overlap) ---
 	feasible_ids: list[str] = []
 	excluded: dict[str, str] = {}
 	eff_shift_on_iso: dict[str, dict[str, timedelta | None] | None] = {}
 
 	for emp_id in sorted(profiles.keys()):
 		prof = profiles[emp_id]
-		if not is_technician_qualified(prof, reqs):
+		if not is_technician_qualified(prof, req_caps):
 			excluded[emp_id] = "unqualified"
 			continue
 
@@ -1023,8 +979,7 @@ def select_technician_for_slot(
 			"reason_details": {
 				"feasible_count": 0,
 				"excluded": excluded,
-				"required_skills": [[s, d] for s, d in reqs],
-				"policy_mode": mode,
+				"required_capabilities": list(req_caps),
 			},
 		}
 
@@ -1041,106 +996,18 @@ def select_technician_for_slot(
 					"excluded": excluded,
 					"sticky_type": sticky_type,
 					"sticky_label": sticky_label,
-					"required_skills": [[s, d] for s, d in reqs],
-					"policy_mode": mode,
+					"required_capabilities": list(req_caps),
 				},
 			}
 
-	# --- STAGE 3: Role Gate & Policy Stratification ---
-	primary_ids: list[str] = []
-	backup_ids: list[str] = []
-	for emp_id in feasible_ids:
-		w_role = worst_skill_role(profiles[emp_id], reqs)
-		if w_role in ("Preferred", "Standard"):
-			primary_ids.append(emp_id)
-		else:
-			backup_ids.append(emp_id)
-
-	shop_cap = config.tier_spillover_threshold_pct
-
-	def _under_soft_cap(emp_id: str) -> bool:
-		prof = profiles[emp_id]
-		raw_cap = prof.get("daily_soft_cap_pct")
-		cap = _flt(raw_cap) if (raw_cap is not None and _flt(raw_cap) > 0.0) else shop_cap
-		util = _flt((ledger.get(emp_id) or {}).get("target_day_util_pct"), 0.0)
-		return util < cap
-
-	active_pool: list[str] = []
-	role_group = "Primary"
-	selected_tier: int | None = None
-	spillover_used = False
-	cap_bypassed = False
-
-	if mode == "Tiered Waterfall":
-		if primary_ids:
-			primary_tiers = sorted({max(1, _cint(profiles[e].get("assignment_tier") or 1)) for e in primary_ids})
-			min_primary_tier = primary_tiers[0]
-			for tier in primary_tiers:
-				tier_cands = [
-					e
-					for e in primary_ids
-					if max(1, _cint(profiles[e].get("assignment_tier") or 1)) == tier and _under_soft_cap(e)
-				]
-				if tier_cands:
-					active_pool = tier_cands
-					selected_tier = tier
-					role_group = "Primary"
-					spillover_used = tier > min_primary_tier
-					break
-			if not active_pool:
-				for tier in primary_tiers:
-					tier_cands = [e for e in primary_ids if max(1, _cint(profiles[e].get("assignment_tier") or 1)) == tier]
-					if tier_cands:
-						active_pool = tier_cands
-						selected_tier = tier
-						role_group = "Primary"
-						cap_bypassed = True
-						break
-		if not active_pool and backup_ids:
-			role_group = "Backup"
-			backup_tiers = sorted({max(1, _cint(profiles[e].get("assignment_tier") or 1)) for e in backup_ids})
-			for tier in backup_tiers:
-				tier_cands = [
-					e
-					for e in backup_ids
-					if max(1, _cint(profiles[e].get("assignment_tier") or 1)) == tier and _under_soft_cap(e)
-				]
-				if tier_cands:
-					active_pool = tier_cands
-					selected_tier = tier
-					break
-			if not active_pool:
-				for tier in backup_tiers:
-					tier_cands = [e for e in backup_ids if max(1, _cint(profiles[e].get("assignment_tier") or 1)) == tier]
-					if tier_cands:
-						active_pool = tier_cands
-						selected_tier = tier
-						cap_bypassed = True
-						break
-	else:
-		if primary_ids:
-			active_pool = list(primary_ids)
-			role_group = "Primary"
-		else:
-			active_pool = list(backup_ids)
-			role_group = "Backup"
-
-	# --- STAGE 4: Blended Multi-Objective Cost (Lower Cost Wins) ---
+	# --- STAGE 3: Fairness + Schedule-Packing Cost (Lower Cost Wins) ---
 	w_f = config.fairness_weight
-	w_c = config.skill_conservation_weight
-	w_p = config.skill_preference_weight
 	w_k = config.schedule_packing_weight
 
-	load_key = "weighted_load" if mode == "Weighted Share" else "normalized_load"
-	raw_loads = {e: _flt((ledger.get(e) or {}).get(load_key), 0.0) for e in active_pool}
+	raw_loads = {e: _flt((ledger.get(e) or {}).get("normalized_load"), 0.0) for e in feasible_ids}
 	min_load = min(raw_loads.values())
 	max_load = max(raw_loads.values())
 	load_span = max_load - min_load
-
-	raw_overquals = {e: _compute_overqualification_raw(profiles[e], reqs, skill_weights) for e in active_pool}
-	min_oq = min(raw_overquals.values())
-	max_oq = max(raw_overquals.values())
-	oq_span = max_oq - min_oq
 
 	day_segs = [seg for seg in segments if seg["date"] == iso_date]
 	if day_segs:
@@ -1151,10 +1018,8 @@ def select_technician_for_slot(
 		cand_end_td = cand_start_td + timedelta(minutes=dur_mins)
 
 	scored: list[dict[str, Any]] = []
-	for emp_id in active_pool:
+	for emp_id in feasible_ids:
 		norm_load = 0.0 if load_span <= 1e-9 else (raw_loads[emp_id] - min_load) / load_span
-		overqual_cost = 0.0 if oq_span <= 1e-9 else (raw_overquals[emp_id] - min_oq) / oq_span
-		pref_cost = _compute_preference_cost(profiles[emp_id], reqs)
 		pack_cost, waiter_risk = _compute_packing_and_waiter_cost(
 			iso_date=iso_date,
 			cand_start_td=cand_start_td,
@@ -1164,32 +1029,24 @@ def select_technician_for_slot(
 			waiter_preference=waiter_pref,
 			default_sigma=config.default_sigma,
 		)
-		total_cost = round(
-			w_f * norm_load + w_c * overqual_cost + w_p * pref_cost + w_k * pack_cost,
-			6,
-		)
+		total_cost = round(w_f * norm_load + w_k * pack_cost, 6)
 		scored.append(
 			{
 				"employee": emp_id,
 				"total_cost": total_cost,
 				"raw_load": round(raw_loads[emp_id], 6),
 				"norm_load": round(norm_load, 6),
-				"overqual_raw": raw_overquals[emp_id],
-				"overqual_cost": round(overqual_cost, 6),
-				"pref_cost": round(pref_cost, 6),
 				"pack_cost": round(pack_cost, 6),
 				"waiter_spillover_risk": waiter_risk,
 			}
 		)
 
-	scored.sort(key=lambda r: (r["total_cost"], r["raw_load"], r["overqual_raw"], r["employee"]))
+	scored.sort(key=lambda r: (r["total_cost"], r["raw_load"], r["employee"]))
 	winner = scored[0]
 	winner_emp = winner["employee"]
-	tier_str = f" T{selected_tier}" if selected_tier is not None else ""
-	spill_str = " (spillover)" if spillover_used else (" (soft-cap bypass)" if cap_bypassed else "")
 	reason = (
-		f"{mode}{tier_str} [{role_group}]{spill_str}: cost={winner['total_cost']:.3f} "
-		f"(load={winner['raw_load']:.2f}, oq={winner['overqual_raw']:.2f}, pref={winner['pref_cost']:.2f}, pack={winner['pack_cost']:.2f})"
+		f"Fairness+Packing: cost={winner['total_cost']:.3f} "
+		f"(load={winner['raw_load']:.2f}, pack={winner['pack_cost']:.2f})"
 	)
 	return {
 		"assigned_technician": winner_emp,
@@ -1198,12 +1055,7 @@ def select_technician_for_slot(
 		"reason_details": {
 			"feasible_count": len(feasible_ids),
 			"excluded": excluded,
-			"policy_mode": mode,
-			"role_group": role_group,
-			"selected_tier": selected_tier,
-			"spillover_used": spillover_used,
-			"cap_bypassed": cap_bypassed,
-			"required_skills": [[s, d] for s, d in reqs],
+			"required_capabilities": list(req_caps),
 			"winner": winner,
 			"candidates": scored,
 		},
@@ -1288,26 +1140,8 @@ def _detect_leave_conflicts(
 
 def _compute_spread_pct(
 	ledger: Mapping[str, Mapping[str, Any]],
-	profiles: Mapping[str, Mapping[str, Any]],
 	on_duty_emp_ids: Sequence[str],
-	policy_mode: str,
 ) -> float:
-	if len(on_duty_emp_ids) < 2:
-		return 0.0
-	if policy_mode == "Tiered Waterfall":
-		by_tier: dict[int, list[float]] = {}
-		for emp_id in on_duty_emp_ids:
-			if emp_id not in ledger or emp_id not in profiles:
-				continue
-			tier = max(1, _cint(profiles[emp_id].get("assignment_tier") or 1))
-			by_tier.setdefault(tier, []).append(_flt(ledger[emp_id].get("target_day_util_pct"), 0.0))
-		max_spread = 0.0
-		for utils in by_tier.values():
-			if len(utils) >= 2:
-				spread = max(utils) - min(utils)
-				max_spread = max(max_spread, spread)
-		return round(max_spread, 2)
-
 	utils = [_flt(ledger[e].get("target_day_util_pct"), 0.0) for e in on_duty_emp_ids if e in ledger]
 	if len(utils) < 2:
 		return 0.0
@@ -1325,13 +1159,11 @@ def _ledger_add_or_sub(
 		return
 	new_frt = max(0.0, round(_flt(row["assigned_frt_hours"]) + frt_delta, 4))
 	avail_h = _flt(row["available_shift_hours"])
-	weight = max(0.01, _flt(row["target_load_weight"], 1.0))
 	new_day_mins = max(0, int(row["target_day_scheduled_minutes"]) + day_mins_delta)
 	day_shift_mins = int(row["target_day_shift_minutes"])
 
 	row["assigned_frt_hours"] = new_frt
 	row["normalized_load"] = round(new_frt / max(avail_h, 1.0), 6)
-	row["weighted_load"] = round(new_frt / max(avail_h * weight, 1.0), 6)
 	row["target_day_scheduled_minutes"] = new_day_mins
 	row["target_day_util_pct"] = round((new_day_mins / day_shift_mins) * 100.0, 2) if day_shift_mins > 0 else 0.0
 
@@ -1340,20 +1172,20 @@ def run_rebalance_analysis(
 	dataset: Mapping[str, Any],
 	*,
 	config: TechnicianAssignmentConfig | None = None,
-	policy_mode: str | None = None,
 	entry_names: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-	"""Simulate multi-objective day rebalancing and leave-conflict resolution without mutating Frappe."""
+	"""Simulate binary-capability day rebalancing and leave-conflict resolution without mutating Frappe."""
 	data = _unwrap_dataset(dataset)
 	cfg = config or load_technician_assignment_config()
-	mode = policy_mode or cfg.assignment_policy_mode
-	if mode not in VALID_POLICY_MODES:
-		raise ValueError(f"Invalid policy_mode {mode!r}; expected one of {VALID_POLICY_MODES}.")
 
 	iso_date = _parse_date(data["date"]).isoformat()
 	shop_hours = data.get("shop_hours") or {}
-	skills = data.get("skills") or []
-	technicians = [t for t in (data.get("technicians") or ()) if _cint(t.get("is_active", 1))]
+	technicians = [
+		t
+		for t in (data.get("technicians") or ())
+		if _cint(t.get("is_active", 1))
+		and ("is_shop_technician" not in t or _cint(t.get("is_shop_technician", 1)))
+	]
 	profiles = {str(t["employee"]): t for t in technicians}
 	leaves_by_emp = _index_leaves_by_emp(data.get("leaves") or ())
 	window_entries = [dict(e) for e in (data.get("window_entries") or ())]
@@ -1375,7 +1207,7 @@ def run_rebalance_analysis(
 	on_duty_ids = [
 		e for e, row in before_ledger.items() if int(row.get("target_day_shift_minutes") or 0) > 0
 	]
-	before_spread = _compute_spread_pct(before_ledger, profiles, on_duty_ids, mode)
+	before_spread = _compute_spread_pct(before_ledger, on_duty_ids)
 
 	# Detect leave conflicts (merge pre-flagged from API with local computation)
 	conflicts_map = _detect_leave_conflicts(target_entries, profiles, leaves_by_emp, shop_hours)
@@ -1438,7 +1270,6 @@ def run_rebalance_analysis(
 		return {
 			"success": True,
 			"date": iso_date,
-			"policy_mode": mode,
 			"config": asdict(cfg),
 			"before_spread_pct": before_spread,
 			"after_spread_pct": before_spread,
@@ -1453,8 +1284,6 @@ def run_rebalance_analysis(
 			"fairness_ledger_after": before_ledger,
 			"apply_payload": {"target_date": iso_date, "assignments": []},
 		}
-
-	skill_weights = compute_skill_scarcity_weights(skills, technicians)
 
 	# Build simulated ledger & blocking schedule by removing unlocked entries first
 	unlocked_names = {str(e["name"]) for e in unlocked_entries}
@@ -1476,10 +1305,10 @@ def run_rebalance_analysis(
 		dict(e) for e in window_entries if str(e.get("name") or "") not in unlocked_names
 	]
 
-	# Order unlocked entries: leave conflicts -> comebacks -> scarcest qualified count -> longest duration -> earliest time -> name
+	# Order unlocked entries: leave conflicts -> comebacks -> fewest qualified techs -> longest duration -> earliest time -> name
 	def _qualified_count(entry: Mapping[str, Any]) -> int:
-		reqs = _normalize_required_skills(entry.get("required_skills"))
-		return sum(1 for t in technicians if is_technician_qualified(t, reqs))
+		req_caps = _extract_entry_required_capabilities(entry)
+		return sum(1 for t in technicians if is_technician_qualified(t, req_caps))
 
 	ordered_unlocked = sorted(
 		unlocked_entries,
@@ -1508,11 +1337,9 @@ def run_rebalance_analysis(
 			leaves_by_emp=leaves_by_emp,
 			blocking_entries=sim_blocking,
 			ledger=sim_ledger,
-			skill_weights=skill_weights,
 			ro_context=ro_context,
 			shop_hours=shop_hours,
 			config=cfg,
-			policy_mode=mode,
 		)
 		chosen = decision.get("assigned_technician")
 
@@ -1589,12 +1416,11 @@ def run_rebalance_analysis(
 				}
 			)
 
-	after_spread = _compute_spread_pct(sim_ledger, profiles, on_duty_ids, mode)
+	after_spread = _compute_spread_pct(sim_ledger, on_duty_ids)
 
 	return {
 		"success": True,
 		"date": iso_date,
-		"policy_mode": mode,
 		"config": asdict(cfg),
 		"before_spread_pct": before_spread,
 		"after_spread_pct": after_spread,

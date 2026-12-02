@@ -17,7 +17,7 @@ from tools.technician_assignment import (
 	TechnicianAssignmentConfig,
 	_detect_leave_conflicts,
 	compute_fairness_ledger,
-	compute_skill_scarcity_weights,
+	is_technician_qualified,
 	load_technician_assignment_config,
 	run_rebalance_analysis,
 	select_technician_for_slot,
@@ -48,48 +48,40 @@ def _default_shop_hours(holidays: list[str] | None = None) -> dict:
 def _make_tech(
 	emp: str,
 	*,
-	tier: int = 1,
-	weight: float = 1.0,
-	soft_cap: float | None = None,
-	skills: dict[str, tuple[int, str]] | None = None,
+	capabilities: list[str] | None = None,
 	weekly_schedule: dict | None = None,
 	is_active: int = 1,
+	is_shop_technician: int = 1,
 ) -> dict:
-	skills_dict = {
-		s: {"skill": s, "max_difficulty": d, "skill_role": r}
-		for s, (d, r) in (skills or {}).items()
-	}
 	return {
 		"employee": emp,
 		"employee_name": emp,
 		"is_active": is_active,
-		"assignment_tier": tier,
-		"target_load_weight": weight,
-		"daily_soft_cap_pct": soft_cap,
-		"skills": skills_dict,
+		"is_shop_technician": is_shop_technician,
+		"capabilities": list(capabilities or []),
 		"weekly_schedule": weekly_schedule or {},
 	}
 
 
 class TestTechnicianAssignmentOptimizer(unittest.TestCase):
-	"""Verify pure-Python fairness ledger, 4-stage multi-objective scorer, and day rebalancing."""
+	"""Verify pure-Python fairness ledger, 3-stage binary-capability scorer, and day rebalancing."""
 
 	def test_default_config_loads_and_validates(self) -> None:
 		cfg = load_technician_assignment_config()
-		self.assertEqual(cfg.assignment_policy_mode, "Tiered Waterfall")
 		self.assertEqual(cfg.fairness_window_days, 7)
-		self.assertAlmostEqual(cfg.tier_spillover_threshold_pct, 85.0)
-		self.assertAlmostEqual(cfg.fairness_weight, 0.55)
-		self.assertAlmostEqual(cfg.skill_conservation_weight, 0.25)
-		self.assertAlmostEqual(cfg.skill_preference_weight, 0.12)
-		self.assertAlmostEqual(cfg.schedule_packing_weight, 0.08)
+		self.assertAlmostEqual(cfg.auto_rebalance_skew_threshold_pct, 25.0)
+		self.assertAlmostEqual(cfg.fairness_weight, 0.85)
+		self.assertAlmostEqual(cfg.schedule_packing_weight, 0.15)
+		self.assertAlmostEqual(cfg.default_sigma, 0.25)
 
-		with self.assertRaises(ValueError):
-			TechnicianAssignmentConfig(assignment_policy_mode="Invalid").validate()
 		with self.assertRaises(ValueError):
 			TechnicianAssignmentConfig(fairness_window_days=0).validate()
 		with self.assertRaises(ValueError):
 			TechnicianAssignmentConfig(fairness_weight=-0.1).validate()
+		with self.assertRaises(ValueError):
+			TechnicianAssignmentConfig(schedule_packing_weight=-0.1).validate()
+		with self.assertRaises(ValueError):
+			TechnicianAssignmentConfig(default_sigma=0.0).validate()
 
 	def test_fairness_ledger_comeback_leave_and_holiday_normalization(self) -> None:
 		# 2026-12-07 (Mon) -> 2026-12-11 (Fri), 5-day window; 2026-12-09 is holiday -> 4 open days (34h)
@@ -97,8 +89,8 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 			"date": "2026-12-11",
 			"shop_hours": _default_shop_hours(holidays=["2026-12-09"]),
 			"technicians": [
-				_make_tech("TECH-A", tier=1, weight=1.0),
-				_make_tech("TECH-B", tier=1, weight=1.5),
+				_make_tech("TECH-A"),
+				_make_tech("TECH-B"),
 			],
 			"leaves": [
 				# TECH-A takes 1 full day + 1 half-day (Morning = 4h off, Afternoon = 4.5h remaining)
@@ -180,19 +172,27 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 		# Comeback still counts toward target-day utilization (120m / 510m)
 		self.assertEqual(ledger["TECH-A"]["target_day_scheduled_minutes"], 120)
 
-		# TECH-B: 4 open days = 34.0h available; weight=1.5 -> weighted_load = 6 / (34 * 1.5)
+		# TECH-B: 4 open days = 34.0h available -> normalized_load = 6 / 34
 		self.assertAlmostEqual(ledger["TECH-B"]["available_shift_hours"], 34.0, places=2)
 		self.assertAlmostEqual(ledger["TECH-B"]["assigned_frt_hours"], 6.0, places=2)
-		self.assertAlmostEqual(ledger["TECH-B"]["weighted_load"], 6.0 / (34.0 * 1.5), places=4)
+		self.assertAlmostEqual(ledger["TECH-B"]["normalized_load"], 6.0 / 34.0, places=4)
+		self.assertNotIn("weighted_load", ledger["TECH-B"])
+		self.assertNotIn("assignment_tier", ledger["TECH-B"])
 
-	def test_four_stage_scoring_policies_sticky_conservation_and_waiter_p80(self) -> None:
+	def test_three_stage_scoring_binary_capabilities_sticky_fairness_and_waiter_p80(self) -> None:
 		shop_hours = _default_shop_hours()
 		cfg = TechnicianAssignmentConfig()
 
-		# 1. Sticky Continuity (Comeback, Parts Hold, Diagnostic->Repair) + Unqualified Bypass
+		# 1. Binary capability eligibility (including defensive legacy skills fallback)
+		self.assertTrue(is_technician_qualified(_make_tech("T-CAP", capabilities=["Brakes", "High Voltage"]), ["High Voltage"]))
+		self.assertFalse(is_technician_qualified(_make_tech("T-CAP", capabilities=["Brakes"]), ["High Voltage"]))
+		self.assertFalse(is_technician_qualified(_make_tech("T-NONTECH", capabilities=["Brakes"], is_shop_technician=0), ["Brakes"]))
+		self.assertTrue(is_technician_qualified({"employee": "T-LEG", "is_active": 1, "skills": {"Brakes": {"max_difficulty": 2}}}, [["Brakes", 2]]))
+
+		# 2. Sticky Continuity (Diagnostic->Repair) + Unqualified Bypass
 		techs = [
-			_make_tech("TECH-1", skills={"Brakes": (2, "Standard"), "HV": (3, "Preferred")}),
-			_make_tech("TECH-2", skills={"Brakes": (2, "Standard")}),
+			_make_tech("TECH-1", capabilities=["Brakes", "High Voltage"]),
+			_make_tech("TECH-2", capabilities=["Brakes"]),
 		]
 		ro_ctx = {
 			"RO-DIAG": {
@@ -210,8 +210,8 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 			}
 		}
 		ledger = {
-			"TECH-1": {"normalized_load": 0.0, "weighted_load": 0.0, "target_day_util_pct": 0.0},
-			"TECH-2": {"normalized_load": 0.8, "weighted_load": 0.8, "target_day_util_pct": 50.0},
+			"TECH-1": {"normalized_load": 0.0, "target_day_util_pct": 0.0},
+			"TECH-2": {"normalized_load": 0.8, "target_day_util_pct": 50.0},
 		}
 		# Qualified sticky tech TECH-2 wins despite higher load
 		dec_sticky = select_technician_for_slot(
@@ -221,13 +221,12 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 				"scheduled_date": "2026-12-10",
 				"scheduled_time": "09:00:00",
 				"estimated_duration": 60,
-				"required_skills": [["Brakes", 2]],
+				"required_capabilities": ["Brakes"],
 			},
 			technicians=techs,
 			leaves_by_emp={},
 			blocking_entries=[],
 			ledger=ledger,
-			skill_weights={"Brakes": 1.0, "HV": 2.0},
 			ro_context=ro_ctx,
 			shop_hours=shop_hours,
 			config=cfg,
@@ -235,7 +234,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 		self.assertEqual(dec_sticky["assigned_technician"], "TECH-2")
 		self.assertEqual(dec_sticky["assignment_mode"], "Sticky Continuity")
 
-		# Unqualified sticky tech TECH-2 bypassed for HV L3
+		# Unqualified sticky tech TECH-2 bypassed for High Voltage
 		dec_bypass = select_technician_for_slot(
 			{
 				"name": "SE-HV",
@@ -243,121 +242,53 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 				"scheduled_date": "2026-12-10",
 				"scheduled_time": "09:00:00",
 				"estimated_duration": 60,
-				"required_skills": [["HV", 3]],
+				"required_capabilities": ["High Voltage"],
 			},
 			technicians=techs,
 			leaves_by_emp={},
 			blocking_entries=[],
 			ledger=ledger,
-			skill_weights={"Brakes": 1.0, "HV": 2.0},
 			ro_context=ro_ctx,
 			shop_hours=shop_hours,
 			config=cfg,
 		)
 		self.assertEqual(dec_bypass["assigned_technician"], "TECH-1")
 
-		# 2. Tiered Waterfall Spillover vs Equal Balance vs Weighted Share
-		tier_techs = [
-			_make_tech("T1-WORKHORSE", tier=1, weight=1.0, soft_cap=80.0, skills={"Brakes": (2, "Standard")}),
-			_make_tech("T2-BUFFER", tier=2, weight=2.0, skills={"Brakes": (2, "Standard")}),
+		# 3. Fairness balancing: lowest normalized_load among qualified techs wins
+		fair_techs = [
+			_make_tech("TECH-HEAVY", capabilities=["Brakes"]),
+			_make_tech("TECH-LIGHT", capabilities=["Brakes"]),
 		]
-		tier_ledger = {
-			"T1-WORKHORSE": {"normalized_load": 0.5, "weighted_load": 0.5, "target_day_util_pct": 85.0},
-			"T2-BUFFER": {"normalized_load": 0.6, "weighted_load": 0.3, "target_day_util_pct": 20.0},
+		fair_ledger = {
+			"TECH-HEAVY": {"normalized_load": 0.65, "target_day_util_pct": 70.0},
+			"TECH-LIGHT": {"normalized_load": 0.25, "target_day_util_pct": 25.0},
 		}
-		base_entry = {
-			"name": "SE-TIER",
-			"scheduled_date": "2026-12-10",
-			"scheduled_time": "13:00:00",
-			"estimated_duration": 60,
-			"required_skills": [["Brakes", 2]],
-		}
-		# Tiered Waterfall: T1 exceeds its 80% soft cap -> spills over to T2
-		dec_wf = select_technician_for_slot(
-			base_entry,
-			technicians=tier_techs,
-			leaves_by_emp={},
-			blocking_entries=[],
-			ledger=tier_ledger,
-			skill_weights={"Brakes": 1.0},
-			ro_context={},
-			shop_hours=shop_hours,
-			config=cfg,
-			policy_mode="Tiered Waterfall",
-		)
-		self.assertEqual(dec_wf["assigned_technician"], "T2-BUFFER")
-		self.assertTrue(dec_wf["reason_details"]["spillover_used"])
-
-		# Equal Balance: ignores tiers, lowest normalized_load (T1 at 0.5 < T2 at 0.6) wins
-		dec_eq = select_technician_for_slot(
-			base_entry,
-			technicians=tier_techs,
-			leaves_by_emp={},
-			blocking_entries=[],
-			ledger=tier_ledger,
-			skill_weights={"Brakes": 1.0},
-			ro_context={},
-			shop_hours=shop_hours,
-			config=cfg,
-			policy_mode="Equal Balance",
-		)
-		self.assertEqual(dec_eq["assigned_technician"], "T1-WORKHORSE")
-
-		# Weighted Share: lowest weighted_load (T2 at 0.3 < T1 at 0.5) wins
-		dec_ws = select_technician_for_slot(
-			base_entry,
-			technicians=tier_techs,
-			leaves_by_emp={},
-			blocking_entries=[],
-			ledger=tier_ledger,
-			skill_weights={"Brakes": 1.0},
-			ro_context={},
-			shop_hours=shop_hours,
-			config=cfg,
-			policy_mode="Weighted Share",
-		)
-		self.assertEqual(dec_ws["assigned_technician"], "T2-BUFFER")
-
-		# 3. Skill Conservation: generalist chosen over scarce L3 HV specialist when load equal
-		scarcity_techs = [
-			_make_tech("SPEC", skills={"Tires": (2, "Standard"), "HV": (3, "Preferred")}),
-			_make_tech("GEN", skills={"Tires": (2, "Standard")}),
-		]
-		scarcity_weights = compute_skill_scarcity_weights(
-			[{"name": "Tires", "scarcity_weight": 1.0}, {"name": "HV", "scarcity_weight": 3.0}],
-			scarcity_techs,
-		)
-		equal_ledger = {
-			"SPEC": {"normalized_load": 0.2, "weighted_load": 0.2, "target_day_util_pct": 20.0},
-			"GEN": {"normalized_load": 0.2, "weighted_load": 0.2, "target_day_util_pct": 20.0},
-		}
-		dec_cons = select_technician_for_slot(
+		dec_fair = select_technician_for_slot(
 			{
-				"name": "SE-TIRE",
+				"name": "SE-FAIR",
 				"scheduled_date": "2026-12-10",
-				"scheduled_time": "10:00:00",
+				"scheduled_time": "13:00:00",
 				"estimated_duration": 60,
-				"required_skills": [["Tires", 1]],
+				"required_capabilities": ["Brakes"],
 			},
-			technicians=scarcity_techs,
+			technicians=fair_techs,
 			leaves_by_emp={},
 			blocking_entries=[],
-			ledger=equal_ledger,
-			skill_weights=scarcity_weights,
+			ledger=fair_ledger,
 			ro_context={},
 			shop_hours=shop_hours,
 			config=cfg,
 		)
-		self.assertEqual(dec_cons["assigned_technician"], "GEN")
+		self.assertEqual(dec_fair["assigned_technician"], "TECH-LIGHT")
 
 		# 4. Waiter P80 Spillover Avoidance
 		waiter_techs = [
-			_make_tech("TECH-BUSY-PREV", skills={"Tires": (2, "Standard")}),
-			_make_tech("TECH-CLEAN", skills={"Tires": (2, "Standard")}),
+			_make_tech("TECH-BUSY-PREV", capabilities=["Tires"]),
+			_make_tech("TECH-CLEAN", capabilities=["Tires"]),
 		]
 		waiter_ledger = {
-			"TECH-BUSY-PREV": {"normalized_load": 0.2, "weighted_load": 0.2, "target_day_util_pct": 20.0},
-			"TECH-CLEAN": {"normalized_load": 0.2, "weighted_load": 0.2, "target_day_util_pct": 20.0},
+			"TECH-BUSY-PREV": {"normalized_load": 0.2, "target_day_util_pct": 20.0},
+			"TECH-CLEAN": {"normalized_load": 0.2, "target_day_util_pct": 20.0},
 		}
 		# TECH-BUSY-PREV has a 120m job 08:00-10:00 whose P80 end (~10:28) spills over a 10:00 Waiter!
 		dec_waiter = select_technician_for_slot(
@@ -367,7 +298,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 				"scheduled_time": "10:00:00",
 				"estimated_duration": 60,
 				"waiter_preference": "Waiter",
-				"required_skills": [["Tires", 1]],
+				"required_capabilities": ["Tires"],
 			},
 			technicians=waiter_techs,
 			leaves_by_emp={},
@@ -384,7 +315,6 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 				}
 			],
 			ledger=waiter_ledger,
-			skill_weights={"Tires": 1.0},
 			ro_context={},
 			shop_hours=shop_hours,
 			config=cfg,
@@ -395,13 +325,9 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 		dataset = {
 			"date": "2026-12-10",
 			"shop_hours": _default_shop_hours(),
-			"skills": [
-				{"name": "Brakes", "scarcity_weight": 1.0},
-				{"name": "HV", "scarcity_weight": 3.0},
-			],
 			"technicians": [
-				_make_tech("TECH-A", tier=1, skills={"Brakes": (2, "Standard"), "HV": (3, "Preferred")}),
-				_make_tech("TECH-B", tier=1, skills={"Brakes": (2, "Standard")}),
+				_make_tech("TECH-A", capabilities=["Brakes", "High Voltage"]),
+				_make_tech("TECH-B", capabilities=["Brakes"]),
 			],
 			"leaves": [
 				{
@@ -424,7 +350,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 					"status": "Scheduled",
 					"assigned_technician": "TECH-A",
 					"assignment_locked": 0,
-					"required_skills": [["Brakes", 2]],
+					"required_capabilities": ["Brakes"],
 					"frt_hours": 1.0,
 				},
 				# Locked Brakes entry on TECH-A (on leave) -> must NOT move, emits locked_conflict alert
@@ -438,10 +364,10 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 					"status": "Scheduled",
 					"assigned_technician": "TECH-A",
 					"assignment_locked": 1,
-					"required_skills": [["Brakes", 2]],
+					"required_capabilities": ["Brakes"],
 					"frt_hours": 1.0,
 				},
-				# Unlocked HV L3 entry on TECH-A (on leave) -> TECH-B unqualified -> unresolvable alert
+				# Unlocked High Voltage entry on TECH-A (on leave) -> TECH-B unqualified -> unresolvable alert
 				{
 					"name": "SE-UNRESOLVABLE",
 					"repair_order": "RO-3",
@@ -452,7 +378,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 					"status": "Scheduled",
 					"assigned_technician": "TECH-A",
 					"assignment_locked": 0,
-					"required_skills": [["HV", 3]],
+					"required_capabilities": ["High Voltage"],
 					"frt_hours": 1.0,
 				},
 			],
@@ -527,10 +453,9 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 			"data": {
 				"date": "2026-12-10",
 				"shop_hours": _default_shop_hours(),
-				"skills": [{"name": "Brakes", "scarcity_weight": 1.0}],
 				"technicians": [
-					_make_tech("TECH-A", tier=1, skills={"Brakes": (2, "Standard")}),
-					_make_tech("TECH-B", tier=1, skills={"Brakes": (2, "Standard")}),
+					_make_tech("TECH-A", capabilities=["Brakes"]),
+					_make_tech("TECH-B", capabilities=["Brakes"]),
 				],
 				"leaves": [],
 				"window_entries": [
@@ -543,7 +468,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 						"status": "Scheduled",
 						"assigned_technician": "TECH-A",
 						"assignment_locked": 1,
-						"required_skills": [["Brakes", 2]],
+						"required_capabilities": ["Brakes"],
 						"frt_hours": 2.0,
 					},
 					{
@@ -555,7 +480,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 						"status": "Scheduled",
 						"assigned_technician": "TECH-A",
 						"assignment_locked": 0,
-						"required_skills": [["Brakes", 2]],
+						"required_capabilities": ["Brakes"],
 						"frt_hours": 2.0,
 					},
 				],
@@ -720,10 +645,9 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 		rebal_dataset = {
 			"date": "2026-12-10",
 			"shop_hours": _default_shop_hours(),
-			"skills": [{"name": "Brakes", "scarcity_weight": 1.0}],
 			"technicians": [
-				_make_tech("TECH-A", tier=1, skills={"Brakes": (2, "Standard")}),
-				_make_tech("TECH-B", tier=1, skills={"Brakes": (2, "Standard")}),
+				_make_tech("TECH-A", capabilities=["Brakes"]),
+				_make_tech("TECH-B", capabilities=["Brakes"]),
 			],
 			"leaves": [],
 			"window_entries": [
@@ -736,7 +660,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 					"status": "Scheduled",
 					"assigned_technician": "TECH-A",
 					"assignment_locked": 0,
-					"required_skills": [["Brakes", 2]],
+					"required_capabilities": ["Brakes"],
 					"frt_hours": -2.0,
 				},
 				{
@@ -748,7 +672,7 @@ class TestTechnicianAssignmentOptimizer(unittest.TestCase):
 					"status": "Scheduled",
 					"assigned_technician": "TECH-A",
 					"assignment_locked": 0,
-					"required_skills": [["Brakes", 2]],
+					"required_capabilities": ["Brakes"],
 					"frt_hours": 2.0,
 				},
 			],

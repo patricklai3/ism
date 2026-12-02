@@ -342,7 +342,7 @@ WRITE_COMMAND_META: dict[str, dict[str, Any]] = {
 	},
 	"intake-slots": {
 		"target": "ism.api.agent.intake_and_find_slots -> Repair Order (Draft Estimate) + Slots",
-		"fields": ("customer", "vehicle", "odometer_in", "vehicle_color", "license_plate", "service", "services_json", "parts_json", "notes", "phone", "email", "date", "days", "duration", "tags", "bay", "technician"),
+		"fields": ("customer", "vehicle", "odometer_in", "vehicle_color", "license_plate", "service", "services_json", "parts_json", "notes", "phone", "email", "date", "days", "duration", "capabilities", "bay", "technician"),
 		"required": (("customer", "--customer"), ("vehicle", "--vehicle")),
 		"non_neg_ints": (("odometer_in", "--odometer-in"),),
 		"any_of": ((("service", "services_json", "notes"), "--service/--services-json/--notes (at least one required)"),),
@@ -388,14 +388,23 @@ WRITE_COMMAND_META: dict[str, dict[str, Any]] = {
 	},
 	"book": {
 		"target": "ism.api.agent.book_appointment -> Schedule Entry",
-		"fields": ("repair_order", "date", "time", "bay", "tech", "entry_type", "duration", "provisional_customer", "provisional_vehicle", "notes"),
+		"fields": ("repair_order", "date", "time", "bay", "tech", "entry_type", "duration", "provisional_customer", "provisional_vehicle", "notes", "learn_capabilities"),
 		"required": (("date", "--date"), ("time", "--time")),
 	},
 	"reschedule": {
 		"target": "ism.api.agent.reschedule_appointment -> Schedule Entry",
-		"fields": ("schedule_entry", "date", "time", "duration", "bay", "tech", "notes"),
+		"fields": ("schedule_entry", "date", "time", "duration", "bay", "tech", "notes", "learn_capabilities"),
 		"required": (("schedule_entry", "--schedule-entry"),),
 		"any_of": ((("date", "time", "duration", "bay", "tech", "notes"), "--date/--time/--duration/--bay/--tech/--notes (at least one change required)"),),
+	},
+	"record-capability": {
+		"target": "ism.api.agent.record_capability -> Shop Capability Assignment",
+		"fields": ("resource_type", "resource", "capability"),
+		"required": (
+			("resource_type", "--resource-type"),
+			("resource", "--resource"),
+			("capability", "--capability"),
+		),
 	},
 	"appointment-status": {
 		"target": "ism.api.agent.update_appointment_status -> Schedule Entry",

@@ -6,7 +6,7 @@ This workspace operates an automotive repair facility on Frappe with ISM via Ski
 
 - `skills/ism-intake-router/SKILL.md` (`intake-router`) — read-only entity resolution (`decode-vin`, `search-vehicles`, `vehicle-info`, `status`, `slots`, `open-signals`), human-only field gate, Inbox `--clarify`, deterministic routing
 - `skills/ism-car-worker/SKILL.md` (`car-worker`) — single-car RO lifecycle (`quote`, `amend-quote`, `add-supplement`, `duplicate-side`, `add-deferred`, inspections, `create-ro-from-entry`, `toggle-service`, `job-status --action start|complete`, `board-post`, `resolve-action`) + singleton delegation
-- `skills/ism-capacity-dispatcher/SKILL.md` (`capacity-actor`) — serialized bay/tech scheduling (`status`, `tech-overview`, `slots`, `book`, `reschedule`, `appointment-status`, `rebalance-day`, `apply-rebalance`, `job-status --action hold|park`)
+- `skills/ism-capacity-dispatcher/SKILL.md` (`capacity-actor`) — serialized bay/tech scheduling (`status`, `tech-overview`, `slots`, `book`, `reschedule`, `record-capability`, `appointment-status`, `rebalance-day`, `apply-rebalance`, `job-status --action hold|park`)
 - `skills/ism-parts-specialist/SKILL.md` (`parts-actor`) — serialized FIFO stock & procurement (`check-stock`, `bins`, `create-bin`, `assign-bin`, `move-stock`, `adjust-stock`, `alternates`, `price-part`, `procure`, `receive-po`, `ingest-parts`, Tesla manual ingestion)
 - `skills/ism-billing-finance/SKILL.md` (`billing-actor`) — serialized ERPNext AR/AP billing (`deposit`, `checkout`, `purchase-invoice`, `pay-purchase`, `pnl-digest`, `cockpit`, stranded draft audit)
 - `skills/ism-customer-comms/SKILL.md` (`comms-actor`) — Context Firewall outbound customer comms (`send-approval`, allowlisted `call-method`, 300s dedup cooldown, Telnyx `STOP` compliance, inbound routing)
@@ -53,14 +53,15 @@ This workspace operates an automotive repair facility on Frappe with ISM via Ski
 - `calibrate-times [--since-date <YYYY-MM-DD>] [--lookback-days <N>] [--config <PATH>] [--output <PATH>] [--only-changed]`
 - `apply-calibration (--payload-json <@file|JSON> | --packages-json <@file|JSON> | --overlap-groups-json <@file|JSON>)`
 - `tech-overview [--date <YYYY-MM-DD>]`
-- `rebalance-day [--date <YYYY-MM-DD>] [--policy-mode <Tiered Waterfall|Equal Balance|Weighted Share>] [--window-days <N>] [--config <PATH>] [--output <PATH>] [--entries-json <@file|JSON>]`
+- `rebalance-day [--date <YYYY-MM-DD>] [--window-days <N>] [--config <PATH>] [--output <PATH>] [--entries-json <@file|JSON>]`
 - `apply-rebalance [--date <YYYY-MM-DD>] (--payload-json <@file|JSON> | --assignments-json <@file|JSON>)`
-- `slots [--repair-order <RO>] [--duration <MIN>] [--date <YYYY-MM-DD>] [--days N] [--tags <Lift|Alignment Rack|HV Diagnostic>] [--bay <BAY>] [--technician <TECH>] [--min-time HH:MM[:SS]]`
-- `book --date <YYYY-MM-DD> --time <HH:MM[:SS]> [--repair-order <RO>] [--bay <BAY>] [--tech <TECH>] [--duration <MIN>] [--entry-type <Diagnostic|Repair>] [--provisional-customer <NAME>] [--provisional-vehicle <INFO>] [--notes <TEXT>]`
+- `slots [--repair-order <RO>] [--duration <MIN>] [--date <YYYY-MM-DD>] [--days N] [--capabilities <Two-Post Lift|Alignment|High Voltage>] [--tags <CAP>] [--bay <BAY>] [--technician <TECH>] [--min-time HH:MM[:SS]]`
+- `book --date <YYYY-MM-DD> --time <HH:MM[:SS]> [--repair-order <RO>] [--bay <BAY>] [--tech <TECH>] [--duration <MIN>] [--entry-type <Diagnostic|Repair>] [--provisional-customer <NAME>] [--provisional-vehicle <INFO>] [--learn-capabilities] [--notes <TEXT>]`
+- `record-capability --resource-type <bay|technician> --resource <NAME> --capability <CAP>`
 - `unscheduled --repair-order <RO>`
 - `estimate --repair-order <RO>`
 - `quote --customer <NAME> --vehicle <VEH> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>] (--service "Title::0.5" | --notes <TEXT>) [--parts-json @parts.json]`
-- `intake-slots --customer <NAME> --vehicle <VEH> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>] (--service "Title::0.5" | --notes <TEXT>) [--date <YYYY-MM-DD>] [--days N] [--duration <MIN>] [--tags <TAG>] [--bay <BAY>] [--technician <TECH>]`
+- `intake-slots --customer <NAME> --vehicle <VEH> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>] (--service "Title::0.5" | --notes <TEXT>) [--date <YYYY-MM-DD>] [--days N] [--duration <MIN>] [--capabilities <CAP>] [--tags <CAP>] [--bay <BAY>] [--technician <TECH>]`
 - `create-ro-from-entry --schedule-entry <SE> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>]`
 - `amend-quote --repair-order <RO> [--add-service "Title::0.3"] [--remove-indices-json @indices.json] [--notes <TEXT>]`
 - `send-approval --repair-order <RO> [--medium sms|email|link] [--phone <NUM>] [--recipient <ADDR>]`

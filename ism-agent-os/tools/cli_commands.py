@@ -83,7 +83,7 @@ def _cmd_intake_slots(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dict
 		start_date=a.date,
 		days_ahead=a.days,
 		duration_minutes=a.duration,
-		equipment_tags=_flatten_csv_items(a.tags),
+		required_capabilities=_flatten_csv_items(a.capabilities),
 		service_bay=a.bay,
 		technician=a.technician,
 		max_slots=a.max_slots,
@@ -294,7 +294,6 @@ def _cmd_rebalance_day(a: argparse.Namespace, c: IsmAgentClient, s: bool) -> dic
 	report = run_rebalance_analysis(
 		dataset,
 		config=cfg,
-		policy_mode=getattr(a, "policy_mode", None),
 		entry_names=entry_names,
 	)
 	output_path = getattr(a, "output", None)
@@ -906,7 +905,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 		duration_minutes=a.duration,
 		start_date=a.date,
 		days_ahead=a.days,
-		equipment_tags=_flatten_csv_items(a.tags),
+		required_capabilities=_flatten_csv_items(a.capabilities),
 		service_bay=a.bay,
 		technician=a.technician,
 		include_resources=bool(a.include_resources),
@@ -924,6 +923,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 		service_bay=a.bay,
 		technician=a.tech,
 		notes=a.notes,
+		learn_capabilities=bool(getattr(a, "learn_capabilities", False)),
 		include_summary=s,
 	),
 	"appointment-status": lambda a, c, s: c.update_appointment_status(
@@ -968,6 +968,13 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, IsmAgentClient, bool]
 		estimated_duration=a.duration,
 		provisional_customer_name=a.provisional_customer,
 		provisional_vehicle_info=a.provisional_vehicle,
+		learn_capabilities=bool(getattr(a, "learn_capabilities", False)),
+		include_summary=s,
+	),
+	"record-capability": lambda a, c, s: c.record_capability(
+		resource_type=a.resource_type,
+		resource_name=a.resource,
+		capability=a.capability,
 		include_summary=s,
 	),
 	"job-status": lambda a, c, s: c.update_job_status(

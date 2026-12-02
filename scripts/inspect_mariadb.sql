@@ -1,10 +1,9 @@
-SELECT name, type_name, color, requires_repair_order, description FROM `tabSchedule Entry Type`;
-SELECT name, tag_name, description FROM `tabEquipment Tag`;
-SELECT name, bay_name, is_active FROM `tabService Bay`;
-SELECT parent, equipment_tag FROM `tabService Bay Equipment`;
+SELECT name, capability_name, applies_to, is_active FROM `tabShop Capability`;
+SELECT name, bay_name, is_active, capabilities_json FROM `tabService Bay`;
+SELECT name, employee_name, is_shop_technician, capabilities_json FROM `tabEmployee` WHERE is_shop_technician = 1;
 SELECT field, value FROM `tabSingles` WHERE doctype = 'ISM Settings' ORDER BY field;
 SELECT parent, role, `read`, `write`, `create`, `delete` FROM `tabDocPerm` WHERE parent = 'ISM Settings';
 SELECT count(*) AS count_schedule_entry FROM `tabSchedule Entry`;
 SELECT count(*) AS count_service_bay FROM `tabService Bay`;
-SELECT count(*) AS count_schedule_entry_type FROM `tabSchedule Entry Type`;
-SELECT count(*) AS count_equipment_tag FROM `tabEquipment Tag`;
+SELECT count(*) AS count_shop_capability FROM `tabShop Capability`;
+SELECT count(*) AS count_shop_technicians FROM `tabEmployee` WHERE is_shop_technician = 1;

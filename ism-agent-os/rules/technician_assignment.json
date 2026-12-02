@@ -1,11 +1,7 @@
 {
-  "assignment_policy_mode": "Tiered Waterfall",
   "fairness_window_days": 7,
-  "tier_spillover_threshold_pct": 85.0,
   "auto_rebalance_skew_threshold_pct": 25.0,
-  "fairness_weight": 0.55,
-  "skill_conservation_weight": 0.25,
-  "skill_preference_weight": 0.12,
-  "schedule_packing_weight": 0.08,
+  "fairness_weight": 0.85,
+  "schedule_packing_weight": 0.15,
   "default_sigma": 0.25
 }

@@ -80,6 +80,14 @@ def default_offline_eval_manifest(target_date: Optional[str] = None) -> dict[str
 			"tire_quick": "Bay 4 - Tire & Quick Service",
 			"offline": "Bay 5 - Offline",
 		},
+		"capabilities": {
+			"lift": "Lift",
+			"alignment_rack": "Alignment Rack",
+			"ev_hv": "EV High Voltage",
+			"hv_battery_station": "HV Battery Station",
+			"adas_target": "ADAS Calibration Target",
+			"tire_balancer": "Tire Mount & Road Force Balancer",
+		},
 		"equipment_tags": {
 			"lift": "Lift",
 			"alignment_rack": "Alignment Rack",

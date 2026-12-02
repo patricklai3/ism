@@ -895,7 +895,7 @@ def _collect_scenario_db_checks(
 			start_date=resolved_date,
 			duration_minutes=60,
 			days_ahead=1,
-			equipment_tags=["Alignment Rack"],
+			required_capabilities=["Alignment Rack"],
 		)
 		slots = slots_res.get("data", {}).get("slots", [])
 		checks.append(("db_slots_exist", len(slots) > 0, f"slot_count={len(slots)}"))
@@ -907,7 +907,7 @@ def _collect_scenario_db_checks(
 			start_date=resolved_date,
 			duration_minutes=90,
 			days_ahead=1,
-			equipment_tags=["Lift"],
+			required_capabilities=["Lift"],
 			min_start_time="13:00:00",
 		)
 		slots = slots_res.get("data", {}).get("slots", [])
