@@ -3692,16 +3692,22 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-2",
       "commit": null,
       "branch": null,
       "evidence": "ism-frappe/ism/ism/doctype/equipment_tag/equipment_tag.py:17 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:32Z",
+          "text": "Obsolete: Equipment Tag DocType and equipment_tag.py deleted in Phase 2 schema simplification."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:32Z"
     },
     {
       "id": "CH-126",
@@ -13076,16 +13082,22 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-2",
       "commit": null,
       "branch": null,
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:347 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:32Z",
+          "text": "Obsolete: seed_equipment_tags and Equipment Tag DocType deleted in Phase 2 schema simplification."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:32Z"
     },
     {
       "id": "CH-423",
@@ -13361,16 +13373,22 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-24T11:56:23Z",
       "discovered_run": "scan",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-2",
       "commit": null,
       "branch": null,
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:478 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:33Z",
+          "text": "Obsolete: seed_schedule_entry_types and Schedule Entry Type DocType deleted in Phase 2 schema simplification."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:33Z"
     },
     {
       "id": "CH-432",
@@ -14580,7 +14598,7 @@
       "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": "run-006",
+      "resolved_run": "schema-phase-5",
       "commit": "492d905",
       "branch": null,
       "evidence": "get_portal_session_signing_secret() (sessions.py:69-82) lazily generates portal_session_signing_secret without any DB lock and persists it via cfg.save(ignore_permissions=True) on the ISM Settings Single doc (L80-81), callable from Guest OTP (otp.py:127) and session flows (sessions.py:286). Concurrent cold-start requests both read blank, generate distinct secrets, and overwrite each other—invalidating previously issued OTP hashes/session cookies or failing with TimestampMismatchError. Additionally, full cfg.save() triggers all unrelated ISMSettings.validate() checks (ism_settings.py:34-42), so an unrelated settings validation error breaks portal auth/OTP.",
@@ -14590,9 +14608,13 @@
         {
           "at": "2026-11-28T02:07:25Z",
           "text": "Approved Option A (site-scoped MariaDB GET_LOCK + FOR UPDATE __Auth re-check + set_encrypted_password + guarded cold-start commit + seed.py stale-mask fix)"
+        },
+        {
+          "at": "2026-12-02T22:06:32Z",
+          "text": "Implemented in schema-phase-5: crypto secrets (portal_session_signing_secret, portal_pin_encryption_key) moved to site_config.json, eliminating tabSingles save-race."
         }
       ],
-      "updated_at": "2026-11-29T18:59:58Z"
+      "updated_at": "2026-12-02T22:06:32Z"
     },
     {
       "id": "CH-471",
@@ -14781,7 +14803,13 @@
       "evidence": "request_sms_otp() (comms/otp.py:464-527) acquires a FOR UPDATE lock on tabPortal OTP Challenge (L464-474), inserts the new challenge (L513), and then executes synchronous send_sms() (L516) with a 10s HTTP timeout (telnyx.py:236, providers.py:217) without releasing DB locks first. Similarly, _process_inbound_message_event() (comms/telnyx.py:580-678) holds its FOR UPDATE lock on tabSMS Audit Log across a synchronous send_sms() call for HELP keywords (L670-678). Under provider latency spikes, InnoDB row/gap locks stall concurrent auth/webhook workers.",
       "proposed_fix": "Commit the DB state (releasing FOR UPDATE locks) prior to external HTTP I/O in request_sms_otp() (matching erpnext_bridge.py:712), updating Delivery Failed / sms_audit_log in a follow-up short transaction, and either commit before sending or enqueue the HELP compliance reply via frappe.enqueue(..., enqueue_after_commit=True).",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_payments_api_e2e,ism.tests.test_comms_telnyx_and_webhooks,ism.tests.test_billing_and_deposits,ism.tests.test_tesla_integration",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:34Z",
+          "text": "Phase 5 update (2026-12-02): Portal OTP Challenge table and FOR UPDATE lock in request_sms_otp eliminated by Redis Lua OTP; tabSMS Audit Log FOR UPDATE lock across send_sms() in telnyx.py remains open."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:34Z"
     },
     {
       "id": "CH-477",
@@ -17812,16 +17840,22 @@
       "source": "static-scanner",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-25T08:57:17Z",
       "discovered_run": "scan",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-2",
       "commit": null,
       "branch": null,
       "evidence": "ism-frappe/ism/setup_tasks/seed.py:414 calls `frappe.get_all` without `limit` / `limit_page_length`.",
       "proposed_fix": "Add an explicit `limit_page_length` / `limit` or document why full-table retrieval is bounded by filters.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_simulation_foundation,ism.tests.test_simulation_framework,ism.tests.test_cross_track_seams",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:33Z",
+          "text": "Obsolete: seed_technician_skills and Technician Skill DocType deleted in Phase 2 schema simplification."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:33Z"
     },
     {
       "id": "CH-578",
@@ -27823,10 +27857,10 @@
       "source": "llm-audit",
       "safe_for_auto_fix": false,
       "estimated_effort": "medium",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-26T13:06:55Z",
       "discovered_run": "run-004",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-4",
       "commit": null,
       "branch": null,
       "evidence": "Unlike ism_board_thread_summary (projections.py:359-365) which delivers via user=recipient from get_realtime_recipients_for_ro(ro_name), _publish_board_event (gateways.py:217-223, including MANAGER ACTION_CARDs), recompute_thread_projection (projections.py:352-358), _sync_linked_action_cards_in_place (projections.py:673-699), and _publish_ai_status (orchestrator.py:120-133) publish to doctype='Shop Board Thread', docname=thread_key. Because shop_board_thread.json grants ISM Technician read=1 with no doc-level has_permission filter on ShopBoardThread, technicians can subscribe to unauthorized RO thread rooms or continue receiving events after reassignment/parts-hold. [Verifier correction: hooks.py:140 shop_board_thread_has_permission gates initial doc_subscribe, but residual Socket.IO room subscriptions persist after technician unassignment or manual_parts_hold=1 unlike ism_board_thread_summary's per-emit get_realtime_recipients_for_ro.]",
@@ -27840,9 +27874,13 @@
         {
           "at": "2026-12-02T21:39:34Z",
           "text": "Phase 4 update (2026-12-02): Shop Board Thread DocType and shop_board_thread_has_permission eliminated; verify remaining Repair Order / user=recipient Socket.IO fan-out in gateways.py/projections.py in next audit."
+        },
+        {
+          "at": "2026-12-02T22:06:33Z",
+          "text": "Resolved in Phase 4 schema simplification: Shop Board Thread DocType and its Socket.IO doc rooms eliminated."
         }
       ],
-      "updated_at": "2026-12-02T21:39:34Z"
+      "updated_at": "2026-12-02T22:06:33Z"
     },
     {
       "id": "CH-935",
@@ -29480,16 +29518,22 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-11-27T17:32:39Z",
       "discovered_run": "run-005",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-2",
       "commit": null,
       "branch": null,
       "evidence": "Verified at seed.py:588-605 and setup.py:41,60 (plus catalog.py:1759): after_migrate calls seed_schedule_entry_types(), where needs_update compares color and description against _SCHEDULE_ENTRY_TYPE_METADATA and overwrites both whenever either differs or needs_skill_backfill is True. Confirmed neither test_schedule_entry_type.py nor test_technician_matrix_schema.py expects customizations to be clobbered.",
       "proposed_fix": "Backfill color and description only when blank (not (row.get('color') or '').strip() / not (row.get('description') or '').strip()), and only mutate fields that actually require backfill (or requires_repair_order drift) before saving. Add a regression test in test_technician_matrix_schema.py confirming operator-customized color/description survive seed_schedule_entry_types().",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_technician_matrix_schema",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T22:06:34Z",
+          "text": "Obsolete: seed_schedule_entry_types and Schedule Entry Type DocType deleted in Phase 2 schema simplification."
+        }
+      ],
+      "updated_at": "2026-12-02T22:06:34Z"
     },
     {
       "id": "CH-991",

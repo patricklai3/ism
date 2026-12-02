@@ -109,8 +109,7 @@
         "ism-frappe/ism/templates",
         "ism-frappe/ism/api/portal.py",
         "ism-frappe/ism/api/booking.py",
-        "ism-frappe/ism/ism/doctype/customer_portal_session",
-        "ism-frappe/ism/ism/doctype/portal_otp_challenge"
+        "ism-frappe/ism/ism/doctype/customer_portal_session"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
       "last_audited_at": "2026-12-01T22:49:06Z",
