@@ -27836,9 +27836,13 @@
         {
           "at": "2026-12-01T21:57:32Z",
           "text": "Pruned retired/deleted file(s) (ism-frappe/ism/board/orchestrator.py) during pre-run-007 cleanup; remaining file(s) stay in scope."
+        },
+        {
+          "at": "2026-12-02T21:39:34Z",
+          "text": "Phase 4 update (2026-12-02): Shop Board Thread DocType and shop_board_thread_has_permission eliminated; verify remaining Repair Order / user=recipient Socket.IO fan-out in gateways.py/projections.py in next audit."
         }
       ],
-      "updated_at": "2026-12-01T21:57:32Z"
+      "updated_at": "2026-12-02T21:39:34Z"
     },
     {
       "id": "CH-935",
@@ -33707,9 +33711,13 @@
         {
           "at": "2026-12-02T14:17:23Z",
           "text": "Approved Option A (schema-enforced active_dedup_key unique column + post_model_sync backfill patch + insert-first savepoint DuplicateEntryError recovery + get_open_signals_payload outbox dedup; manual migration PR required, kept safe_for_auto_fix=false)"
+        },
+        {
+          "at": "2026-12-02T21:39:33Z",
+          "text": "Phase 4 update (2026-12-02): Shop Board Thread DocType and cross-DocType FOR UPDATE board-projection locks permanently eliminated; Shop Action Item.dedup_key race hardening (Option A active_dedup_key + savepoint recovery + outbox dedup) remains in scope."
         }
       ],
-      "updated_at": "2026-12-02T14:17:23Z"
+      "updated_at": "2026-12-02T21:39:33Z"
     },
     {
       "id": "CH-1137",
@@ -33787,7 +33795,7 @@
       "source": "llm-audit",
       "safe_for_auto_fix": true,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "wontfix",
       "discovered_at": "2026-12-01T22:28:05Z",
       "discovered_run": "run-007",
       "resolved_run": null,
@@ -33796,7 +33804,13 @@
       "evidence": "cockpit_view.py:177-193 queries Shop Board Thread with limit_page_length=500 and no board_status != \"CLOSED\" or RO key filter. Verified by verifier-1 (#12).",
       "proposed_fix": "Filter by board_status != \"CLOSED\" or collect explicit RO:<id> thread keys from BOTH active_ros (L656, L944) and schedule_entries (L591) in build_cockpit_view.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T21:39:33Z",
+          "text": "Obsolete after Phase 4 Shop Board Thread elimination (2026-12-02): _load_shop_board_threads_map and Shop Board Thread DocType removed in favor of Repair Order-backed derived board projections."
+        }
+      ],
+      "updated_at": "2026-12-02T21:39:33Z"
     },
     {
       "id": "CH-1140",

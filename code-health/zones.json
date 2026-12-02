@@ -86,7 +86,6 @@
         "ism-frappe/ism/api/board.py",
         "ism-frappe/ism/signals.py",
         "ism-frappe/ism/ism/doctype/shop_board_event",
-        "ism-frappe/ism/ism/doctype/shop_board_thread",
         "ism-frappe/ism/ism/doctype/shop_action_item",
         "ism-frappe/ism/ism/doctype/shop_health_snapshot"
       ],
