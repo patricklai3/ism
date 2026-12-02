@@ -951,10 +951,16 @@ class TestPaymentsApiE2E(ISMTestCase):
 			return tx
 
 		# 1. RequestException after webhook settled tx to Reconciliation Error
-		tx_timeout = _run_race_case(lambda: py_requests.Timeout("read timed out"), "sq_ch929_timeout")
+		tx_timeout = _run_race_case(
+			lambda: py_requests.Timeout("read timed out"),
+			f"sq_ch929_timeout_{uuid.uuid4().hex[:8]}",
+		)
 
 		# 2. SquareApiError after webhook settled tx to Reconciliation Error
-		_run_race_case(lambda: SquareApiError("Transient gateway error"), "sq_ch929_apierr")
+		_run_race_case(
+			lambda: SquareApiError("Transient gateway error"),
+			f"sq_ch929_apierr_{uuid.uuid4().hex[:8]}",
+		)
 
 		# 3. Out-of-order PENDING & APPROVED webhooks must NOT clobber square_status
 		for stale_status in ("PENDING", "APPROVED"):

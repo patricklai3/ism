@@ -82,7 +82,7 @@ class TestDemoModeCustomerJourney(ISMTestCase):
 		pkg_id = pkg_res["packages"][0]["package_id"]
 		self.assertTrue(pkg_id.startswith("demo-"))
 
-		start_date = add_days(nowdate(), 1)
+		start_date = add_days(nowdate(), 2)
 		slots_res = get_public_booking_slots(
 			package_ids=[pkg_id],
 			start_date=start_date,

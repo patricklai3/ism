@@ -186,6 +186,16 @@ class TestSimulationFoundation(ISMTestCase):
 		self.assertEqual(len(fleet_vehs), 5)
 		self.assertTrue(all(decode_tesla_vin(v.vin).get("is_valid_vin") for v in fleet_vehs))
 
+		ro_liam_deferred = (
+			ctx.ro("liam_deferred_ro")
+			.for_customer("retail_1", "veh_model3_liam")
+			.with_package("cabin_filter_service")
+			.with_package("four_wheel_alignment")
+			.with_partial_approval(approved_indices=(1,), declined_indices=(2,), safety_hazard_declines=(2,))
+			.build("partially_approved_with_deferred")
+		)
+		self.assertEqual(ro_liam_deferred.approval_status, "Partially Approved")
+
 		liam_deferred = query_deferred_services_for_vehicle(manifest.resolve("vehicles.veh_model3_liam"))
 		self.assertTrue(
 			any(int(d.safety_hazard) == 1 and d.status == "Open" for d in liam_deferred)
