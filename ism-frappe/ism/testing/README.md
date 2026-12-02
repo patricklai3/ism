@@ -11,7 +11,7 @@ ISM uses a layered, deterministic testing and simulation stack backed by a clean
 2. **Layer 2 — Lifecycle Transaction Engine (`ism/testing/builder.py`, `manifest.py`)**:
    - `SimContext(seed, anchor_date, manifest, track_fn)` provides a seeded `random.Random`, relative anchor-clock helpers (`today`, `tomorrow`, `yesterday`, `day()`, `rel_date()`, `dt()`, `next_open_day()`), and `track()` integration.
    - `SimBuilder` walks real ISM domain APIs (`RepairOrder`, `authorize_jobs`, `submit_procurement_orders`, `create_purchase_invoice`, `ScheduleEntry`, `pick_up_vehicle`, `add_supplement`, `create_shop_action_item`, `toggle_service_completion`, `park_vehicle`, `record_deposit`, `process_payment_and_release`) up to any target `VALID_RO_STAGES` state.
-   - `seed_historical_telemetry(ctx, n_closed_ros=30)` seeds closed historical ROs across `T-60d..T-1d` with log-normal `actual_duration_hours` so `estimation_service.py` (`empirical=True`) computes empirical percentiles.
+   - `seed_historical_telemetry(ctx, n_closed_ros=30)` seeds closed historical ROs across `T-60d..T-1d` with log-normal `total_bay_hours` / time logs so `estimation_service.py` (`empirical=True`) computes empirical percentiles.
    - `SimManifest` maps logical handles to exact DB names and supports JSON round-trips, `resolve()`, and `interpolate()`.
 3. **Layer 3 — World Profiles & `monte_carlo(seed)` (`profiles.py`, `monte_carlo.py`)**:
    - **Profiles (`ism/testing/profiles.py`)**: `VALID_PROFILES = ("clean_master", "eval_standard", "swarm_crunch_day")`.

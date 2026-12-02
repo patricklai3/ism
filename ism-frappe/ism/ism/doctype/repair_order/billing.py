@@ -820,8 +820,6 @@ def _build_ro_sales_invoice(
 	):
 		si.set_warehouse = ctx["default_warehouse"]
 	si.disable_rounded_total = 1
-	if hasattr(si, "repair_order") or frappe.db.has_column("Sales Invoice", "repair_order"):
-		si.repair_order = ro.name
 
 	existing_helper_items: set[str] = set()
 	if dry_run:

@@ -198,7 +198,6 @@ def _backfill_existing_item_fields(
 	unit_rate,
 	valuation_rate,
 	oem_part_number,
-	revision,
 	warranty_period,
 	default_bin_location=None,
 ):
@@ -211,9 +210,6 @@ def _backfill_existing_item_fields(
 		updated = True
 	if oem_part_number and not item.oem_part_number:
 		item.oem_part_number = oem_part_number
-		updated = True
-	if revision and not item.revision:
-		item.revision = revision
 		updated = True
 	if warranty_period and not item.warranty_period:
 		item.warranty_period = warranty_period
@@ -336,8 +332,6 @@ def _upsert_part_row_on_package_doc(
 				"part_source": getattr(item_doc, "part_source", "OEM") or "OEM",
 				"part_condition": getattr(item_doc, "part_condition", "New") or "New",
 				"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
-				"warranty_period": getattr(item_doc, "warranty_period", "12 Months / 20,000 km")
-				or "12 Months / 20,000 km",
 				"qty": flt(qty) or 1.0,
 				"rate": resolved_rate,
 				"side": final_side,
@@ -450,7 +444,6 @@ def _upsert_part_core(
 	part_source="OEM",
 	part_condition="New",
 	oem_part_number=None,
-	revision=None,
 	brand=None,
 	warranty_period="12 Months / 20,000 km",
 	unit_rate=0.0,
@@ -479,7 +472,6 @@ def _upsert_part_core(
 	part_source_str = optional_str(part_source, "Part Source") or "OEM"
 	part_condition_str = optional_str(part_condition, "Part Condition") or "New"
 	oem_part_number = optional_str(oem_part_number, "OEM Part Number")
-	revision = optional_str(revision, "Revision")
 	brand = optional_str(brand, "Brand")
 	warranty_period = optional_str(warranty_period, "Warranty Period") or "12 Months / 20,000 km"
 	stock_uom = optional_str(stock_uom, "Stock UOM")
@@ -552,11 +544,9 @@ def _upsert_part_core(
 		item.standard_rate = unit_rate_val
 		item.valuation_rate = valuation_rate_val
 		item.description = f"{part_name} [{norm_source} - {norm_condition}]"
-		item.is_vehicle_part = 1
 		item.part_source = norm_source
 		item.part_condition = norm_condition
 		item.oem_part_number = oem_part_number or ""
-		item.revision = revision or ""
 		if brand and frappe.db.exists("Brand", brand):
 			item.brand = brand
 		item.warranty_period = warranty_period or "12 Months / 20,000 km"
@@ -576,7 +566,6 @@ def _upsert_part_core(
 				unit_rate_val,
 				valuation_rate_val,
 				oem_part_number,
-				revision,
 				warranty_period,
 				default_bin_location=resolved_default_bin,
 			)
@@ -590,7 +579,6 @@ def _upsert_part_core(
 			unit_rate_val,
 			valuation_rate_val,
 			oem_part_number,
-			revision,
 			warranty_period,
 			default_bin_location=resolved_default_bin,
 		)
@@ -636,7 +624,6 @@ def _upsert_part_core(
 		"part_source": norm_source,
 		"part_condition": norm_condition,
 		"oem_part_number": item.oem_part_number or oem_part_number or "",
-		"revision": item.revision or revision or "",
 		"brand": item.brand or brand or "",
 		"warranty_period": item.warranty_period or warranty_period,
 		"unit_rate": flt(item.standard_rate) or unit_rate_val,
@@ -660,7 +647,6 @@ def quick_create_part(
 	part_source="OEM",
 	part_condition="New",
 	oem_part_number=None,
-	revision=None,
 	brand=None,
 	warranty_period="12 Months / 20,000 km",
 	unit_rate=0.0,
@@ -686,7 +672,6 @@ def quick_create_part(
 		part_source=part_source,
 		part_condition=part_condition,
 		oem_part_number=oem_part_number,
-		revision=revision,
 		brand=brand,
 		warranty_period=warranty_period,
 		unit_rate=unit_rate,
@@ -767,7 +752,6 @@ def _parse_raw_import_lines(raw_text, default_source, default_condition):
 			"unit_rate": flt(parts[4]) if len(parts) > 4 and parts[4] else 0.0,
 			"valuation_rate": flt(parts[5]) if len(parts) > 5 and parts[5] else 0.0,
 			"qty": flt(parts[6]) if len(parts) > 6 and parts[6] else 1.0,
-			"revision": parts[7] if len(parts) > 7 and parts[7] else "",
 			"oem_part_number": parts[8] if len(parts) > 8 and parts[8] else "",
 		}
 
@@ -828,7 +812,6 @@ def _import_part_record(
 	valuation_rate = _first_present_flt(record, ("valuation_rate", "cost", "cost_price"), 0.0)
 	qty = _coerce_item_qty(_first_present_flt(record, ("qty", "quantity"), 1.0))
 
-	revision = scalar_str(record.get("revision") or record.get("rev"), "Revision") or ""
 	oem_num = scalar_str(
 		record.get("oem_part_number") or record.get("oem_part_no") or record.get("oem"),
 		"OEM Part Number",
@@ -859,7 +842,6 @@ def _import_part_record(
 		part_source=source,
 		part_condition=condition,
 		oem_part_number=oem_num,
-		revision=revision,
 		brand=scalar_str(record.get("brand"), "Brand"),
 		warranty_period=scalar_str(record.get("warranty_period") or record.get("warranty"), "Warranty Period")
 		or "12 Months / 20,000 km",
@@ -1170,7 +1152,6 @@ def get_component_alternates(
 		"part_source",
 		"part_condition",
 		"oem_part_number",
-		"revision",
 		"brand",
 		"warranty_period",
 		"stock_uom",
@@ -1195,7 +1176,6 @@ def get_component_alternates(
 			data["part_source"] = it_doc.part_source or "OEM"
 			data["part_condition"] = it_doc.part_condition or "New"
 			data["oem_part_number"] = it_doc.oem_part_number or oem_part_number or ""
-			data["revision"] = it_doc.revision or ""
 			data["brand"] = it_doc.brand or ""
 			data["warranty_period"] = it_doc.warranty_period or "12 Months / 20,000 km"
 			data["stock_uom"] = it_doc.stock_uom or "Nos"

@@ -210,7 +210,6 @@ class TestSelfServeScheduling(ISMTestCase):
 			"waiter_preference",
 			"reschedule_count",
 			"cb_self_serve_meta",
-			"last_rescheduled_at",
 			"provisional_vehicle_model",
 			"provisional_vehicle_year",
 			"provisional_vin_or_plate",
@@ -522,7 +521,6 @@ class TestSelfServeScheduling(ISMTestCase):
 		self.assertEqual(r1["appointment"]["customer_arrival_hhmm"], "09:45")
 		se.reload()
 		self.assertEqual(se.reschedule_count, 1)
-		self.assertIsNotNone(se.last_rescheduled_at)
 		self.assertEqual(se.scheduled_time, timedelta(hours=10))
 
 		# 2nd reschedule: 09:45 (10:00) -> 10:45 (11:00)
@@ -699,7 +697,6 @@ class TestSelfServeScheduling(ISMTestCase):
 		self.assertEqual(se.scheduled_time, timedelta(hours=9))
 		self.assertEqual(se.service_bay, self.bay1)
 		self.assertEqual(se.reschedule_count, 0)
-		self.assertIsNone(se.last_rescheduled_at)
 
 	def test_reschedule_clears_conflicted_technician_when_pool_available(self):
 		target_date = str(self.base_date)

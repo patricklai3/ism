@@ -332,15 +332,12 @@ class TestUnifiedSignals(ISMTestCase):
 			{
 				"doctype": "Shop Board Event",
 				"thread": tkey,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro.name,
 				"actor_type": "TECH",
 				"actor_user": "Administrator",
 				"payload_type": "TEXT",
 				"body_text": "Front pads at 2mm",
 				"event_timestamp": now_datetime(),
-				"ai_status": "NONE",
-				"resolution_state": "NONE",
 			}
 		).insert(ignore_permissions=True)
 		self.track(board_ev)

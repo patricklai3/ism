@@ -152,7 +152,7 @@ def _build_ro_thread_metadata(ro_name: str, *, lock_in_share_mode: bool = False)
 
 
 def ensure_thread_for_ro(ro_name: str) -> str:
-	"""Idempotently provision ``RO:<ro_name>`` thread with ``thread_type='REPAIR_ORDER'``."""
+	"""Idempotently provision ``RO:<ro_name>`` thread."""
 	thread_key = ro_thread_key(ro_name)
 	canonical_ro = parse_ro_from_thread_key(thread_key)
 	if not canonical_ro:
@@ -173,7 +173,6 @@ def ensure_thread_for_ro(ro_name: str) -> str:
 			{
 				"doctype": "Shop Board Thread",
 				"thread_key": thread_key,
-				"thread_type": "REPAIR_ORDER",
 				"title": meta.get("title") or canonical_ro,
 				"repair_order": canonical_ro,
 				"vehicle": meta.get("vehicle"),
@@ -184,7 +183,6 @@ def ensure_thread_for_ro(ro_name: str) -> str:
 				"assigned_technician": meta.get("assigned_technician"),
 				"board_status": "ACTIVE",
 				"open_action_count": 0,
-				"open_action_card_ids": "[]",
 				"projection_version": 1,
 			}
 		)
@@ -247,58 +245,30 @@ def _derive_ro_board_status(
 	return "ACTIVE", ""
 
 
-_QUIET_ACTION_SIGNAL_KINDS: tuple[str, ...] = (
-	"portal_pin_or_phone_key",
-	"square_payment_received",
-)
-
-
 def _fetch_open_ro_action_item_ids(ro_name: str | None) -> list[str]:
 	"""Return open actionable Shop Action Item names for a Repair Order (excluding quiet/snoozed items)."""
 	if not ro_name or not frappe.db.exists("DocType", "Shop Action Item"):
 		return []
 	now_ts = now_datetime()
-	if frappe.db.has_column("Shop Action Item", "signal_kind"):
-		rows = frappe.db.sql(
-			"""
-			SELECT `name`
-			FROM `tabShop Action Item`
-			WHERE `reference_doctype` = 'Repair Order'
-				AND `reference_name` = %s
-				AND `status` IN ('Open', 'In Progress')
-				AND IFNULL(`source`, '') != 'Rule Snooze'
-				AND (`snoozed_until` IS NULL OR `snoozed_until` <= %s)
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:phone_key:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment_received:%%'
-				AND IFNULL(`signal_kind`, '') NOT IN %s
-			ORDER BY `creation` ASC, `name` ASC
-			LOCK IN SHARE MODE
-			""",
-			(ro_name, now_ts, _QUIET_ACTION_SIGNAL_KINDS),
-			as_dict=True,
-		)
-	else:
-		rows = frappe.db.sql(
-			"""
-			SELECT `name`
-			FROM `tabShop Action Item`
-			WHERE `reference_doctype` = 'Repair Order'
-				AND `reference_name` = %s
-				AND `status` IN ('Open', 'In Progress')
-				AND IFNULL(`source`, '') != 'Rule Snooze'
-				AND (`snoozed_until` IS NULL OR `snoozed_until` <= %s)
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:phone_key:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
-				AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment_received:%%'
-			ORDER BY `creation` ASC, `name` ASC
-			LOCK IN SHARE MODE
-			""",
-			(ro_name, now_ts),
-			as_dict=True,
-		)
+	rows = frappe.db.sql(
+		"""
+		SELECT `name`
+		FROM `tabShop Action Item`
+		WHERE `reference_doctype` = 'Repair Order'
+			AND `reference_name` = %s
+			AND `status` IN ('Open', 'In Progress')
+			AND IFNULL(`source`, '') != 'Rule Snooze'
+			AND (`snoozed_until` IS NULL OR `snoozed_until` <= %s)
+			AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:pin:%%'
+			AND IFNULL(`dedup_key`, '') NOT LIKE 'portal:phone_key:%%'
+			AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment:%%'
+			AND IFNULL(`dedup_key`, '') NOT LIKE 'square:payment_received:%%'
+		ORDER BY `creation` ASC, `name` ASC
+		LOCK IN SHARE MODE
+		""",
+		(ro_name, now_ts),
+		as_dict=True,
+	)
 	return [str(r["name"]) for r in rows if r.get("name")]
 
 
@@ -323,15 +293,15 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 		or thread.repair_order
 		or parse_ro_from_thread_key(canonical_key)
 	)
-	open_action_card_ids = _fetch_open_ro_action_item_ids(ro_name)
-	open_action_count = len(open_action_card_ids)
+	open_action_ids = _fetch_open_ro_action_item_ids(ro_name)
+	open_action_count = len(open_action_ids)
 
 	latest_events = frappe.db.sql(
 		"""
-		SELECT `event_timestamp`, `body_text`, `transcript`, `payload_type`
+		SELECT `event_timestamp`, `body_text`, `payload_type`
 		FROM `tabShop Board Event`
 		WHERE `thread` = %s
-			AND IFNULL(`payload_type`, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
+			AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
 		ORDER BY `event_timestamp` DESC, `creation` DESC
 		LIMIT 1
 		LOCK IN SHARE MODE
@@ -344,12 +314,11 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 	if latest_events:
 		latest = latest_events[0]
 		last_event_at = latest.get("event_timestamp")
-		preview_src = latest.get("body_text") or latest.get("transcript") or latest.get("payload_type") or ""
+		preview_src = latest.get("body_text") or latest.get("payload_type") or ""
 		last_event_preview = _truncate(preview_src, 140)
 
 	updates: dict[str, Any] = {
 		"open_action_count": open_action_count,
-		"open_action_card_ids": json.dumps(open_action_card_ids),
 		"last_event_at": last_event_at,
 		"last_event_preview": last_event_preview,
 	}
@@ -396,7 +365,6 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 
 	payload = {
 		"thread_key": canonical_key,
-		"thread_type": "REPAIR_ORDER",
 		"title": updates.get("title", thread.title),
 		"repair_order": ro_name,
 		"vehicle": updates.get("vehicle", thread.vehicle),
@@ -416,7 +384,6 @@ def recompute_thread_projection(thread_key: str, *, publish: bool = True) -> dic
 		"blocked_reason": updates["blocked_reason"],
 		"blocked_since": str(blocked_since) if blocked_since else None,
 		"open_action_count": open_action_count,
-		"open_action_card_ids": open_action_card_ids,
 		"last_event_at": str(last_event_at) if last_event_at else None,
 		"last_event_preview": last_event_preview,
 		"projection_version": new_version,
@@ -613,18 +580,14 @@ def project_external_domain_event(
 			{
 				"doctype": "Shop Board Event",
 				"thread": target_thread_key,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": target_ro,
 				"event_timestamp": now_datetime(),
 				"actor_type": "SYSTEM",
 				"intent_tag": event_type,
 				"payload_type": "STATE_MUTATION",
-				"target_role": "ALL",
 				"body_text": body_text,
 				"metadata_json": json.dumps(metadata, default=str),
-				"resolution_state": "NONE",
 				"idempotency_key": clean_idem,
-				"ai_status": "NONE",
 			}
 		)
 		ev.insert(ignore_permissions=True)

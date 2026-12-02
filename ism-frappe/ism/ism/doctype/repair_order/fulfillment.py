@@ -190,7 +190,7 @@ def check_ro_parts_stock_availability(ro) -> tuple[bool, List[Dict[str, Any]]]:
 
 def update_parts_waiting_status(ro) -> None:
 	"""Update status between 'Waiting on Parts' and 'Authorized - In Progress' based on inventory."""
-	if getattr(ro, "has_shop_floor_override", 0) or getattr(ro, "manual_parts_hold", 0):
+	if getattr(ro, "manual_parts_hold", 0):
 		return
 	if ro.approval_status in ["Approved", "Partially Approved"]:
 		if ro.status in [
@@ -255,33 +255,6 @@ def handle_cancel_check(ro, persist_direct: bool = False) -> None:
 	ro.status = "Cancelled"
 	if persist_direct and ro.name and not ro.is_new() and frappe.db.exists("Repair Order", ro.name):
 		ro.db_set("status", "Cancelled")
-
-
-def sync_ro_schedule_entries(ro, exclude_entry=None) -> None:
-	"""Sync informational schedule entries child table with linked Schedule Entry records."""
-	if not getattr(ro.flags, "ignore_permissions", False):
-		ro.check_permission("read")
-	if not ro.name or not frappe.db.exists("Repair Order", ro.name):
-		return
-	from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
-
-	sync_repair_order_schedule_entries(ro.name, exclude_entry=exclude_entry)
-	rows = frappe.get_all(
-		"Repair Order Schedule Entry",
-		filters={"parent": ro.name, "parenttype": "Repair Order"},
-		fields=[
-			"schedule_entry",
-			"entry_type",
-			"scheduled_date",
-			"scheduled_time",
-			"estimated_duration",
-			"service_bay",
-			"assigned_technician",
-			"status",
-		],
-		order_by="idx asc",
-	)
-	ro.set("schedule_entries", rows)
 
 
 def _as_bool(value: Any) -> bool:
@@ -773,7 +746,6 @@ def toggle_ro_service_completion(ro, service_row_id=None, is_completed=None, **k
 	else:
 		target_service.completed_at = None
 		target_service.completed_by = None
-		target_service.actual_duration_hours = 0.0
 
 	ro._update_progress_and_job_timing()
 
@@ -823,9 +795,6 @@ def complete_linked_schedule_entries(ro_name, ignore_permissions: bool = False) 
 		return []
 
 	frappe.db.set_value("Schedule Entry", {"name": ["in", open_entries]}, "status", "Completed")
-	from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
-
-	sync_repair_order_schedule_entries(ro_name)
 	frappe.publish_realtime(
 		"ism_calendar_update",
 		{"repair_order": ro_name, "schedule_entries": list(open_entries), "action": "bulk_complete"},

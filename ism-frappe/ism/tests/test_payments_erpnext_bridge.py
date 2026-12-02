@@ -165,7 +165,6 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		settings = frappe.get_single("ISM Settings")
 		return {
 			"square_environment": settings.square_environment,
-			"square_currency": settings.square_currency,
 			"square_mode_of_payment": settings.square_mode_of_payment,
 			"square_bank_account": settings.square_bank_account,
 		}
@@ -180,7 +179,6 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 	def _enable_mock_square_settings(self) -> None:
 		settings = frappe.get_single("ISM Settings")
 		settings.square_environment = SQUARE_ENV_MOCK
-		settings.square_currency = SQUARE_CURRENCY
 		if not settings.square_mode_of_payment:
 			settings.square_mode_of_payment = "Square"
 		settings.save(ignore_permissions=True)

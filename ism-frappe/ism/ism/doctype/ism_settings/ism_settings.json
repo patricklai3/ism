@@ -11,8 +11,6 @@
   "disclaimer_text",
   "sb_sms_settings",
   "sms_gateway_provider",
-  "sms_gateway_endpoint",
-  "sms_gateway_api_key",
   "sms_sender_id",
   "enable_ready_for_pickup_sms",
   "sms_default_country_code",
@@ -20,7 +18,6 @@
   "telnyx_api_key",
   "telnyx_messaging_profile_id",
   "telnyx_webhook_public_key",
-  "sms_webhook_hmac_secret",
   "telnyx_webhook_tolerance_seconds",
   "sms_enforce_opt_out",
   "sms_help_reply_text",
@@ -66,7 +63,6 @@
   "square_environment",
   "square_application_id",
   "square_location_id",
-  "square_currency",
   "cb_square_payments",
   "square_access_token",
   "square_webhook_signature_key",
@@ -105,13 +101,6 @@
   "gdrive_root_folder_id",
   "media_max_audio_mb",
   "media_max_image_mb",
-  "sb_board_ai",
-  "board_ai_provider",
-  "board_ai_api_key",
-  "board_ai_endpoint",
-  "cb_board_ai",
-  "board_ai_model",
-  "board_ai_auto_process",
   "sb_customer_portal",
   "enable_customer_portal",
   "portal_brand_name",
@@ -166,19 +155,7 @@
    "fieldname": "sms_gateway_provider",
    "fieldtype": "Select",
    "label": "SMS Gateway Provider",
-   "options": "Disabled\nTelnyx\nCustom HTTP Webhook\nMock (Deterministic Test)"
-  },
-  {
-   "depends_on": "eval:doc.sms_gateway_provider=='Custom HTTP Webhook'",
-   "fieldname": "sms_gateway_endpoint",
-   "fieldtype": "Data",
-   "label": "SMS Gateway Endpoint URL"
-  },
-  {
-   "depends_on": "eval:doc.sms_gateway_provider=='Custom HTTP Webhook'",
-   "fieldname": "sms_gateway_api_key",
-   "fieldtype": "Password",
-   "label": "API Key / Auth Token"
+   "options": "Disabled\nTelnyx\nMock (Deterministic Test)"
   },
   {
    "default": "ISM",
@@ -218,11 +195,6 @@
    "fieldname": "telnyx_webhook_public_key",
    "fieldtype": "Small Text",
    "label": "Telnyx Webhook Public Key (Ed25519)"
-  },
-  {
-   "fieldname": "sms_webhook_hmac_secret",
-   "fieldtype": "Password",
-   "label": "Custom Webhook HMAC Secret"
   },
   {
    "default": "300",
@@ -488,14 +460,6 @@
    "label": "Square Location ID"
   },
   {
-   "default": "CAD",
-   "fieldname": "square_currency",
-   "fieldtype": "Link",
-   "label": "Square Currency",
-   "options": "Currency",
-   "read_only": 1
-  },
-  {
    "fieldname": "cb_square_payments",
    "fieldtype": "Column Break"
   },
@@ -598,7 +562,7 @@
   },
   {
    "default": "0",
-   "description": "Master feature flag for the hosted /book self-serve booking funnel and guest booking endpoints. Requires a configured SMS Gateway Provider (for OTP verification) — otherwise /book stays unavailable — and at least one Service Package with 'Allow Self-Serve Booking' enabled.",
+   "description": "Master feature flag for the hosted /book self-serve booking funnel and guest booking endpoints. Requires a configured SMS Gateway Provider (for OTP verification) \u2014 otherwise /book stays unavailable \u2014 and at least one Service Package with 'Allow Self-Serve Booking' enabled.",
    "fieldname": "enable_self_serve_booking",
    "fieldtype": "Check",
    "label": "Enable Self-Serve Booking"
@@ -723,44 +687,6 @@
    "fieldname": "media_max_image_mb",
    "fieldtype": "Int",
    "label": "Max Image Size (MB)"
-  },
-  {
-   "fieldname": "sb_board_ai",
-   "fieldtype": "Section Break",
-   "label": "Shop Board AI Settings"
-  },
-  {
-   "default": "Disabled",
-   "fieldname": "board_ai_provider",
-   "fieldtype": "Select",
-   "label": "Board AI Provider",
-   "options": "Disabled\nMock (Deterministic Test)\nGemini REST API\nOpenAI Compatible"
-  },
-  {
-   "fieldname": "board_ai_api_key",
-   "fieldtype": "Password",
-   "label": "Board AI API Key"
-  },
-  {
-   "fieldname": "board_ai_endpoint",
-   "fieldtype": "Data",
-   "label": "Board AI Endpoint URL"
-  },
-  {
-   "fieldname": "cb_board_ai",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "gemini-3.6-flash",
-   "fieldname": "board_ai_model",
-   "fieldtype": "Data",
-   "label": "Board AI Model (STT & Action Feed)"
-  },
-  {
-   "default": "0",
-   "fieldname": "board_ai_auto_process",
-   "fieldtype": "Check",
-   "label": "Auto-Process Board Captures"
   },
   {
    "fieldname": "sb_customer_portal",

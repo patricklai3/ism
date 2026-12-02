@@ -71,7 +71,6 @@ class TestPartsManagement(ISMTestCase):
 
 		item = frappe.get_doc("Item", expected_code)
 		self.assertEqual(item.is_stock_item, 1)
-		self.assertEqual(item.is_vehicle_part, 1)
 		self.assertEqual(item.part_source, "OEM")
 		self.assertEqual(item.part_condition, "New")
 		self.assertEqual(item.oem_part_number, part_num)
@@ -1286,7 +1285,6 @@ class TestPartsManagement(ISMTestCase):
 				"unit_rate": 180.0,
 				"valuation_rate": 110.0,
 				"qty": 3,
-				"revision": "B",
 				"oem_part_number": "1044621-00-B",
 			},
 			{
@@ -1323,7 +1321,6 @@ class TestPartsManagement(ISMTestCase):
 
 		self.assertEqual(it1.part_source, "OEM")
 		self.assertEqual(it1.part_condition, "Reconditioned")
-		self.assertEqual(it1.revision, "B")
 		self.assertEqual(flt(it1.standard_rate), 180.0)
 		self.assertEqual(it2.part_source, "Aftermarket")
 		self.assertEqual(flt(it2.valuation_rate), 55.0)

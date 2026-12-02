@@ -31,7 +31,6 @@
   "authorized_at",
   "completed_at",
   "completed_by",
-  "actual_duration_hours",
   "col_break_notes",
   "is_supplement",
   "required_equipment_tags",
@@ -226,14 +225,6 @@
    "fieldtype": "Link",
    "label": "Completed By",
    "options": "User",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "actual_duration_hours",
-   "fieldtype": "Float",
-   "label": "Actual Duration (Hours)",
    "read_only": 1
   },
   {

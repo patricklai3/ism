@@ -52,18 +52,17 @@ class TestEstimationMath(ISMTestCase):
 		self.item_brake2 = "SIM_EST_ITEM_002"
 		self.item_tire = "SIM_EST_ITEM_TIRE"
 		self.item_elec = "SIM_EST_ITEM_ELEC"
-		for code, name, group, frt, rate in (
-			(self.item_brake1, "Brake Pad Front", "Brake", 1.0, 100.0),
-			(self.item_brake2, "Brake Rotor Rear", "Brake", 1.5, 120.0),
-			(self.item_tire, "Tire Mount & Balance", "Tire", 0.5, 50.0),
-			(self.item_elec, "High Voltage Harness Diagnostic", "Electrical", 2.0, 200.0),
+		for code, name, group, rate in (
+			(self.item_brake1, "Brake Pad Front", "Brake", 100.0),
+			(self.item_brake2, "Brake Rotor Rear", "Brake", 120.0),
+			(self.item_tire, "Tire Mount & Balance", "Tire", 50.0),
+			(self.item_elec, "High Voltage Harness Diagnostic", "Electrical", 200.0),
 		):
 			self.create_test_item(
 				code,
 				item_name=name,
 				item_group=group,
 				is_stock_item=0,
-				custom_frt=frt,
 				standard_rate=rate,
 			)
 
@@ -226,7 +225,7 @@ class TestEstimationMath(ISMTestCase):
 		"""F5: get_estimate adds buffer_padding_minutes from ISM Settings."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=10, estimation_percentile=0.80, estimation_sigma=0.30)
-		res = get_estimate(self.item_brake1)  # Brake FRT 1.0 hr = 60m, sigma 0.20 -> P80 pure is 71
+		res = get_estimate(self.item_brake1, flat_rate_hours=1.0)  # Brake FRT 1.0 hr = 60m, sigma 0.20 -> P80 pure is 71
 		self.assertIsInstance(res, dict)
 		self.assertEqual(res["p_pure"], 71)
 		self.assertEqual(res["buffer_padding"], 10)
@@ -236,7 +235,10 @@ class TestEstimationMath(ISMTestCase):
 		"""F5: get_total_estimate sums items with F-W and adds buffer padding."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=15)
-		res = get_total_estimate([self.item_brake1, self.item_brake2])
+		res = get_total_estimate([
+			{"item_code": self.item_brake1, "flat_rate_hours": 1.0},
+			{"item_code": self.item_brake2, "flat_rate_hours": 1.5},
+		])
 		self.assertIsInstance(res, dict)
 		self.assertEqual(res["buffer_padding"], 15)
 		self.assertEqual(res["total_duration_minutes"], res["p_pure"] + 15)
@@ -245,7 +247,7 @@ class TestEstimationMath(ISMTestCase):
 		"""F5: buffer_padding_minutes=0 adds no padding."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=0)
-		res = get_estimate(self.item_brake1)
+		res = get_estimate(self.item_brake1, flat_rate_hours=1.0)
 		p_pure = res["p_pure"] if isinstance(res, dict) else res
 		self.assertEqual(p_pure, 71)
 
@@ -253,14 +255,17 @@ class TestEstimationMath(ISMTestCase):
 		"""F5: buffer_padding_minutes=30 adds 30 minutes."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=30)
-		res = get_estimate(self.item_brake1)
+		res = get_estimate(self.item_brake1, flat_rate_hours=1.0)
 		total = res["duration_minutes"] if isinstance(res, dict) else res
 		self.assertEqual(total, 71 + 30)
 
 	def test_tier1_f5_whitelisted_json_payload(self):
 		"""F5: get_total_estimate parses JSON string of items."""
 		self._require_service()
-		json_items = json.dumps([self.item_brake1, self.item_tire])
+		json_items = json.dumps([
+			{"item_code": self.item_brake1, "flat_rate_hours": 1.0},
+			{"item_code": self.item_tire, "flat_rate_hours": 0.5},
+		])
 		res = get_total_estimate(json_items)
 		self.assertIsNotNone(res)
 
@@ -359,8 +364,11 @@ class TestEstimationMath(ISMTestCase):
 	def test_tier2_f5_skip_missing_items(self):
 		"""F5 Boundary: skip_missing=True ignores missing items without error."""
 		self._require_service()
-		res_skip = get_total_estimate([self.item_brake1, "NON_EXISTENT_XYZ"], skip_missing=True)
-		res_single = get_estimate(self.item_brake1)
+		res_skip = get_total_estimate(
+			[{"item_code": self.item_brake1, "flat_rate_hours": 1.0}, "NON_EXISTENT_XYZ"],
+			skip_missing=True,
+		)
+		res_single = get_estimate(self.item_brake1, flat_rate_hours=1.0)
 		dur_skip = res_skip["total_duration_minutes"] if isinstance(res_skip, dict) else res_skip
 		dur_single = res_single["duration_minutes"] if isinstance(res_single, dict) else res_single
 		self.assertEqual(dur_skip, dur_single)
@@ -373,7 +381,11 @@ class TestEstimationMath(ISMTestCase):
 		"""Tier 3: Multi-operation repair across diverse categories with buffer padding."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=15, estimation_percentile=0.85)
-		res = get_total_estimate([self.item_brake1, self.item_elec, self.item_tire])
+		res = get_total_estimate([
+			{"item_code": self.item_brake1, "flat_rate_hours": 1.0},
+			{"item_code": self.item_elec, "flat_rate_hours": 2.0},
+			{"item_code": self.item_tire, "flat_rate_hours": 0.5},
+		])
 		self.assertIsInstance(res, dict)
 		self.assertEqual(res["buffer_padding"], 15)
 		self.assertEqual(res["operations_count"], 3)
@@ -383,11 +395,11 @@ class TestEstimationMath(ISMTestCase):
 		"""Tier 3: Mutating ISM Settings percentile & buffer immediately alters calculation."""
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=5, estimation_percentile=0.50)
-		res_p50 = get_estimate(self.item_brake1)
+		res_p50 = get_estimate(self.item_brake1, flat_rate_hours=1.0)
 		dur_p50 = res_p50["duration_minutes"] if isinstance(res_p50, dict) else res_p50
 
 		self._set_ism_settings(buffer_padding_minutes=25, estimation_percentile=0.95)
-		res_p95 = get_estimate(self.item_brake1)
+		res_p95 = get_estimate(self.item_brake1, flat_rate_hours=1.0)
 		dur_p95 = res_p95["duration_minutes"] if isinstance(res_p95, dict) else res_p95
 
 		self.assertGreater(dur_p95, dur_p50)
@@ -409,7 +421,12 @@ class TestEstimationMath(ISMTestCase):
 		self._require_service()
 		self._set_ism_settings(buffer_padding_minutes=15, estimation_percentile=0.80)
 
-		items = [self.item_brake1, self.item_brake2, self.item_elec, self.item_tire]
+		items = [
+			{"item_code": self.item_brake1, "flat_rate_hours": 1.0},
+			{"item_code": self.item_brake2, "flat_rate_hours": 1.5},
+			{"item_code": self.item_elec, "flat_rate_hours": 2.0},
+			{"item_code": self.item_tire, "flat_rate_hours": 0.5},
+		]
 		res = get_total_estimate(items)
 
 		self.assertIsInstance(res, dict)
@@ -535,7 +552,6 @@ class TestEstimationMath(ISMTestCase):
 				code,
 				item_name=f"Prefetch Item {i:02d}",
 				item_group="Brake",
-				custom_frt=0.5,
 				standard_rate=25.0,
 			)
 			codes.append(code)

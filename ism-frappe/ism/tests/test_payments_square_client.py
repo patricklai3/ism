@@ -60,7 +60,6 @@ class TestPaymentsSquareClient(ISMTestCase):
 			"square_environment": settings.square_environment,
 			"square_application_id": settings.square_application_id,
 			"square_location_id": settings.square_location_id,
-			"square_currency": settings.square_currency,
 			"square_access_token": settings.get_password("square_access_token", raise_exception=False),
 			"square_webhook_signature_key": settings.get_password(
 				"square_webhook_signature_key", raise_exception=False
@@ -90,7 +89,6 @@ class TestPaymentsSquareClient(ISMTestCase):
 		settings.square_environment = environment
 		settings.square_application_id = application_id
 		settings.square_location_id = location_id
-		settings.square_currency = SQUARE_CURRENCY
 		settings.square_access_token = access_token
 		settings.square_webhook_signature_key = webhook_signature_key
 		settings.square_webhook_notification_url = webhook_notification_url

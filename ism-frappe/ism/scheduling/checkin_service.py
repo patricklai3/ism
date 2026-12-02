@@ -278,9 +278,6 @@ def _create_repair_order_from_schedule_entry(
 		ro_data["customer"] = se.customer
 		ro_data["vehicle"] = se.repair_vehicle
 
-		if hasattr(frappe.get_meta("Repair Order"), "has_field") and frappe.get_meta("Repair Order").has_field("origin_schedule_entry"):
-			ro_data["origin_schedule_entry"] = se.name
-
 		ro = frappe.get_doc(ro_data)
 		ro.insert()
 
@@ -303,8 +300,6 @@ def _create_repair_order_from_schedule_entry(
 			transfer_schedule_entry_phone_key_to_ro(se.name, ro.name)
 		except ImportError:
 			pass
-		if hasattr(ro, "sync_schedule_entries"):
-			ro.sync_schedule_entries()
 	except Exception:
 		_rollback_savepoint_safe(sp)
 		raise

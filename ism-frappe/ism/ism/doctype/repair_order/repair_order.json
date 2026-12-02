@@ -12,14 +12,12 @@
   "customer",
   "contact_person",
   "posting_date",
-  "price_list",
   "currency",
   "col_info",
   "vehicle",
   "vehicle_display",
   "odometer_in",
   "odometer_out",
-  "service_advisor",
   "status",
   "sec_check_in",
   "check_in_date",
@@ -29,7 +27,6 @@
   "inspection_items",
   "sec_concerns",
   "customer_concern",
-  "origin_schedule_entry",
   "tab_estimate",
   "sec_services",
   "services",
@@ -61,12 +58,9 @@
   "col_bay",
   "progress_percent",
   "total_bay_hours",
-  "total_billed_hours",
   "vehicle_released",
   "required_equipment_tags",
-  "has_shop_floor_override",
   "manual_parts_hold",
-  "override_notes",
   "sec_pin_to_drive",
   "pin_to_drive_status",
   "pin_to_drive_encrypted",
@@ -90,8 +84,6 @@
   "tesla_phone_key_last_viewed_by",
   "tesla_phone_key_last_viewed_at",
   "tesla_phone_key_view_count",
-  "sec_schedule_allocations",
-  "schedule_entries",
   "sec_time",
   "time_logs",
   "tab_billing",
@@ -163,13 +155,6 @@
    "search_index": 1
   },
   {
-   "default": "Standard Selling",
-   "fieldname": "price_list",
-   "fieldtype": "Link",
-   "label": "Price List",
-   "options": "Price List"
-  },
-  {
    "default": "CAD",
    "fieldname": "currency",
    "fieldtype": "Link",
@@ -210,13 +195,6 @@
    "fieldname": "odometer_out",
    "fieldtype": "Int",
    "label": "Odometer Out"
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "service_advisor",
-   "fieldtype": "Link",
-   "label": "Service Advisor",
-   "options": "User"
   },
   {
    "allow_on_submit": 1,
@@ -497,14 +475,6 @@
   {
    "allow_on_submit": 1,
    "default": "0",
-   "fieldname": "total_billed_hours",
-   "fieldtype": "Float",
-   "label": "Total Billed Hours",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
    "fieldname": "vehicle_released",
    "fieldtype": "Check",
    "label": "Vehicle Released",
@@ -520,27 +490,11 @@
   {
    "allow_on_submit": 1,
    "default": "0",
-   "fieldname": "has_shop_floor_override",
-   "fieldtype": "Check",
-   "hidden": 1,
-   "label": "Has Shop Floor Override",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
    "fieldname": "manual_parts_hold",
    "fieldtype": "Check",
    "hidden": 1,
    "label": "Manual Parts Hold",
    "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "override_notes",
-   "fieldtype": "Small Text",
-   "hidden": 1,
-   "label": "Shop Floor Override Notes"
   },
   {
    "collapsible": 1,
@@ -724,22 +678,6 @@
    "read_only": 1
   },
   {
-   "collapsible": 1,
-   "fieldname": "sec_schedule_allocations",
-   "fieldtype": "Section Break",
-   "label": "Schedule Allocations"
-  },
-  {
-   "allow_on_submit": 1,
-   "cannot_add_rows": 1,
-   "cannot_delete_rows": 1,
-   "fieldname": "schedule_entries",
-   "fieldtype": "Table",
-   "label": "Schedule Allocations",
-   "options": "Repair Order Schedule Entry",
-   "read_only": 1
-  },
-  {
    "fieldname": "sec_time",
    "fieldtype": "Section Break",
    "label": "Bay Time Logs"
@@ -870,14 +808,6 @@
    "fieldtype": "Link",
    "label": "Deposit Payment Transaction",
    "options": "ISM Payment Transaction",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "origin_schedule_entry",
-   "fieldtype": "Link",
-   "label": "Origin Schedule Entry",
-   "options": "Schedule Entry",
    "read_only": 1
   }
  ],

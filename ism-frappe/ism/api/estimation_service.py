@@ -259,27 +259,84 @@ def _compute_empirical_percentile_minutes(
 		frappe.qb.from_(ros)
 		.inner_join(ro)
 		.on((ros.parent == ro.name) & (ros.parenttype == "Repair Order"))
-		.select(ros.actual_duration_hours, ros.service_package, ros.service_title, ros.parts)
+		.select(
+			ro.name.as_("ro_name"),
+			ro.total_bay_hours,
+			ros.labor_hours,
+			ros.service_package,
+			ros.service_title,
+			ros.parts,
+		)
 		.where(ro.status == "Closed / Released")
 		.where(ros.is_completed == 1)
-		.where(ros.actual_duration_hours > 0)
 		.where(match_cond)
 		.run(as_dict=True)
 	)
 
+	if not rows:
+		return None
+
+	matched_ro_names = list({row["ro_name"] for row in rows if row.get("ro_name")})
+	time_log_hours_by_ro: Dict[str, float] = {}
+	if matched_ro_names and frappe.db.exists("DocType", "Repair Order Time Log"):
+		tl = frappe.qb.DocType("Repair Order Time Log")
+		tl_rows = (
+			frappe.qb.from_(tl)
+			.select(tl.parent, tl.time_in_hours)
+			.where(tl.parenttype == "Repair Order")
+			.where(tl.parent.isin(matched_ro_names))
+			.where(tl.time_in_hours > 0)
+			.run(as_dict=True)
+		)
+		for tr in tl_rows:
+			p = tr.get("parent")
+			if p:
+				time_log_hours_by_ro[p] = time_log_hours_by_ro.get(p, 0.0) + flt(tr.get("time_in_hours"))
+
+	ro_service_totals: Dict[str, tuple[int, float]] = {}
+	if matched_ro_names:
+		svc_rows = (
+			frappe.qb.from_(ros)
+			.select(ros.parent, ros.labor_hours)
+			.where(ros.parenttype == "Repair Order")
+			.where(ros.parent.isin(matched_ro_names))
+			.where(ros.is_completed == 1)
+			.run(as_dict=True)
+		)
+		for sr in svc_rows:
+			p = sr.get("parent")
+			if p:
+				cnt, tot_lh = ro_service_totals.get(p, (0, 0.0))
+				ro_service_totals[p] = (cnt + 1, tot_lh + max(0.0, flt(sr.get("labor_hours"))))
+
 	key_set = set(clean_keys)
 	samples: List[float] = []
 	for row in rows:
-		hrs = flt(row.get("actual_duration_hours"))
-		if hrs <= 0:
+		ro_name = row.get("ro_name")
+		ro_bay_hrs = flt(row.get("total_bay_hours")) or time_log_hours_by_ro.get(ro_name, 0.0)
+		if ro_bay_hrs <= 0:
 			continue
 		if clean_item:
-			matched_direct = row.get("service_package") in key_set or row.get("service_title") in key_set or row.get("service_package") == clean_item or row.get("service_title") == clean_item
+			matched_direct = (
+				row.get("service_package") in key_set
+				or row.get("service_title") in key_set
+				or row.get("service_package") == clean_item
+				or row.get("service_title") == clean_item
+			)
 			if not matched_direct:
 				part_codes = _extract_part_item_codes(row.get("parts"))
 				if clean_item not in part_codes:
 					continue
-		samples.append(hrs * 60.0)
+		svc_count, total_lh = ro_service_totals.get(ro_name, (1, 0.0))
+		row_lh = max(0.0, flt(row.get("labor_hours")))
+		if svc_count <= 1:
+			hrs = ro_bay_hrs
+		elif total_lh > 0 and row_lh > 0:
+			hrs = ro_bay_hrs * (row_lh / total_lh)
+		else:
+			hrs = ro_bay_hrs / max(1, svc_count)
+		if hrs > 0:
+			samples.append(hrs * 60.0)
 
 	if len(samples) < min_samples:
 		return None
@@ -292,15 +349,12 @@ def _compute_empirical_percentile_minutes(
 
 
 def _prefetch_items_meta(item_codes: List[str]) -> Dict[str, Dict[str, Any]]:
-	"""Batch-load item_group and optional custom_frt for a list of item codes."""
+	"""Batch-load item_group for a list of item codes."""
 	unique_codes = list({str(c).strip() for c in item_codes if isinstance(c, str) and c.strip()})
 	if not unique_codes or not frappe.db.exists("DocType", "Item"):
 		return {}
 
 	fields = ["name", "item_group"]
-	if frappe.db.has_column("Item", "custom_frt"):
-		fields.append("custom_frt")
-
 	rows = frappe.get_list("Item", filters={"name": ["in", unique_codes]}, fields=fields, limit_page_length=0)
 	return {r["name"]: r for r in rows}
 
@@ -386,9 +440,9 @@ def _resolve_explicit_frt_minutes(source: Dict[str, Any], allow_qty_alias: bool 
 		if source.get(min_key) is not None and source.get(min_key) != "":
 			return float(_parse_numeric(source[min_key], label=min_key, min_val=0.0))
 
-	hour_keys = ("flat_rate_hours", "frt_hours", "custom_frt", "qty") if allow_qty_alias else (
-		"custom_frt",
+	hour_keys = ("flat_rate_hours", "frt_hours", "qty") if allow_qty_alias else (
 		"flat_rate_hours",
+		"frt_hours",
 	)
 	for hr_key in hour_keys:
 		if source.get(hr_key) is not None and source.get(hr_key) != "":
@@ -415,11 +469,7 @@ def get_estimate(item_code: Optional[str] = None, **kwargs) -> Dict[str, Any]:
 
 	frt = _resolve_explicit_frt_minutes(kwargs, allow_qty_alias=False)
 	if frt is None and clean_code:
-		raw_custom_frt = meta.get("custom_frt") if meta else None
-		if raw_custom_frt is not None and flt(raw_custom_frt) > 0:
-			frt = flt(raw_custom_frt) * 60.0
-		else:
-			frt = opts["fallback_frt"] if opts["fallback_frt"] is not None else opts["default_diagnostic"]
+		frt = opts["fallback_frt"] if opts["fallback_frt"] is not None else opts["default_diagnostic"]
 	elif frt is None and opts["fallback_frt"] is not None:
 		frt = opts["fallback_frt"]
 
@@ -558,12 +608,8 @@ def get_total_estimate(
 	for code, item_frt, item_sig in normalized_items:
 		meta = items_meta.get(code) if code else None
 
-		if item_frt is None and code:
-			frt_hours = meta.get("custom_frt") if meta else None
-			if frt_hours is not None and flt(frt_hours) > 0:
-				item_frt = flt(frt_hours) * 60.0
-			elif not opts["skip_missing"]:
-				item_frt = opts["fallback_frt"] if opts["fallback_frt"] is not None else opts["default_diagnostic"]
+		if item_frt is None and code and not opts["skip_missing"]:
+			item_frt = opts["fallback_frt"] if opts["fallback_frt"] is not None else opts["default_diagnostic"]
 
 		if item_frt is None or item_frt <= 0:
 			if opts["skip_missing"]:
@@ -613,14 +659,6 @@ def _resolve_service_frt_minutes(
 			pkg_hr = frappe.db.get_value("Service Package", pkg_name, "standard_labor_hours")
 			if pkg_hr is not None and flt(pkg_hr) > 0:
 				return flt(pkg_hr) * 60.0
-
-	item_code = getattr(s, "item_code", None)
-	if isinstance(item_code, str) and item_code.strip():
-		code = item_code.strip()
-		meta_map = items_meta if items_meta is not None else _prefetch_items_meta([code])
-		meta = meta_map.get(code)
-		if meta and flt(meta.get("custom_frt")) > 0:
-			return flt(meta.get("custom_frt")) * 60.0
 
 	return None
 

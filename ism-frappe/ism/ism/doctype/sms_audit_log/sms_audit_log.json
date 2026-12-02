@@ -20,8 +20,7 @@
   "error_message",
   "sent_at",
   "delivered_at",
-  "last_webhook_event_id",
-  "webhook_payload_sanitized"
+  "last_webhook_event_id"
  ],
  "fields": [
   {
@@ -40,7 +39,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Provider",
-   "options": "Telnyx\nCustom HTTP Webhook\nMock (Deterministic Test)\nDisabled",
+   "options": "Telnyx\nMock (Deterministic Test)\nDisabled",
    "reqd": 1
   },
   {
@@ -132,12 +131,6 @@
    "fieldtype": "Data",
    "label": "Last Webhook Event ID",
    "search_index": 1
-  },
-  {
-   "fieldname": "webhook_payload_sanitized",
-   "fieldtype": "Long Text",
-   "label": "Webhook Payload (Sanitized)",
-   "read_only": 1
   }
  ],
  "links": [],

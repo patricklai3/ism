@@ -17,7 +17,6 @@ from typing import Any, Optional, Union
 import frappe
 from frappe.utils import cint, flt, getdate
 
-from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, NON_BLOCKING_ENTRY_STATUSES
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
@@ -110,7 +109,7 @@ def sync_entry_assignment_to_related(
 	service_bay: str | None,
 	scheduled_date: str,
 ) -> None:
-	"""Sync reassigned technician to linked Repair Order Service rows, RO schedule table, board thread, and realtime."""
+	"""Sync reassigned technician to linked Repair Order Service rows, board thread, and realtime."""
 	if ro_name:
 		if (
 			frappe.db.exists("DocType", "Repair Order Service")
@@ -123,7 +122,6 @@ def sync_entry_assignment_to_related(
 				new_tech,
 				update_modified=False,
 			)
-		sync_repair_order_schedule_entries(ro_name)
 
 		if (
 			frappe.db.exists("DocType", "Shop Board Thread")

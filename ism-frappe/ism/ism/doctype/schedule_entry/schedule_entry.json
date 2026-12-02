@@ -40,7 +40,6 @@
   "waiter_preference",
   "reschedule_count",
   "cb_self_serve_meta",
-  "last_rescheduled_at",
   "provisional_vehicle_model",
   "provisional_vehicle_year",
   "provisional_vehicle_color",
@@ -317,12 +316,6 @@
   {
    "fieldname": "cb_self_serve_meta",
    "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "last_rescheduled_at",
-   "fieldtype": "Datetime",
-   "label": "Last Rescheduled At",
-   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.repair_vehicle",

@@ -14,11 +14,6 @@ function get_sms_config_gap(doc) {
 			return __("Telnyx requires an E.164 Sender ID or Messaging Profile ID.");
 		}
 	}
-	if (provider === "Custom HTTP Webhook") {
-		if (!(doc.sms_gateway_endpoint || "").trim()) {
-			return __("Custom HTTP Webhook requires an HTTPS SMS Gateway Endpoint URL.");
-		}
-	}
 	return null;
 }
 
@@ -68,9 +63,6 @@ frappe.ui.form.on("ISM Settings", {
 		update_self_serve_booking_sms_notice(frm);
 	},
 	telnyx_messaging_profile_id(frm) {
-		update_self_serve_booking_sms_notice(frm);
-	},
-	sms_gateway_endpoint(frm) {
 		update_self_serve_booking_sms_notice(frm);
 	},
 });

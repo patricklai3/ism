@@ -148,8 +148,7 @@ def build_vehicle_search_results(
 			`tabRepair Vehicle`.drive_unit, `tabRepair Vehicle`.autopilot_hardware,
 			`tabRepair Vehicle`.manufactured_month, `tabRepair Vehicle`.vehicle_generation,
 			`tabRepair Vehicle`.recommended_manual_url, `tabRepair Vehicle`.last_odometer,
-			`tabRepair Vehicle`.last_service_date, `tabRepair Vehicle`.next_service_odometer,
-			`tabRepair Vehicle`.next_service_date
+			`tabRepair Vehicle`.last_service_date
 		FROM `tabRepair Vehicle`
 		LEFT JOIN `tabCustomer` c ON c.name = `tabRepair Vehicle`.customer
 		{where_sql}
@@ -220,8 +219,6 @@ def build_vehicle_intelligence(vehicle_identifier: str, history_limit: int = 20)
 			"recommended_manual_url": manual_url,
 			"last_odometer": cint(vdoc.last_odometer),
 			"last_service_date": str(vdoc.last_service_date) if vdoc.last_service_date else None,
-			"next_service_odometer": cint(vdoc.next_service_odometer),
-			"next_service_date": str(vdoc.next_service_date) if vdoc.next_service_date else None,
 		},
 		"vehicle_display": vinfo["display"],
 		"compact_display": vinfo["compact_display"],

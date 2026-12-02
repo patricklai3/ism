@@ -476,7 +476,7 @@ class TestCommsOTP(ISMTestCase):
 		mock_code = get_last_mock_otp(phone_e164)
 		self.assertIsNotNone(mock_code)
 
-		for non_mock_provider in ("Disabled", "Telnyx", "Custom HTTP Webhook"):
+		for non_mock_provider in ("Disabled", "Telnyx"):
 			frappe.db.set_single_value("ISM Settings", "sms_gateway_provider", non_mock_provider)
 			frappe.clear_cache(doctype="ISM Settings")
 			self.assertIsNone(

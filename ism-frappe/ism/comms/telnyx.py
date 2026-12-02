@@ -3,8 +3,6 @@
 
 import base64
 import binascii
-import hashlib
-import hmac
 import json
 import time
 from typing import Any
@@ -27,10 +25,8 @@ from ism.comms.contracts import (
 	SMSDispatchRequest,
 	normalize_inbound_sms_keyword,
 	normalize_phone_e164,
-	redact_otp_body,
 )
 
-_MAX_SANITIZED_PAYLOAD_LEN = 4000
 _MAX_ERROR_MESSAGE_LEN = 500
 _DEFAULT_HELP_REPLY_TEXT = "Reply STOP to unsubscribe from SMS alerts, or call the shop for assistance."
 
@@ -128,33 +124,6 @@ def _extract_event_error(inner: dict[str, Any]) -> tuple[str | None, str | None,
 				detail = (item.get("detail") or item.get("title") or detail or "").strip() or None
 				break
 	return code, detail, is_opt_out
-
-
-def _sanitize_webhook_payload(payload: dict[str, Any], *, redact_text: bool = False) -> str:
-	"""Serialize a webhook payload safely, redacting message text when required."""
-	try:
-		copied = json.loads(json.dumps(payload, default=str))
-	except Exception:
-		return "{}"
-
-	if isinstance(copied, dict):
-		data = copied.get("data")
-		if isinstance(data, dict):
-			inner = data.get("payload")
-			if isinstance(inner, dict) and "text" in inner:
-				if redact_text:
-					inner["text"] = "[REDACTED]"
-				elif isinstance(inner["text"], str):
-					inner["text"] = inner["text"][:500]
-		if redact_text and isinstance(copied.get("text"), str):
-			copied["text"] = "[REDACTED]"
-
-	serialized = json.dumps(copied, separators=(",", ":"), sort_keys=True)
-	if redact_text:
-		serialized = redact_otp_body(serialized)
-	if len(serialized) > _MAX_SANITIZED_PAYLOAD_LEN:
-		return serialized[:_MAX_SANITIZED_PAYLOAD_LEN]
-	return serialized
 
 
 def _parse_unix_timestamp(timestamp_str: str | None) -> tuple[int, str] | None:
@@ -266,7 +235,6 @@ class TelnyxSMSProvider:
 						phone_e164,
 						is_opted_out=True,
 						source="Carrier Opt-Out Error",
-						notes=error_detail[:_MAX_ERROR_MESSAGE_LEN],
 					)
 				except Exception:
 					frappe.log_error(
@@ -345,47 +313,6 @@ def verify_telnyx_webhook_signature(
 		return False
 
 
-def verify_custom_hmac_webhook_signature(
-	raw_body: bytes,
-	signature_hex: str | None,
-	timestamp_str: str | None,
-	hmac_secret: str,
-	*,
-	tolerance_seconds: int = 300,
-	now_ts: int | None = None,
-) -> bool:
-	"""Verify a custom HMAC-SHA256 webhook signature and timestamp replay window (fail-closed)."""
-	try:
-		if not isinstance(raw_body, (bytes, bytearray)):
-			return False
-		if not isinstance(signature_hex, str) or not signature_hex.strip():
-			return False
-		if not isinstance(hmac_secret, str) or not hmac_secret.strip():
-			return False
-
-		parsed_ts = _parse_unix_timestamp(timestamp_str)
-		if parsed_ts is None:
-			return False
-		ts, ts_clean = parsed_ts
-
-		current_ts = int(time.time()) if now_ts is None else int(now_ts)
-		tolerance = max(0, int(tolerance_seconds))
-		if abs(current_ts - ts) > tolerance:
-			return False
-
-		provided_sig = signature_hex.strip()
-		if provided_sig.lower().startswith("sha256="):
-			provided_sig = provided_sig[7:].strip()
-		if not provided_sig:
-			return False
-
-		signed_payload = f"{ts_clean}|".encode() + bytes(raw_body)
-		expected_hex = hmac.new(hmac_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-		return hmac.compare_digest(expected_hex, provided_sig.lower())
-	except Exception:
-		return False
-
-
 def verify_webhook_request(
 	raw_body: bytes,
 	headers: Any,
@@ -393,7 +320,7 @@ def verify_webhook_request(
 	*,
 	now_ts: int | None = None,
 ) -> tuple[bool, str]:
-	"""Fail-closed webhook verifier. Enforces Ed25519-only in Telnyx mode (zero silent HMAC downgrade)."""
+	"""Fail-closed Ed25519 webhook verifier for Telnyx and Mock modes."""
 	if settings is None:
 		settings = frappe.get_single("ISM Settings")
 
@@ -406,14 +333,11 @@ def verify_webhook_request(
 	provider = (getattr(settings, "sms_gateway_provider", None) or "Disabled").strip()
 	tolerance = cint(getattr(settings, "telnyx_webhook_tolerance_seconds", 300)) or 300
 	ed25519_key = (getattr(settings, "telnyx_webhook_public_key", None) or "").strip()
-	hmac_secret = get_settings_password(settings, "sms_webhook_hmac_secret")
 
 	ed25519_sig = lower_headers.get("telnyx-signature-ed25519")
 	ed25519_ts = lower_headers.get("telnyx-timestamp")
-	hmac_sig = lower_headers.get("x-ism-webhook-signature")
-	hmac_ts = lower_headers.get("x-ism-webhook-timestamp")
 
-	if provider == "Telnyx":
+	if provider in ("Telnyx", "Mock (Deterministic Test)"):
 		if not ed25519_key:
 			return False, "missing_ed25519_key"
 		if verify_telnyx_webhook_signature(
@@ -426,36 +350,6 @@ def verify_webhook_request(
 		):
 			return True, "ed25519"
 		return False, "invalid_ed25519_signature"
-
-	if provider in ("Custom HTTP Webhook", "Mock (Deterministic Test)"):
-		if ed25519_sig and ed25519_key:
-			if verify_telnyx_webhook_signature(
-				raw_body,
-				ed25519_sig,
-				ed25519_ts,
-				ed25519_key,
-				tolerance_seconds=tolerance,
-				now_ts=now_ts,
-			):
-				return True, "ed25519"
-			return False, "invalid_ed25519_signature"
-
-		if hmac_secret:
-			if verify_custom_hmac_webhook_signature(
-				raw_body,
-				hmac_sig,
-				hmac_ts,
-				hmac_secret,
-				tolerance_seconds=tolerance,
-				now_ts=now_ts,
-			):
-				return True, "hmac_sha256"
-			return False, "invalid_hmac_signature"
-
-		if ed25519_key:
-			return False, "invalid_ed25519_signature"
-
-		return False, "missing_webhook_credentials"
 
 	return False, "provider_disabled"
 
@@ -639,7 +533,6 @@ def _process_outbound_status_event(
 	mapped_status = _TELNYX_STATUS_MAP.get(raw_status)
 	next_status = _resolve_next_delivery_status(prev_status, mapped_status)
 	audit_doc.status = next_status
-	regression_rejected = bool(mapped_status and next_status != mapped_status)
 
 	now = now_datetime()
 	if next_status == "Sent" and not audit_doc.sent_at:
@@ -664,16 +557,11 @@ def _process_outbound_status_event(
 				target_phone,
 				is_opted_out=True,
 				source="Carrier Opt-Out Error",
-				event_id=event_id or None,
-				notes=(err_detail or f"Telnyx error {err_code}")[:_MAX_ERROR_MESSAGE_LEN],
 			)
 			opt_out_updated = True
 
 	if event_id:
 		audit_doc.last_webhook_event_id = event_id
-	if not regression_rejected:
-		should_redact = audit_doc.message_type == "OTP" or bool(cint(audit_doc.is_redacted))
-		audit_doc.webhook_payload_sanitized = _sanitize_webhook_payload(payload, redact_text=should_redact)
 	audit_doc.save(ignore_permissions=True)
 
 	if is_opt_out:
@@ -791,7 +679,6 @@ def _process_inbound_message_event(
 			"message_preview": raw_text[:500],
 			"sent_at": now_datetime(),
 			"last_webhook_event_id": event_id or None,
-			"webhook_payload_sanitized": _sanitize_webhook_payload(payload, redact_text=False),
 		}
 	).insert(ignore_permissions=True)
 
@@ -809,7 +696,6 @@ def _process_inbound_message_event(
 			is_opted_out=True,
 			source="Telnyx STOP Keyword",
 			last_keyword=keyword,
-			event_id=event_id or None,
 		)
 		response_payload["action"] = "opted_out"
 		_emit_telnyx_signal(
@@ -832,7 +718,6 @@ def _process_inbound_message_event(
 			is_opted_out=False,
 			source="Customer Re-Opt-In (START)",
 			last_keyword=keyword,
-			event_id=event_id or None,
 		)
 		response_payload["action"] = "opted_in"
 	elif keyword in HELP_KEYWORDS:

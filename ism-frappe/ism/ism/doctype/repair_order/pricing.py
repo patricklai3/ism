@@ -306,7 +306,6 @@ def _normalize_service_parts(
 
 def calculate_service_totals(ro) -> None:
 	"""Calculate labor amounts, parts totals, and service totals with batched Warehouse validation."""
-	total_billed_hours = 0.0
 	default_wh = get_default_warehouse(ro.company)
 	default_rate = None
 
@@ -365,11 +364,6 @@ def calculate_service_totals(ro) -> None:
 		s.parts = json.dumps(cleaned_parts)
 		s.parts_total = parts_total
 		s.total_amount = max(0.0, flt(s.labor_amount + s.parts_total - row_discount, 2))
-
-		if s.status == "Approved":
-			total_billed_hours += labor_hours
-
-	ro.total_billed_hours = total_billed_hours
 
 
 def _compute_payment_status(
@@ -1166,7 +1160,6 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 			"part_source": part_source,
 			"part_condition": getattr(item_doc, "part_condition", "New") or "New",
 			"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
-			"revision": getattr(item_doc, "revision", "") or "",
 			"warranty_period": (
 				getattr(item_doc, "warranty_period", "12 Months / 20,000 km") or "12 Months / 20,000 km"
 			),

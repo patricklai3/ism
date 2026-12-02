@@ -207,20 +207,16 @@ def _cleanup_payment_entries(test_customers, test_suppliers, log, errors):
 
 
 def _doc_matches_test_ro(row, test_ros) -> bool:
-	for field in ("custom_repair_order", "repair_order"):
-		val = row.get(field)
-		if val and val in test_ros:
-			return True
-	return False
+	val = row.get("repair_order")
+	return bool(val and val in test_ros)
 
 
 def _cleanup_purchase_receipts(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Receipt"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Receipt", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Receipt", "repair_order"):
+		fields.append("repair_order")
 	for pr in frappe.get_all("Purchase Receipt", fields=fields):
 		if (
 			_is_test_supplier_party(pr.supplier, test_suppliers)
@@ -234,9 +230,8 @@ def _cleanup_purchase_invoices(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Invoice"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Invoice", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Invoice", "repair_order"):
+		fields.append("repair_order")
 	for pi in frappe.get_all("Purchase Invoice", fields=fields):
 		if (
 			_is_test_supplier_party(pi.supplier, test_suppliers)
@@ -260,9 +255,8 @@ def _cleanup_stock_entries(test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Stock Entry"):
 		return
 	fields = ["name", "title", "from_warehouse", "to_warehouse"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Stock Entry", col):
-			fields.append(col)
+	if frappe.db.has_column("Stock Entry", "repair_order"):
+		fields.append("repair_order")
 	for se in frappe.get_all("Stock Entry", fields=fields):
 		if (
 			_has_test_prefix(se.get("title"))
@@ -277,9 +271,8 @@ def _cleanup_purchase_orders(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Order"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Order", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Order", "repair_order"):
+		fields.append("repair_order")
 	for po in frappe.get_all("Purchase Order", fields=fields):
 		if (
 			_is_test_supplier_party(po.supplier, test_suppliers)
@@ -392,20 +385,6 @@ def _unlink_and_delete_board_events(event_names, log, errors):
 				frappe.db.set_value(
 					"Shop Action Item", sai_name, "board_event", None, update_modified=False
 				)
-		if frappe.db.has_column("Shop Board Event", "action_item"):
-			for ev_name in names:
-				if frappe.db.exists("Shop Board Event", ev_name):
-					frappe.db.set_value(
-						"Shop Board Event", ev_name, "action_item", None, update_modified=False
-					)
-		for child_ev in frappe.get_all(
-			"Shop Board Event",
-			filters={"parent_event": ["in", names]},
-			pluck="name",
-		):
-			frappe.db.set_value(
-				"Shop Board Event", child_ev, "parent_event", None, update_modified=False
-			)
 		for ev_name in names:
 			_delete_doc_safe("Shop Board Event", ev_name, log, errors)
 	finally:

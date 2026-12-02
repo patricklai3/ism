@@ -32,57 +32,6 @@ from ism.scheduling.time_utils import (
 )
 
 
-def sync_repair_order_schedule_entries(repair_order_name: str, exclude_entry: str | None = None):
-	"""Sync the informational Repair Order Schedule Entry child rows without saving the parent RO."""
-	if not repair_order_name or not frappe.db.exists("Repair Order", repair_order_name):
-		return
-	try:
-		filters = {"repair_order": repair_order_name}
-		if exclude_entry:
-			filters["name"] = ["!=", exclude_entry]
-		entries = frappe.get_all(
-			"Schedule Entry",
-			filters=filters,
-			fields=[
-				"name",
-				"entry_type",
-				"scheduled_date",
-				"scheduled_time",
-				"estimated_duration",
-				"service_bay",
-				"assigned_technician",
-				"status",
-			],
-			order_by="scheduled_date asc, scheduled_time asc",
-		)
-		frappe.db.delete(
-			"Repair Order Schedule Entry",
-			{"parent": repair_order_name, "parenttype": "Repair Order"},
-		)
-		for idx, entry in enumerate(entries, start=1):
-			child = frappe.get_doc({
-				"doctype": "Repair Order Schedule Entry",
-				"parent": repair_order_name,
-				"parenttype": "Repair Order",
-				"parentfield": "schedule_entries",
-				"idx": idx,
-				"schedule_entry": entry.name,
-				"entry_type": entry.entry_type,
-				"scheduled_date": entry.scheduled_date,
-				"scheduled_time": entry.scheduled_time,
-				"estimated_duration": entry.estimated_duration,
-				"service_bay": entry.service_bay,
-				"assigned_technician": entry.assigned_technician,
-				"status": entry.status,
-			})
-			child.db_insert()
-	except Exception:
-		frappe.log_error(
-			title=f"Schedule Entry Sync Failed: {repair_order_name}",
-			message=frappe.get_traceback(),
-		)
-
-
 class ScheduleEntry(Document):
 	def autoname(self):
 		"""Assign naming series SE-.##### with safe series fallback on MariaDB 1020 contention without rollback."""
@@ -252,8 +201,6 @@ class ScheduleEntry(Document):
 	def on_update(self):
 		prev_ro = getattr(self, "_prev_repair_order", None)
 		prev_tech = getattr(self, "_prev_assigned_technician", None)
-		if prev_ro and prev_ro != self.repair_order:
-			sync_repair_order_schedule_entries(prev_ro)
 		if self.repair_order:
 			if (
 				(self.assigned_technician != prev_tech or self.repair_order != prev_ro)
@@ -271,23 +218,18 @@ class ScheduleEntry(Document):
 					self.assigned_technician,
 					update_modified=False,
 				)
-			sync_repair_order_schedule_entries(self.repair_order)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},
 		)
 
 	def on_cancel(self):
-		if self.repair_order:
-			sync_repair_order_schedule_entries(self.repair_order)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},
 		)
 
 	def on_trash(self):
-		if self.repair_order:
-			sync_repair_order_schedule_entries(self.repair_order, exclude_entry=self.name)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},

@@ -114,7 +114,6 @@ def get_inspection_template(template_name: str | None = None) -> dict:
 				"idx": row.idx,
 				"inspection_description": row.inspection_description,
 				"category": getattr(row, "category", None),
-				"photo_required": bool(cint(getattr(row, "photo_required", 0))),
 				"default_notes": getattr(row, "default_notes", None),
 			}
 			for row in getattr(doc, "items", [])

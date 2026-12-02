@@ -98,7 +98,6 @@ class TestBoardGateways(ISMTestCase):
 				"actor_user": frappe.session.user,
 				"payload_type": "TEXT",
 				"body_text": text,
-				"resolution_state": "NONE",
 			}
 		).insert(ignore_permissions=True)
 		return self.track(ev)
@@ -156,7 +155,7 @@ class TestBoardGateways(ISMTestCase):
 		self.assertNotIn(tkey_closed, open_keys)
 		self.assertNotIn(tkey_cancelled, open_keys)
 		for t in open_res["threads"]:
-			self.assertEqual(t["thread_type"], "REPAIR_ORDER")
+			self.assertTrue(t["repair_order"])
 
 		# status='CLOSED' returns closed threads
 		closed_res = board_api.list_board_threads(status="CLOSED")
@@ -444,14 +443,12 @@ class TestBoardGateways(ISMTestCase):
 			{
 				"doctype": "Shop Board Event",
 				"thread": tkey_forbidden,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro_forbidden.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "MANAGER",
 				"actor_user": "Administrator",
 				"payload_type": "TEXT",
 				"body_text": "Confidential manager note on unassigned RO",
-				"resolution_state": "NONE",
 				"idempotency_key": cross_idem,
 			}
 		).insert(ignore_permissions=True)
@@ -462,14 +459,12 @@ class TestBoardGateways(ISMTestCase):
 			{
 				"doctype": "Shop Board Event",
 				"thread": tkey_allowed,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro_allowed.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "TECH",
 				"actor_user": tech_email,
 				"payload_type": "TEXT",
 				"body_text": "Tech note on assigned RO",
-				"resolution_state": "NONE",
 				"idempotency_key": same_idem,
 			}
 		).insert(ignore_permissions=True)
@@ -559,7 +554,7 @@ class TestBoardGateways(ISMTestCase):
 		self.assertTrue(res["phone_key_feature_installed"])
 
 	def test_post_board_capture_emits_tech_capture_signal_only_for_tech(self):
-		"""post_board_capture sets ai_status='NONE' and emits tech capture signal for TECH captures only."""
+		"""post_board_capture emits tech capture signal for TECH captures only."""
 		tech_email = self._create_user_with_roles("board_sig_tech@example.test", ["ISM Technician"])
 		mgr_email = self._create_user_with_roles("board_sig_mgr@example.test", ["ISM Manager"])
 		tech_emp = frappe.get_doc(
@@ -594,7 +589,7 @@ class TestBoardGateways(ISMTestCase):
 			frappe.set_user(tech_email)
 			tech_res = board_api.post_board_capture(thread_key=tkey, text="Lower control arm bushing torn")
 			self.assertTrue(tech_res["ok"])
-			self.assertEqual(tech_res["event"]["ai_status"], "NONE")
+			self.assertEqual(tech_res["event"]["payload_type"], "TEXT")
 			mock_emit.assert_called_once()
 			_, kwargs = mock_emit.call_args
 			self.assertEqual(kwargs["ro_name"], ro.name)
@@ -605,14 +600,14 @@ class TestBoardGateways(ISMTestCase):
 			frappe.set_user(mgr_email)
 			mgr_res = board_api.post_board_capture(thread_key=tkey, text="Advisor reply to tech")
 			self.assertTrue(mgr_res["ok"])
-			self.assertEqual(mgr_res["event"]["ai_status"], "NONE")
+			self.assertEqual(mgr_res["event"]["payload_type"], "TEXT")
 			mock_emit.assert_not_called()
 
 		frappe.set_user("Administrator")
 		self._track_ro_board_artifacts(ro.name)
 
 	def test_assigned_tech_cannot_resolve_dismiss_or_save_ro_or_board_action_item(self):
-		"""CH-933: Assigned tech cannot resolve/dismiss/save RO-linked or ACTION_CARD-linked Shop Action Items."""
+		"""CH-933: Assigned tech cannot resolve/dismiss/save RO-linked or board-linked Shop Action Items."""
 		from ism.ism.doctype.shop_action_item.shop_action_item import (
 			dismiss_action_item,
 			resolve_action_item,
@@ -659,30 +654,23 @@ class TestBoardGateways(ISMTestCase):
 		).insert(ignore_permissions=True)
 		self.track(sai)
 
-		action_card = frappe.get_doc(
+		board_ev = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
 				"thread": tkey,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro.name,
 				"actor_type": "SYSTEM",
 				"actor_user": "Administrator",
 				"payload_type": "TEXT",
 				"body_text": "Approve supplement",
-				"ai_status": "NONE",
-				"resolution_state": "NONE",
 			}
 		).insert(ignore_permissions=True)
-		self.track(action_card)
+		self.track(board_ev)
 		frappe.db.set_value(
-			"Shop Board Event",
-			action_card.name,
-			{
-				"payload_type": "ACTION_CARD",
-				"target_role": "MANAGER",
-				"resolution_state": "PENDING",
-				"action_item": sai.name,
-			},
+			"Shop Action Item",
+			sai.name,
+			"board_event",
+			board_ev.name,
 			update_modified=False,
 		)
 
@@ -717,10 +705,6 @@ class TestBoardGateways(ISMTestCase):
 
 		frappe.set_user("Administrator")
 		self.assertEqual(frappe.db.get_value("Shop Action Item", sai.name, "status"), "Open")
-		self.assertEqual(
-			frappe.db.get_value("Shop Board Event", action_card.name, "resolution_state"),
-			"PENDING",
-		)
 
 		# Manager can resolve cleanly
 		frappe.set_user(mgr_email)
@@ -823,8 +807,8 @@ class TestBoardGateways(ISMTestCase):
 			)
 		with self.assertRaises(frappe.PermissionError):
 			create_shop_action_item(
-				title="Spoofed Clearing",
-				clearing_condition_type="ro_status",
+				title="Spoofed Payload",
+				action_payload_json='{"kind": "system"}',
 			)
 
 		frappe.set_user("Administrator")
@@ -972,16 +956,13 @@ class TestBoardGateways(ISMTestCase):
 			{
 				"doctype": "Shop Board Event",
 				"thread": tkey_a,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro_a.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "MANAGER",
 				"actor_user": "Administrator",
 				"payload_type": "TEXT",
 				"body_text": "Original concurrent capture",
-				"resolution_state": "NONE",
 				"idempotency_key": idem_key,
-				"ai_status": "NONE",
 			}
 		).insert(ignore_permissions=True)
 		self.track(existing)

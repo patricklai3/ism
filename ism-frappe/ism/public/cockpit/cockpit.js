@@ -722,7 +722,6 @@ function initRealtime() {
     "ism_board_thread_summary",
     "ism_board_projection",
     "ism_board_event",
-    "ism_board_ai_status",
     "list_update",
   ];
 

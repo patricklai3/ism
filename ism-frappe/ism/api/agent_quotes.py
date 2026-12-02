@@ -1033,7 +1033,6 @@ def execute_toggle_ro_services_completion(
 		else:
 			target_service.completed_at = None
 			target_service.completed_by = None
-			target_service.actual_duration_hours = 0.0
 
 		if ro.docstatus == 1 and target_service.name and not str(target_service.name).startswith("new-"):
 			frappe.db.set_value(
@@ -1043,7 +1042,6 @@ def execute_toggle_ro_services_completion(
 					"is_completed": target_service.is_completed,
 					"completed_at": target_service.completed_at,
 					"completed_by": target_service.completed_by,
-					"actual_duration_hours": target_service.actual_duration_hours,
 				},
 				update_modified=False,
 			)

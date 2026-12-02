@@ -45,7 +45,7 @@ def clear_webhook_rate_limits() -> None:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def telnyx_webhook() -> dict[str, Any]:
-	"""Receive and verify Telnyx v2 / custom HMAC SMS delivery and inbound compliance webhooks."""
+	"""Receive and verify Telnyx v2 Ed25519 SMS delivery and inbound compliance webhooks."""
 	client_ip = get_client_ip()
 	if not _check_webhook_rate_limit(client_ip):
 		frappe.local.response["http_status_code"] = 429

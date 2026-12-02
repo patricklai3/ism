@@ -1824,7 +1824,7 @@ def seed_inventory_and_parts(manifest: SimManifest, rng: random.Random) -> SimMa
 
 	recon_rows: list[dict[str, Any]] = []
 	for idx, spec in enumerate(_PART_SPECS):
-		oem_part_no, revision = generate_oem_part_number(rng, prefix_7=1044300 + idx * 17)
+		oem_part_no, _revision = generate_oem_part_number(rng, prefix_7=1044300 + idx * 17)
 		sell_price = compute_catalog_part_price(spec["cost"], spec["tesla_oem"])
 		primary_supplier = manifest.suppliers[spec["supplier"]]
 		supplier_list = [primary_supplier]
@@ -1841,13 +1841,10 @@ def seed_inventory_and_parts(manifest: SimManifest, rng: random.Random) -> SimMa
 				"item_group": spec["item_group"],
 				"stock_uom": spec["uom"],
 				"is_stock_item": 1,
-				"is_vehicle_part": 1,
 				"part_source": spec["source"],
 				"part_condition": spec["condition"],
 				"oem_part_number": oem_part_no,
-				"revision": revision,
 				"warranty_period": spec["warranty"],
-				"custom_frt": spec["frt"],
 				"valuation_rate": spec["cost"],
 				"standard_rate": sell_price,
 				"supplier_items": [{"supplier": s} for s in supplier_list],

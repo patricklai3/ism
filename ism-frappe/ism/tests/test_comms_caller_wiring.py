@@ -100,7 +100,7 @@ class TestCommsCallerWiring(ISMTestCase):
 		self.assertEqual(logs[0].phone_e164, phone)
 
 		# Opt out customer and verify send_approval_request surfaces a clear opted-out error
-		upsert_sms_opt_out(phone, is_opted_out=True, source="Manual Staff Override", notes="Test opt-out")
+		upsert_sms_opt_out(phone, is_opted_out=True, source="Manual Staff Override")
 		with self.assertRaises(frappe.ValidationError) as ctx:
 			send_approval_request(ro.name, channel="sms")
 		self.assertIn("opted out", str(ctx.exception).lower())
@@ -137,7 +137,7 @@ class TestCommsCallerWiring(ISMTestCase):
 		self.assertEqual(logs[0].phone_e164, phone)
 
 		# Opt out customer, revert service in bay, and transition again: status must succeed with Blocked - Opted Out log
-		upsert_sms_opt_out(phone, is_opted_out=True, source="Manual Staff Override", notes="Test opt-out")
+		upsert_sms_opt_out(phone, is_opted_out=True, source="Manual Staff Override")
 		ro.pick_up_vehicle()
 		ro.reload()
 		ro.toggle_service_completion(service_row_id=ro.services[0].name, is_completed=0)

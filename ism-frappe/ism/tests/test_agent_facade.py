@@ -341,12 +341,11 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(start_res["success"])
 		self.assertEqual(start_res["data"]["status"], "Authorized - In Progress")
 
-		# Holding for parts sets manual_parts_hold without setting has_shop_floor_override
+		# Holding for parts sets manual_parts_hold
 		hold_res = update_job_status(repair_order=ro_name, action="hold")
 		self.assertEqual(hold_res["data"]["status"], "Waiting on Parts")
 		ro.reload()
 		self.assertEqual(int(ro.manual_parts_hold or 0), 1)
-		self.assertEqual(int(ro.has_shop_floor_override or 0), 0)
 
 		# Completing job succeeds and clears manual_parts_hold
 		comp_res = update_job_status(repair_order=ro_name, action="complete", odometer_out=10500)
@@ -482,7 +481,6 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(hold_res["data"]["status"], "Waiting on Parts")
 		ro.reload()
 		self.assertEqual(int(ro.manual_parts_hold or 0), 1)
-		self.assertEqual(int(ro.has_shop_floor_override or 0), 0)
 
 		with patch("ism.api.agent._submit_procurement_orders_impl", return_value={"purchase_orders": ["PO-WF-1"], "rfqs": []}) as mock_po:
 			proc_res = submit_procurement_orders(
@@ -741,9 +739,7 @@ class TestAgentFacade(ISMTestCase):
 		# 2. SMS unconfigured falls back cleanly to generating the 48h approval link
 		settings = frappe.get_single("ISM Settings")
 		prev_provider = getattr(settings, "sms_gateway_provider", None)
-		prev_endpoint = getattr(settings, "sms_gateway_endpoint", None)
 		settings.sms_gateway_provider = "Disabled"
-		settings.sms_gateway_endpoint = ""
 		settings.save(ignore_permissions=True)
 		try:
 			auth = send_quote_for_approval(repair_order=ro_name, communication_medium="sms")
@@ -753,7 +749,6 @@ class TestAgentFacade(ISMTestCase):
 			self.assertIn("/quote-approval?token=", auth["urls"]["approval"])
 		finally:
 			settings.sms_gateway_provider = prev_provider
-			settings.sms_gateway_endpoint = prev_endpoint
 			settings.save(ignore_permissions=True)
 
 		# 3. Approve, book Repair entry_type, start into bay, and batch-toggle both rows in one call
@@ -826,10 +821,8 @@ class TestAgentFacade(ISMTestCase):
 		se_name = booked["data"]["name"]
 		self.track("Schedule Entry", se_name)
 
-		# Child row synced without firing full RO validate again
-		ro_doc = frappe.get_doc("Repair Order", ro_name)
-		self.assertEqual(len(ro_doc.schedule_entries), 1)
-		self.assertEqual(ro_doc.schedule_entries[0].schedule_entry, se_name)
+		# Schedule Entry linked to Repair Order
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "repair_order"), ro_name)
 
 		confirmed = update_appointment_status(schedule_entry=se_name, status="Confirmed")
 		self.assertEqual(confirmed["data"]["status"], "Confirmed")

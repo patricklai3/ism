@@ -888,26 +888,6 @@ a:hover {
 	background: var(--shop-bg);
 }
 
-.transcript-accordion {
-	background: var(--shop-surface-2);
-	border: 1px solid var(--shop-border);
-	border-radius: 8px;
-	padding: 8px 10px;
-	font-size: 0.84rem;
-}
-
-.transcript-accordion summary {
-	cursor: pointer;
-	font-weight: 600;
-	color: var(--shop-sky);
-}
-
-.transcript-accordion__text {
-	margin-top: 6px;
-	color: var(--shop-text-muted);
-	white-space: pre-wrap;
-}
-
 /* Seam 5 SYSTEM Event Pill & CARD_RESOLUTION Pill */
 
 .system-pill-card {

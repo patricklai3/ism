@@ -645,8 +645,6 @@ _ACTION_ITEM_PERM_FIELDS: list[str] = [
 	"board_event",
 	"snoozed_until",
 	"action_payload_json",
-	"clearing_condition_type",
-	"clearing_condition_json",
 ]
 
 
@@ -656,8 +654,6 @@ def _has_manager_only_action_item_fields(
 	board_event: Any = None,
 	snoozed_until: Any = None,
 	action_payload_json: Any = None,
-	clearing_condition_type: Any = None,
-	clearing_condition_json: Any = None,
 ) -> bool:
 	clean_source = str(source or "").strip()
 	if clean_source and clean_source != "Manual":
@@ -668,27 +664,7 @@ def _has_manager_only_action_item_fields(
 		return True
 	if action_payload_json is not None and str(action_payload_json).strip():
 		return True
-	clean_clearing = str(clearing_condition_type or "").strip()
-	if clean_clearing and clean_clearing.lower() != "manual":
-		return True
-	if clearing_condition_json is not None and str(clearing_condition_json).strip():
-		return True
 	return False
-
-
-def _has_linked_action_card(doc_name: str | None) -> bool:
-	if not doc_name:
-		return False
-	if not frappe.db.exists("DocType", "Shop Board Event"):
-		return False
-	if not frappe.db.has_column("Shop Board Event", "action_item"):
-		return False
-	return bool(
-		frappe.db.exists(
-			"Shop Board Event",
-			{"payload_type": "ACTION_CARD", "action_item": doc_name},
-		)
-	)
 
 
 def _extract_action_item_perm_state(doc_or_row: Any) -> dict[str, Any]:
@@ -708,8 +684,6 @@ def _extract_action_item_perm_state(doc_or_row: Any) -> dict[str, Any]:
 		"board_event": getter("board_event"),
 		"snoozed_until": getter("snoozed_until"),
 		"action_payload_json": getter("action_payload_json"),
-		"clearing_condition_type": getter("clearing_condition_type"),
-		"clearing_condition_json": getter("clearing_condition_json"),
 	}
 
 
@@ -774,8 +748,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			board_event=state["board_event"],
 			snoozed_until=state["snoozed_until"],
 			action_payload_json=state["action_payload_json"],
-			clearing_condition_type=state["clearing_condition_type"],
-			clearing_condition_json=state["clearing_condition_json"],
 		):
 			return False
 		if reported_by and reported_by != target_user:
@@ -805,8 +777,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			board_event=candidate["board_event"],
 			snoozed_until=candidate["snoozed_until"],
 			action_payload_json=candidate["action_payload_json"],
-			clearing_condition_type=candidate["clearing_condition_type"],
-			clearing_condition_json=candidate["clearing_condition_json"],
 		):
 			return False
 		cand_reporter = candidate["reported_by"]
@@ -815,9 +785,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			return False
 		if not (cand_reporter == target_user or cand_owner == target_user):
 			return False
-
-	if _has_linked_action_card(doc_name):
-		return False
 
 	return True
 

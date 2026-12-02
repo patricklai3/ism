@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -49,7 +48,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 				"actor_type": kwargs.pop("actor_type", "TECH"),
 				"payload_type": kwargs.pop("payload_type", "TEXT"),
 				"body_text": kwargs.pop("body_text", "Test capture"),
-				"resolution_state": kwargs.pop("resolution_state", "NONE"),
 				**kwargs,
 			}
 		).insert(ignore_permissions=True)
@@ -88,13 +86,12 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 			with self.assertRaises(BoardContractError):
 				resolve_thread_key(thread_key=legacy_key)
 
-		# ShopBoardThread.validate() must reject non-REPAIR_ORDER thread_type or empty repair_order
+		# ShopBoardThread.validate() must reject empty repair_order
 		with self.assertRaises(frappe.ValidationError):
 			frappe.get_doc(
 				{
 					"doctype": "Shop Board Thread",
 					"thread_key": "SHOP:INTAKE",
-					"thread_type": "INTAKE",
 					"title": "Legacy Intake",
 				}
 			).insert(ignore_permissions=True)
@@ -104,7 +101,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 				{
 					"doctype": "Shop Board Thread",
 					"thread_key": "RO:ORPHAN-NO-RO",
-					"thread_type": "REPAIR_ORDER",
 					"repair_order": None,
 					"title": "Missing RO Link",
 				}
@@ -116,7 +112,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.assertTrue(frappe.db.exists("Shop Board Thread", expected_key))
 
 		thread = frappe.get_doc("Shop Board Thread", expected_key)
-		self.assertEqual(thread.thread_type, "REPAIR_ORDER")
 		self.assertEqual(thread.repair_order, ro.name)
 		self.assertEqual(thread.customer, ro.customer)
 		self.assertEqual(thread.vehicle, ro.vehicle)
@@ -141,9 +136,7 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 			thread_key,
 			body_text="Original capture text",
 			idempotency_key=f"idem-{frappe.generate_hash(length=8)}",
-			resolution_state="PENDING",
 			payload_type="TEXT",
-			target_role="MANAGER",
 		)
 
 		# Deleting must fail even under in_test unless in_board_teardown is active
@@ -156,20 +149,13 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			ev.save(ignore_permissions=True)
 
-		# Updating server-controlled resolution/AI fields must succeed
+		# Updating non-immutable metadata tag must succeed while preserving body_text
 		ev.reload()
-		ev.resolution_state = "RESOLVED"
-		ev.resolved_by = "Administrator"
-		ev.resolved_at = now_datetime()
-		ev.resolution_payload = json.dumps({"status": "Resolved", "auto_cleared": 1})
-		ev.ai_status = "COMPLETED"
-		ev.transcript = "Transcribed audio"
-		ev.confidence_score = 0.96
+		ev.intent_tag = "BLOCKER"
 		ev.save(ignore_permissions=True)
 
 		ev.reload()
-		self.assertEqual(ev.resolution_state, "RESOLVED")
-		self.assertEqual(ev.ai_status, "COMPLETED")
+		self.assertEqual(ev.intent_tag, "BLOCKER")
 		self.assertEqual(ev.body_text, "Original capture text")
 
 	def test_projection_state_transitions_and_blocked_since_preservation(self):
@@ -214,7 +200,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		proj_action = recompute_thread_projection(thread_key, publish=False)
 		self.assertEqual(proj_action["board_status"], "NEEDS_ACTION")
 		self.assertEqual(proj_action["open_action_count"], 1)
-		self.assertEqual(proj_action["open_action_card_ids"], [sai_name])
 		self.assertEqual(
 			str(frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since"))[:19],
 			str(anchor_blocked)[:19],
@@ -377,7 +362,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 				"thread": thread_key,
 				"repair_order": ro.name,
 				"payload_type": "TEXT",
-				"resolution_state": "NONE",
 				"body_text": "Verify brake line torque",
 				"event_timestamp": now_datetime(),
 			}

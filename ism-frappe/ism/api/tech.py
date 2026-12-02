@@ -380,7 +380,7 @@ def _fetch_thread_and_message_maps(ro_names: list[str]) -> tuple[dict[str, dict[
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
 		WHERE thread IN %s
-		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
+		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
 		GROUP BY thread
 		""",
 		(tuple(thread_keys),),
@@ -686,7 +686,7 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 				SELECT COUNT(*)
 				FROM `tabShop Board Event`
 				WHERE thread = %s
-				  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
+				  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
 				""",
 				(t_key,),
 			)[0][0]

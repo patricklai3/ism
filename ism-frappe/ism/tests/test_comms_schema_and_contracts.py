@@ -41,7 +41,7 @@ class TestCommsSchemaAndContracts(ISMTestCase):
 	def test_frozen_contract_constants_and_dataclasses(self):
 		self.assertEqual(
 			SUPPORTED_SMS_PROVIDERS,
-			("Disabled", "Telnyx", "Custom HTTP Webhook", "Mock (Deterministic Test)"),
+			("Disabled", "Telnyx", "Mock (Deterministic Test)"),
 		)
 		self.assertEqual(TELNYX_MESSAGES_ENDPOINT, "https://api.telnyx.com/v2/messages")
 		self.assertEqual(OTP_PURPOSES, ("portal_login", "booking_verify", "portal_action"))
@@ -226,7 +226,7 @@ class TestCommsSchemaAndContracts(ISMTestCase):
 		self.assertIn("ism.comms.otp.cleanup_expired_otp_challenges", daily)
 		self.assertIn("ism.comms.sessions.cleanup_expired_portal_sessions", daily)
 		self.assertEqual(ism_hooks.default_log_clearing_doctypes.get("SMS Audit Log"), 180)
-		for dt in ("Repair Order Schedule Entry", "SMS Audit Log", "Portal OTP Challenge", "Customer Portal Session"):
+		for dt in ("SMS Audit Log", "Portal OTP Challenge", "Customer Portal Session"):
 			self.assertIn(dt, ism_hooks.ignore_links_on_delete)
 
 		self.assertLess(_TEARDOWN_ORDER["Customer Portal Session"], _TEARDOWN_ORDER["Repair Order"])

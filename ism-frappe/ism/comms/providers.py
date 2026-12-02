@@ -1,11 +1,9 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-import json
 from typing import Any
 
 import frappe
-import requests
 from frappe import _
 from frappe.utils import cint, now_datetime
 
@@ -15,11 +13,10 @@ from ism.comms.contracts import (
 	SMSDispatchRequest,
 	SMSDispatchResult,
 	SMSProvider,
-	is_valid_sms_webhook_url,
 	normalize_phone_e164,
 	redact_otp_body,
 )
-from ism.comms.telnyx import TelnyxSMSProvider, get_settings_password
+from ism.comms.telnyx import TelnyxSMSProvider
 
 _MOCK_OUTBOX_KEY = "ism:comms:mock_outbox"
 _MOCK_SEQ_KEY = "ism:comms:mock_outbox_seq"
@@ -184,85 +181,6 @@ class DisabledSMSProvider:
 		}
 
 
-class CustomWebhookSMSProvider:
-	"""Backward-compatible generic HTTPS JSON webhook SMS transport."""
-
-	provider_name: str = "Custom HTTP Webhook"
-
-	def validate_config(self, settings: Any) -> str | None:
-		endpoint = (getattr(settings, "sms_gateway_endpoint", None) or "").strip()
-		if not is_valid_sms_webhook_url(endpoint):
-			return _("Valid HTTPS SMS Gateway Endpoint URL is required (HTTP allowed only for loopback).")
-		return None
-
-	def send(self, phone_e164: str, body: str, settings: Any, *, http_post: Any = None) -> dict[str, Any]:
-		endpoint = (getattr(settings, "sms_gateway_endpoint", None) or "").strip()
-		headers = {"Content-Type": "application/json"}
-		api_key = get_settings_password(settings, "sms_gateway_api_key")
-		if api_key:
-			headers["Authorization"] = f"Bearer {api_key}"
-
-		payload = {
-			"to": phone_e164,
-			"from": (getattr(settings, "sms_sender_id", None) or "ISM").strip(),
-			"body": body,
-		}
-
-		post_fn = http_post or requests.post
-		try:
-			response = post_fn(
-				endpoint,
-				headers=headers,
-				data=json.dumps(payload),
-				timeout=10,
-				allow_redirects=False,
-			)
-			if response.status_code in (200, 201, 202):
-				try:
-					res_data = response.json()
-					msg_id = (
-						(res_data.get("message_id") or res_data.get("id"))
-						if isinstance(res_data, dict)
-						else None
-					) or str(response.status_code)
-				except Exception:
-					msg_id = str(response.status_code)
-				return {
-					"success": True,
-					"message_id": str(msg_id),
-					"status": "Sent",
-					"error": None,
-					"error_code": None,
-					"opted_out": False,
-				}
-
-			frappe.log_error(
-				title="ISM SMS Webhook Failure",
-				message=f"HTTP {response.status_code}: {str(getattr(response, 'text', ''))[:200]}",
-			)
-			return {
-				"success": False,
-				"message_id": None,
-				"status": "Failed",
-				"error": f"HTTP {response.status_code} from SMS gateway.",
-				"error_code": f"HTTP_{response.status_code}",
-				"opted_out": False,
-			}
-		except Exception:
-			frappe.log_error(
-				title="ISM SMS Dispatch Exception",
-				message=frappe.get_traceback(),
-			)
-			return {
-				"success": False,
-				"message_id": None,
-				"status": "Failed",
-				"error": _("SMS dispatch failed due to a gateway communication error."),
-				"error_code": "NETWORK_ERROR",
-				"opted_out": False,
-			}
-
-
 class MockSMSProvider:
 	"""Deterministic offline SMS provider backed by a Redis + in-process outbox."""
 
@@ -283,7 +201,6 @@ class MockSMSProvider:
 						phone_e164,
 						is_opted_out=True,
 						source="Carrier Opt-Out Error",
-						notes=err_msg[:_MAX_ERROR_MESSAGE_LEN],
 					)
 				except Exception:
 					frappe.log_error(
@@ -334,7 +251,6 @@ class MockSMSProvider:
 _PROVIDERS: dict[str, SMSProvider] = {
 	"Disabled": DisabledSMSProvider(),
 	"Telnyx": TelnyxSMSProvider(),
-	"Custom HTTP Webhook": CustomWebhookSMSProvider(),
 	"Mock (Deterministic Test)": MockSMSProvider(),
 }
 
@@ -355,30 +271,6 @@ def get_sms_unconfigured_reason(settings: Any = None) -> str | None:
 	if provider is None:
 		return _("Unsupported SMS provider: {0}").format(provider_name)
 	return provider.validate_config(settings)
-
-
-def _find_customer_for_phone(phone_e164: str) -> str | None:
-	"""Best-effort indexed lookup matching a Customer by exact or common NA phone formats."""
-	candidates = [phone_e164]
-	if phone_e164.startswith("+1") and len(phone_e164) == 12:
-		digits = phone_e164[2:]
-		candidates.extend(
-			[
-				digits,
-				f"{digits[:3]}-{digits[3:6]}-{digits[6:]}",
-				f"({digits[:3]}) {digits[3:6]}-{digits[6:]}",
-			]
-		)
-	try:
-		rows = frappe.get_all(
-			"Customer",
-			filters={"mobile_no": ["in", candidates]},
-			pluck="name",
-			limit_page_length=1,
-		)
-		return rows[0] if rows else None
-	except Exception:
-		return None
 
 
 def is_phone_opted_out(phone_e164: str, *, default_country_code: str = "+1") -> bool:
@@ -422,14 +314,10 @@ def upsert_sms_opt_out(
 	is_opted_out: bool,
 	source: str,
 	last_keyword: str | None = None,
-	event_id: str | None = None,
-	notes: str | None = None,
-	customer: str | None = None,
 	default_country_code: str = "+1",
 ) -> str:
 	"""Idempotently upsert an SMS Opt Out record under a row lock."""
 	normalized = normalize_phone_e164(phone_e164, default_country_code=default_country_code)
-	resolved_customer = customer or _find_customer_for_phone(normalized)
 	now = now_datetime()
 
 	def _lock_row() -> dict[str, Any] | None:
@@ -453,16 +341,10 @@ def upsert_sms_opt_out(
 		}
 		if last_keyword is not None:
 			updates["last_keyword"] = last_keyword
-		if event_id is not None:
-			updates["last_event_id"] = event_id
-		if notes is not None:
-			updates["notes"] = notes[:_MAX_ERROR_MESSAGE_LEN]
 		if is_opted_out:
 			updates["opted_out_at"] = now
 		else:
 			updates["opted_in_at"] = now
-		if resolved_customer and not locked_row.get("customer"):
-			updates["customer"] = resolved_customer
 		frappe.db.set_value("SMS Opt Out", row_name, updates)
 		return row_name
 
@@ -472,9 +354,6 @@ def upsert_sms_opt_out(
 		"is_opted_out": 1 if is_opted_out else 0,
 		"source": source,
 		"last_keyword": last_keyword,
-		"last_event_id": event_id,
-		"customer": resolved_customer,
-		"notes": notes[:_MAX_ERROR_MESSAGE_LEN] if notes else None,
 	}
 	if is_opted_out:
 		doc_fields["opted_out_at"] = now

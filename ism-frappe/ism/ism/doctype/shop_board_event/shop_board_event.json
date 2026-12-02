@@ -8,7 +8,6 @@
   "sec_header",
   "naming_series",
   "thread",
-  "thread_type",
   "repair_order",
   "event_timestamp",
   "cb_actor",
@@ -16,25 +15,11 @@
   "actor_user",
   "intent_tag",
   "payload_type",
-  "target_role",
   "sec_content",
   "body_text",
-  "transcript",
-  "confidence_score",
   "metadata_json",
   "media_attachments",
-  "card_schema",
-  "sec_resolution",
-  "resolution_state",
-  "resolved_by",
-  "resolved_at",
-  "resolution_payload",
-  "cb_links",
-  "parent_event",
-  "action_item",
-  "idempotency_key",
-  "ai_status",
-  "ai_error"
+  "idempotency_key"
  ],
  "fields": [
   {
@@ -60,13 +45,6 @@
    "label": "Thread",
    "options": "Shop Board Thread",
    "reqd": 1,
-   "search_index": 1
-  },
-  {
-   "fieldname": "thread_type",
-   "fieldtype": "Data",
-   "in_standard_filter": 1,
-   "label": "Thread Type",
    "search_index": 1
   },
   {
@@ -115,15 +93,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Payload Type",
-   "options": "MEDIA_CAPTURE\nTEXT\nACTION_CARD\nSTATE_MUTATION",
+   "options": "MEDIA_CAPTURE\nTEXT\nSTATE_MUTATION",
    "reqd": 1
-  },
-  {
-   "default": "ALL",
-   "fieldname": "target_role",
-   "fieldtype": "Select",
-   "label": "Target Role",
-   "options": "TECH\nMANAGER\nALL"
   },
   {
    "fieldname": "sec_content",
@@ -134,16 +105,6 @@
    "fieldname": "body_text",
    "fieldtype": "Long Text",
    "label": "Body Text"
-  },
-  {
-   "fieldname": "transcript",
-   "fieldtype": "Long Text",
-   "label": "Transcript"
-  },
-  {
-   "fieldname": "confidence_score",
-   "fieldtype": "Float",
-   "label": "Confidence Score"
   },
   {
    "fieldname": "metadata_json",
@@ -158,80 +119,11 @@
    "options": "JSON"
   },
   {
-   "fieldname": "card_schema",
-   "fieldtype": "Code",
-   "label": "Card Schema",
-   "options": "JSON"
-  },
-  {
-   "fieldname": "sec_resolution",
-   "fieldtype": "Section Break",
-   "label": "Resolution & AI Lifecycle"
-  },
-  {
-   "default": "NONE",
-   "fieldname": "resolution_state",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "in_standard_filter": 1,
-   "label": "Resolution State",
-   "options": "NONE\nPENDING\nRESOLVED\nREJECTED",
-   "search_index": 1
-  },
-  {
-   "fieldname": "resolved_by",
-   "fieldtype": "Link",
-   "label": "Resolved By",
-   "options": "User"
-  },
-  {
-   "fieldname": "resolved_at",
-   "fieldtype": "Datetime",
-   "label": "Resolved At"
-  },
-  {
-   "fieldname": "resolution_payload",
-   "fieldtype": "Code",
-   "label": "Resolution Payload",
-   "options": "JSON"
-  },
-  {
-   "fieldname": "cb_links",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "parent_event",
-   "fieldtype": "Link",
-   "label": "Parent Event",
-   "options": "Shop Board Event"
-  },
-  {
-   "fieldname": "action_item",
-   "fieldtype": "Link",
-   "in_standard_filter": 1,
-   "label": "Action Item",
-   "options": "Shop Action Item",
-   "search_index": 1
-  },
-  {
    "fieldname": "idempotency_key",
    "fieldtype": "Data",
    "label": "Idempotency Key",
    "search_index": 1,
    "unique": 1
-  },
-  {
-   "default": "NONE",
-   "fieldname": "ai_status",
-   "fieldtype": "Select",
-   "in_standard_filter": 1,
-   "label": "AI Status",
-   "options": "NONE\nQUEUED\nPROCESSING\nCOMPLETED\nFAILED"
-  },
-  {
-   "fieldname": "ai_error",
-   "fieldtype": "Small Text",
-   "label": "AI Error"
   }
  ],
  "links": [],

@@ -64,7 +64,7 @@ def get_square_settings_snapshot() -> dict[str, Any]:
 	"""Read ISM Settings Square config (with get_password for secrets) for internal server use only."""
 	settings = frappe.get_single("ISM Settings")
 	environment = _clean_optional_str(settings.get("square_environment")) or SQUARE_ENV_DISABLED
-	currency = (_clean_optional_str(settings.get("square_currency")) or SQUARE_CURRENCY).upper()
+	currency = SQUARE_CURRENCY
 	access_token = _clean_optional_str(
 		settings.get_password("square_access_token", raise_exception=False)
 	)

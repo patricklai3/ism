@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 from unittest.mock import patch
 
 import frappe
@@ -155,14 +154,6 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 						"board_event": "BE-2026-00009",
 						"reference_doctype": "Repair Order",
 						"reference_name": "RO-DEADLIFT",
-						"clearing_condition_type": "ro_has_supplement_or_service",
-						"clearing_condition_json": json.dumps(
-							{
-								"baseline_service_count": 1,
-								"description": "When supplement or service is added / sent for approval",
-							}
-						),
-						"auto_cleared": 0,
 						"creation": "2026-06-15 09:45:00",
 						"desk_url": "/app/shop-action-item/ACT-2026-00042",
 					}

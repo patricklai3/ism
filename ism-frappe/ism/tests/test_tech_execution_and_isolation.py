@@ -504,31 +504,23 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		human_ev = frappe.get_doc({
 			"doctype": "Shop Board Event",
 			"thread": tkey,
-			"thread_type": "REPAIR_ORDER",
 			"repair_order": ro.name,
 			"actor_type": "TECH",
 			"intent_tag": "BLOCKER",
 			"payload_type": "TEXT",
-			"target_role": "ALL",
 			"body_text": "Stripped caliper bolt on front left",
-			"resolution_state": "NONE",
-			"ai_status": "NONE",
 		}).insert(ignore_permissions=True)
 		self.track(human_ev)
 
 		legacy_ev = frappe.get_doc({
 			"doctype": "Shop Board Event",
 			"thread": tkey,
-			"thread_type": "REPAIR_ORDER",
 			"repair_order": ro.name,
 			"actor_type": "SYSTEM",
 			"intent_tag": "shop_action_item",
 			"payload_type": "STATE_MUTATION",
-			"target_role": "ALL",
 			"body_text": "Customer Approved Estimate",
 			"idempotency_key": f"action_item:legacy-{frappe.generate_hash(length=6)}",
-			"resolution_state": "NONE",
-			"ai_status": "NONE",
 		}).insert(ignore_permissions=True)
 		self.track(legacy_ev)
 		frappe.db.set_value("Shop Board Thread", tkey, "last_event_preview", "Customer Approved Estimate", update_modified=False)

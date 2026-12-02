@@ -202,8 +202,6 @@ class TestROTimeCapture(ISMTestCase):
 		self.assertEqual(ro.services[0].is_completed, 1)
 		self.assertIsNotNone(ro.services[0].completed_at)
 		self.assertEqual(ro.services[0].completed_by, frappe.session.user)
-		# toggle_service_completion must NOT write double-counted completed_at - picked_up_at
-		self.assertEqual(flt(ro.services[0].actual_duration_hours), 0.0)
 
 		with patch("ism.ism.doctype.repair_order.fulfillment.now_datetime", return_value=datetime(2026, 11, 2, 13, 30)):
 			ro.park_vehicle()

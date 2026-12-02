@@ -9,7 +9,7 @@ import json
 from typing import Any
 from urllib.parse import quote
 
-from frappe.utils import cint, flt
+from frappe.utils import cint
 
 from ism.utils.vehicle_display import build_vehicle_display_dict, get_vehicle_display_map
 
@@ -60,7 +60,6 @@ def _serialize_thread(
 	return {
 		"name": thread_key,
 		"thread_key": thread_key,
-		"thread_type": get("thread_type") or "REPAIR_ORDER",
 		"title": get("title"),
 		"repair_order": ro_name,
 		"vehicle": vehicle_name,
@@ -79,7 +78,6 @@ def _serialize_thread(
 		"blocked_reason": get("blocked_reason") or "",
 		"blocked_since": str(get("blocked_since")) if get("blocked_since") else None,
 		"open_action_count": cint(get("open_action_count")),
-		"open_action_card_ids": _parse_json_safe(get("open_action_card_ids"), []),
 		"exception_event_count": exc_count,
 		"last_event_at": str(get("last_event_at")) if get("last_event_at") else None,
 		"last_event_preview": get("last_event_preview") or "",
@@ -127,20 +125,14 @@ def _serialize_event(
 	return {
 		"name": ev_name,
 		"thread": get("thread"),
-		"thread_type": get("thread_type"),
 		"repair_order": get("repair_order"),
 		"event_timestamp": str(get("event_timestamp")) if get("event_timestamp") else None,
 		"actor_type": get("actor_type"),
 		"actor_user": get("actor_user"),
 		"intent_tag": get("intent_tag"),
 		"payload_type": payload_type,
-		"target_role": get("target_role") or "ALL",
 		"body_text": get("body_text") or "",
-		"transcript": get("transcript"),
-		"confidence_score": flt(get("confidence_score")) if get("confidence_score") is not None else None,
 		"metadata": metadata,
 		"media_attachments": media_list,
-		"parent_event": get("parent_event"),
 		"idempotency_key": get("idempotency_key"),
-		"ai_status": get("ai_status") or "NONE",
 	}

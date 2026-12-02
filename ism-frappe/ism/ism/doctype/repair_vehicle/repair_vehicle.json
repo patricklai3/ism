@@ -18,9 +18,6 @@
   "sb_service_history",
   "last_odometer",
   "last_service_date",
-  "col_service",
-  "next_service_odometer",
-  "next_service_date",
   "sb_details",
   "manufacturer",
   "model",
@@ -120,20 +117,6 @@
    "fieldtype": "Date",
    "label": "Last Service Date",
    "read_only": 1
-  },
-  {
-   "fieldname": "col_service",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "next_service_odometer",
-   "fieldtype": "Int",
-   "label": "Next Service Mileage"
-  },
-  {
-   "fieldname": "next_service_date",
-   "fieldtype": "Date",
-   "label": "Next Service Date"
   },
   {
    "fieldname": "sb_details",

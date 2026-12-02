@@ -29,7 +29,7 @@ from ism.comms.contracts import DEFAULT_PORTAL_COOKIE_NAME
 from ism.comms.otp import clear_comms_rate_limits, get_last_mock_otp
 from ism.comms.providers import clear_mock_sms_outbox, get_mock_sms_outbox
 from ism.comms.sessions import issue_portal_session
-from ism.payments.contracts import INTENT_MANUAL_DEPOSIT, SQUARE_CURRENCY, SQUARE_ENV_MOCK
+from ism.payments.contracts import INTENT_MANUAL_DEPOSIT, SQUARE_ENV_MOCK
 from ism.payments.deposit_requests import create_deposit_request
 from ism.payments.square_client import MockSquareClient
 from ism.portal.auth import clear_portal_auth_rate_limits
@@ -67,12 +67,8 @@ class TestCrossTrackSeams(ISMTestCase):
 		"portal_session_cookie_samesite",
 		"portal_session_secure_cookie",
 		"square_environment",
-		"square_currency",
 		"square_application_id",
 		"square_location_id",
-		"board_ai_provider",
-		"board_ai_model",
-		"board_ai_auto_process",
 		"self_serve_horizon_days",
 		"self_serve_min_lead_time_minutes",
 		"self_serve_max_packages_per_booking",
@@ -107,11 +103,8 @@ class TestCrossTrackSeams(ISMTestCase):
 				"portal_session_cookie_samesite": "Lax",
 				"portal_session_secure_cookie": 1,
 				"square_environment": SQUARE_ENV_MOCK,
-				"square_currency": SQUARE_CURRENCY,
 				"square_application_id": "sq0idp-mock-cross-track",
 				"square_location_id": "LMOCK00000001",
-				"board_ai_provider": "Mock (Deterministic Test)",
-				"board_ai_auto_process": 0,
 				"self_serve_horizon_days": 30,
 				"self_serve_min_lead_time_minutes": 0,
 				"self_serve_max_packages_per_booking": 5,
@@ -258,7 +251,7 @@ class TestCrossTrackSeams(ISMTestCase):
 			self.track("Shop Board Event", ev_name)
 
 	def test_seam1_ism_settings_sections_and_seed_idempotency(self) -> None:
-		"""Verify ISM Settings schema has the canonical 14 sections and seed setup is idempotent."""
+		"""Verify ISM Settings schema has the canonical 13 sections and seed setup is idempotent."""
 		settings_path = (
 			Path(frappe.get_app_path("ism"))
 			/ "ism"
@@ -281,27 +274,24 @@ class TestCrossTrackSeams(ISMTestCase):
 			"sb_customer_scheduling_policy",
 			"sb_self_serve_booking",
 			"sb_media_storage",
-			"sb_board_ai",
 			"sb_customer_portal",
 			"sb_inventory_dimensions",
 		]
 
 		self.assertEqual(len(fieldnames), len(set(fieldnames)))
 		self.assertEqual(sections, expected_sections)
-		self.assertEqual(len(sections), 14)
+		self.assertEqual(len(sections), 13)
 
 		self._save_settings(
 			{
 				"enable_self_serve_booking": 0,
 				"customer_arrival_offset_minutes": 0,
-				"board_ai_model": "gemini-3.8-flash",
 			}
 		)
 		setup_default_ism_settings()
 		reloaded = frappe.get_single("ISM Settings")
 		self.assertEqual(int(reloaded.enable_self_serve_booking), 0)
 		self.assertEqual(int(reloaded.customer_arrival_offset_minutes), 0)
-		self.assertEqual(reloaded.board_ai_model, "gemini-3.8-flash")
 
 	def test_seam2_p1_sms_bus_audit_and_opt_out(self) -> None:
 		phone_ok = "+14165550901"

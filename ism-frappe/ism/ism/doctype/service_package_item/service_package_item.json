@@ -15,9 +15,7 @@
   "qty",
   "rate",
   "side",
-  "oem_part_number",
-  "warranty_period",
-  "is_labor"
+  "oem_part_number"
  ],
  "fields": [
   {
@@ -111,20 +109,6 @@
    "fieldtype": "Data",
    "label": "OEM Part #",
    "read_only": 1
-  },
-  {
-   "fetch_from": "item_code.warranty_period",
-   "fieldname": "warranty_period",
-   "fieldtype": "Data",
-   "label": "Warranty Period",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "is_labor",
-   "fieldtype": "Check",
-   "hidden": 1,
-   "label": "Is Labor"
   }
  ],
  "istable": 1,

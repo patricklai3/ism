@@ -342,18 +342,6 @@ def _fetch_locked_ro_child_tables(ro_name: str, locked_services: list[dict]) -> 
 		(ro_name,),
 		as_dict=True,
 	)
-	locked_schedule_entries = frappe.db.sql(
-		"""
-		SELECT *
-		FROM `tabRepair Order Schedule Entry`
-		WHERE parent = %s
-		AND parenttype = 'Repair Order'
-		ORDER BY idx ASC
-		LOCK IN SHARE MODE
-		""",
-		(ro_name,),
-		as_dict=True,
-	)
 	locked_time_logs = frappe.db.sql(
 		"""
 		SELECT *
@@ -370,7 +358,6 @@ def _fetch_locked_ro_child_tables(ro_name: str, locked_services: list[dict]) -> 
 		"services": locked_services,
 		"approval_logs": locked_approval_logs,
 		"inspection_items": locked_inspection_items,
-		"schedule_entries": locked_schedule_entries,
 		"time_logs": locked_time_logs,
 	}
 

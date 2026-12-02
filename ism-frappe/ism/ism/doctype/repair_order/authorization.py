@@ -253,7 +253,6 @@ def validate_authorization_guards(ro) -> None:
 
 	if demoted:
 		ro.approval_status = _derive_approval_status(ro.services)
-		ro.total_billed_hours = sum(flt(s.labor_hours) for s in ro.services if s.status == "Approved")
 		if ro.approval_status == "Pending Approval" and ro.status in (
 			"Authorized - In Progress",
 			"Waiting on Parts",

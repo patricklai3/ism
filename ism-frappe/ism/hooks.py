@@ -255,7 +255,6 @@ scheduler_events = {
 # -----------------------------------------------------------
 
 ignore_links_on_delete = [
-	"Repair Order Schedule Entry",
 	"SMS Audit Log",
 	"Portal OTP Challenge",
 	"Customer Portal Session",

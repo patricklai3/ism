@@ -58,7 +58,6 @@ def _get_event_fields() -> list[str]:
 	return [
 		"name",
 		"thread",
-		"thread_type",
 		"repair_order",
 		"event_timestamp",
 		"creation",
@@ -66,15 +65,10 @@ def _get_event_fields() -> list[str]:
 		"actor_user",
 		"intent_tag",
 		"payload_type",
-		"target_role",
 		"body_text",
-		"transcript",
-		"confidence_score",
 		"metadata_json",
 		"media_attachments",
-		"parent_event",
 		"idempotency_key",
-		"ai_status",
 	]
 
 
@@ -87,7 +81,7 @@ def _fetch_exception_counts_map(thread_keys: list[str]) -> dict[str, int]:
 		SELECT thread, COUNT(*) AS cnt
 		FROM `tabShop Board Event`
 		WHERE thread IN %s
-		  AND IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')
+		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
 		GROUP BY thread
 		""",
 		(tuple(unique_keys),),
@@ -294,7 +288,7 @@ def list_board_threads(
 	only_assigned = coerce_bool(assigned_only, default=False)
 	clean_query = optional_str(query, "query")
 
-	conditions: list[str] = ["thread_type = 'REPAIR_ORDER'"]
+	conditions: list[str] = ["IFNULL(repair_order, '') != ''"]
 	values: list[Any] = []
 
 	status_upper = clean_status.upper()
@@ -363,9 +357,9 @@ def list_board_threads(
 	with _as_system_user():
 		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 			f"""
-			SELECT name, thread_key, thread_type, title, repair_order, vehicle, vin{vehicle_display_select}, customer,
+			SELECT name, thread_key, title, repair_order, vehicle, vin{vehicle_display_select}, customer,
 			       bay, assigned_technician, board_status, blocked_reason, blocked_since,
-			       open_action_count, open_action_card_ids, last_event_at, last_event_preview,
+			       open_action_count, last_event_at, last_event_preview,
 			       projection_version
 			FROM `tabShop Board Thread`
 			WHERE {where_sql}
@@ -430,7 +424,7 @@ def get_board_thread(
 
 		conditions = [
 			"thread = %s",
-			"IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')",
+			"IFNULL(payload_type, '') != 'STATE_MUTATION'",
 		]
 		values: list[Any] = [canonical_key]
 		if clean_before:
@@ -530,7 +524,7 @@ def get_thread_delta(
 
 		conditions = [
 			"thread = %s",
-			"IFNULL(payload_type, '') NOT IN ('STATE_MUTATION', 'ACTION_CARD')",
+			"IFNULL(payload_type, '') != 'STATE_MUTATION'",
 		]
 		values: list[Any] = [canonical_key]
 		if clean_after:
@@ -689,22 +683,18 @@ def post_board_capture(
 				{
 					"doctype": "Shop Board Event",
 					"thread": canonical_key,
-					"thread_type": "REPAIR_ORDER",
 					"repair_order": thread_doc.repair_order,
 					"event_timestamp": now_datetime(),
 					"actor_type": actor_role,
 					"actor_user": caller_user,
 					"intent_tag": clean_intent,
 					"payload_type": payload_type,
-					"target_role": "ALL",
 					"body_text": clean_text or "",
 					"metadata_json": json.dumps(verified_meta, default=str),
 					"media_attachments": (
 						json.dumps(stored_attachments, default=str) if stored_attachments else None
 					),
-					"resolution_state": "NONE",
 					"idempotency_key": clean_idem,
-					"ai_status": "NONE",
 				}
 			)
 			ev.insert(ignore_permissions=True)

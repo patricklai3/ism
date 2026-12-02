@@ -64,20 +64,6 @@ def cleanup_legacy_custom_fields():
 			frappe.delete_doc("Custom Field", cf.name, force=True, ignore_permissions=True)
 
 
-def ensure_doctype_creation_enabled():
-	"""Ensure ISM DocTypes allow document creation by users (in_create must be 0)."""
-	if not frappe.db.count("DocType", {"module": "ISM", "in_create": 1}):
-		return
-
-	dt = frappe.qb.DocType("DocType")
-	(
-		frappe.qb.update(dt)
-		.set(dt.in_create, 0)
-		.where((dt.module == "ISM") & (dt.in_create == 1))
-	).run()
-	frappe.clear_cache()
-
-
 def _ensure_custom_fields_present(custom_fields_by_doctype, force_update=False):
 	"""Create custom fields only when missing unless force_update is requested."""
 	if not force_update and custom_fields_by_doctype:
@@ -104,19 +90,12 @@ def setup_item_custom_fields(force_update=False):
 	"""Ensure automotive compliance custom fields exist on Item DocType."""
 	fields = [
 		{
-			"fieldname": "is_vehicle_part",
-			"label": "Is Vehicle Part",
-			"fieldtype": "Check",
-			"default": "1",
-			"insert_after": "item_group",
-		},
-		{
 			"fieldname": "part_source",
 			"label": "Part Source",
 			"fieldtype": "Select",
 			"options": "OEM\nAftermarket",
 			"default": "OEM",
-			"insert_after": "is_vehicle_part",
+			"insert_after": "item_group",
 			"in_standard_filter": 1,
 		},
 		{
@@ -136,23 +115,11 @@ def setup_item_custom_fields(force_update=False):
 			"in_standard_filter": 1,
 		},
 		{
-			"fieldname": "revision",
-			"label": "Revision",
-			"fieldtype": "Data",
-			"insert_after": "oem_part_number",
-		},
-		{
-			"fieldname": "custom_frt",
-			"label": "Flat Rate Time (Hours)",
-			"fieldtype": "Float",
-			"insert_after": "revision",
-		},
-		{
 			"fieldname": "default_bin_location",
 			"label": "Default Bin Location",
 			"fieldtype": "Link",
 			"options": "Storage Bin",
-			"insert_after": "custom_frt",
+			"insert_after": "oem_part_number",
 			"in_standard_filter": 1,
 		},
 	]
@@ -174,12 +141,10 @@ def _repair_order_link_field(insert_after):
 
 
 def setup_procurement_custom_fields(force_update=False):
-	"""Ensure repair_order link custom fields exist on Purchase Order, Request for Quotation, and Sales Invoice."""
+	"""Ensure repair_order link custom field exists on Purchase Order."""
 	_ensure_custom_fields_present(
 		{
 			"Purchase Order": _repair_order_link_field("supplier"),
-			"Request for Quotation": _repair_order_link_field("company"),
-			"Sales Invoice": _repair_order_link_field("customer"),
 		},
 		force_update=force_update,
 	)

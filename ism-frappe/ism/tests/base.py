@@ -317,21 +317,6 @@ class ISMTestCase(unittest.TestCase):
 				frappe.db.set_value(
 					"Shop Action Item", sai_name, "board_event", None, update_modified=False
 				)
-		if frappe.db.exists("DocType", "Shop Board Event"):
-			if frappe.db.has_column("Shop Board Event", "action_item"):
-				for ev_name in names:
-					if frappe.db.exists("Shop Board Event", ev_name):
-						frappe.db.set_value(
-							"Shop Board Event", ev_name, "action_item", None, update_modified=False
-						)
-			for child_ev in frappe.get_all(
-				"Shop Board Event",
-				filters={"parent_event": ["in", names]},
-				pluck="name",
-			):
-				frappe.db.set_value(
-					"Shop Board Event", child_ev, "parent_event", None, update_modified=False
-				)
 
 	def _teardown_shop_board_event(self, doc):
 		prev = getattr(frappe.flags, "in_board_teardown", False)
@@ -378,14 +363,6 @@ class ISMTestCase(unittest.TestCase):
 					pluck="name",
 				)
 			)
-			if frappe.db.has_column("Shop Board Event", "action_item"):
-				event_names.update(
-					frappe.get_all(
-						"Shop Board Event",
-						filters={"action_item": sai_name},
-						pluck="name",
-					)
-				)
 
 			self._clear_board_event_links(event_names)
 			for ev_name in event_names:

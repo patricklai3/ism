@@ -42,7 +42,6 @@ class TestPaymentsSchemaAndRequests(ISMTestCase):
 			"square_environment": settings.square_environment,
 			"square_application_id": settings.square_application_id,
 			"square_location_id": settings.square_location_id,
-			"square_currency": settings.square_currency,
 			"square_webhook_notification_url": settings.square_webhook_notification_url,
 			"square_mode_of_payment": settings.square_mode_of_payment,
 			"square_bank_account": settings.square_bank_account,
@@ -149,7 +148,6 @@ class TestPaymentsSchemaAndRequests(ISMTestCase):
 
 			# Operator customization in ISM Settings must NOT be overwritten on re-seed
 			settings = frappe.get_single("ISM Settings")
-			self.assertEqual(settings.square_currency, SQUARE_CURRENCY)
 			self.assertTrue(settings.square_mode_of_payment)
 			self.assertTrue(settings.square_bank_account)
 
@@ -173,20 +171,11 @@ class TestPaymentsSchemaAndRequests(ISMTestCase):
 			ensure_square_bank_account_and_mop()
 			settings = frappe.get_single("ISM Settings")
 
-			# Empty env/currency coerces cleanly to Disabled / CAD
+			# Empty env coerces cleanly to Disabled
 			settings.square_environment = ""
-			settings.square_currency = ""
 			settings.save(ignore_permissions=True)
 			settings.reload()
 			self.assertEqual(settings.square_environment, SQUARE_ENV_DISABLED)
-			self.assertEqual(settings.square_currency, SQUARE_CURRENCY)
-
-			# Non-CAD currency rejected
-			if frappe.db.exists("Currency", "USD"):
-				settings.square_currency = "USD"
-				with self.assertRaises(frappe.ValidationError):
-					settings.save(ignore_permissions=True)
-				settings.reload()
 
 			# Non-Bank account (e.g. Cash) rejected
 			cash_acc = frappe.db.get_value("Account", {"account_type": "Cash", "is_group": 0}, "name")

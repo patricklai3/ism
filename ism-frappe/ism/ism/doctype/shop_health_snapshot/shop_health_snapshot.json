@@ -12,7 +12,6 @@
   "col_break_score",
   "score",
   "grade",
-  "evaluated_by",
   "sec_verdict",
   "verdict",
   "report_url",
@@ -71,13 +70,6 @@
    "label": "Grade",
    "options": "Healthy\nWatch\nCritical",
    "reqd": 1
-  },
-  {
-   "fieldname": "evaluated_by",
-   "fieldtype": "Link",
-   "label": "Evaluated By",
-   "options": "User",
-   "read_only": 1
   },
   {
    "fieldname": "sec_verdict",

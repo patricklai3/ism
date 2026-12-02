@@ -138,13 +138,11 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("transactional_email_rate_limit_per_hour", 5),
 	("transactional_email_ip_rate_limit_per_hour", 20),
 	("square_environment", "Disabled"),
-	("square_currency", "CAD"),
 	("self_serve_horizon_days", 30),
 	("media_storage_backend", "Frappe Private File"),
 	("gdrive_auth_mode", "OAuth2 Refresh Token"),
 	("media_max_audio_mb", 15),
 	("media_max_image_mb", 10),
-	("board_ai_provider", "Disabled"),
 	("portal_booking_token_ttl_days", PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS),
 	("portal_invoice_print_format", PORTAL_DEFAULT_INVOICE_PRINT_FORMAT),
 	("portal_pin_prompt_disclaimer", DEFAULT_PIN_PROMPT_DISCLAIMER),
@@ -171,7 +169,6 @@ _ISM_SETTINGS_NONE_DEFAULTS = (
 	("max_self_reschedules", 2),
 	("self_serve_min_lead_time_minutes", 120),
 	("enable_waiter_preference", 1),
-	("board_ai_auto_process", 0),
 	("enable_customer_portal", 1),
 	("enable_self_serve_booking", 0),
 	("customer_journey_demo_mode", 0),
@@ -215,7 +212,7 @@ def setup_default_ism_settings():
 		settings.self_serve_default_entry_type = "Diagnostic"
 		changed = True
 
-	if not settings.sms_gateway_provider or settings.sms_gateway_provider == "Twilio":
+	if not settings.sms_gateway_provider or settings.sms_gateway_provider in ("Twilio", "Custom HTTP Webhook"):
 		settings.sms_gateway_provider = "Disabled"
 		changed = True
 

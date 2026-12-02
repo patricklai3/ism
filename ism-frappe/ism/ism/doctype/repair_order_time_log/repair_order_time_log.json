@@ -5,7 +5,6 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
-  "job_id",
   "technician",
   "actor_user",
   "session_status",
@@ -21,14 +20,6 @@
   "notes"
  ],
  "fields": [
-  {
-   "allow_on_submit": 1,
-   "columns": 2,
-   "fieldname": "job_id",
-   "fieldtype": "Data",
-   "in_list_view": 1,
-   "label": "Job ID"
-  },
   {
    "allow_on_submit": 1,
    "columns": 3,

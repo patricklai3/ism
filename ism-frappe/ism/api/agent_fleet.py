@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import frappe
 from frappe import _
-from frappe.utils import add_to_date, cint, get_url, now_datetime
+from frappe.utils import add_to_date, get_url, now_datetime
 
 from ism.api._validation import (
 	coerce_bool,
@@ -185,9 +185,6 @@ def list_shop_action_items(
 	for extra_col in (
 		"board_event",
 		"action_payload_json",
-		"clearing_condition_type",
-		"clearing_condition_json",
-		"auto_cleared",
 	):
 		if frappe.db.has_column("Shop Action Item", extra_col):
 			action_fields.append(extra_col)
@@ -424,7 +421,6 @@ def resolve_shop_action_item(
 	)
 	doc = frappe.get_doc("Shop Action Item", action_item)
 	doc.check_permission("read")
-	auto_cleared = cint(getattr(doc, "auto_cleared", 0))
 	if clean_status == "Dismissed":
 		msg = (
 			_("Shop Action Item {0} was already Dismissed.").format(doc.name)
@@ -445,7 +441,6 @@ def resolve_shop_action_item(
 			"title": doc.title,
 			"status": doc.status,
 			"already_resolved": already_resolved,
-			"auto_cleared": auto_cleared,
 			"resolution_notes": doc.resolution_notes,
 			"resolved_by": doc.resolved_by,
 			"resolved_at": doc.resolved_at,

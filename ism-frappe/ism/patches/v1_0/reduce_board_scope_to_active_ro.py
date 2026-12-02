@@ -24,6 +24,9 @@ _LEGACY_PAYLOAD_TYPES = (
 def _migrate_board_ai_model() -> None:
 	if not frappe.db.exists("DocType", "ISM Settings"):
 		return
+	meta = frappe.get_meta("ISM Settings")
+	if not meta.has_field("board_ai_model"):
+		return
 	old_rows = frappe.db.sql(
 		"""
 		SELECT `value`
@@ -55,19 +58,32 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 	if not has_threads and not has_events:
 		return
 
+	has_thread_type_col = has_threads and frappe.db.has_column("Shop Board Thread", "thread_type")
+	has_event_thread_type_col = has_events and frappe.db.has_column("Shop Board Event", "thread_type")
+	has_parent_event_col = has_events and frappe.db.has_column("Shop Board Event", "parent_event")
+
 	legacy_threads: list[str] = []
 	if has_threads:
-		legacy_threads = frappe.db.sql_list(
-			"""
-			SELECT `name`
-			FROM `tabShop Board Thread`
-			WHERE IFNULL(`thread_type`, '') != 'REPAIR_ORDER'
-			   OR IFNULL(`repair_order`, '') = ''
-			"""
-		)
+		if has_thread_type_col:
+			legacy_threads = frappe.db.sql_list(
+				"""
+				SELECT `name`
+				FROM `tabShop Board Thread`
+				WHERE IFNULL(`thread_type`, '') != 'REPAIR_ORDER'
+				   OR IFNULL(`repair_order`, '') = ''
+				"""
+			)
+		else:
+			legacy_threads = frappe.db.sql_list(
+				"""
+				SELECT `name`
+				FROM `tabShop Board Thread`
+				WHERE IFNULL(`repair_order`, '') = ''
+				"""
+			)
 
 	if has_events:
-		if legacy_threads:
+		if legacy_threads and has_event_thread_type_col:
 			legacy_events = frappe.db.sql_list(
 				"""
 				SELECT `name`
@@ -77,7 +93,16 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 				""",
 				(tuple(legacy_threads),),
 			)
-		else:
+		elif legacy_threads:
+			legacy_events = frappe.db.sql_list(
+				"""
+				SELECT `name`
+				FROM `tabShop Board Event`
+				WHERE `thread` IN %s
+				""",
+				(tuple(legacy_threads),),
+			)
+		elif has_event_thread_type_col:
 			legacy_events = frappe.db.sql_list(
 				"""
 				SELECT `name`
@@ -85,6 +110,8 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 				WHERE IFNULL(`thread_type`, '') != 'REPAIR_ORDER'
 				"""
 			)
+		else:
+			legacy_events = []
 
 		if legacy_events:
 			if (
@@ -100,14 +127,15 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 					(tuple(legacy_events),),
 				)
 
-			frappe.db.sql(
-				"""
-				UPDATE `tabShop Board Event`
-				SET `parent_event` = NULL
-				WHERE `parent_event` IN %s
-				""",
-				(tuple(legacy_events),),
-			)
+			if has_parent_event_col:
+				frappe.db.sql(
+					"""
+					UPDATE `tabShop Board Event`
+					SET `parent_event` = NULL
+					WHERE `parent_event` IN %s
+					""",
+					(tuple(legacy_events),),
+				)
 			frappe.db.sql(
 				"""
 				DELETE FROM `tabShop Board Event`
@@ -141,33 +169,43 @@ def _normalize_thread_statuses() -> None:
 def _normalize_event_payloads_and_states() -> None:
 	if not frappe.db.table_exists("Shop Board Event"):
 		return
-	frappe.db.sql(
-		"""
-		UPDATE `tabShop Board Event`
-		SET `payload_type` = 'STATE_MUTATION',
-		    `resolution_state` = CASE
-		        WHEN `resolution_state` IN ('PENDING', 'EXECUTING', 'EXPIRED') THEN 'NONE'
-		        WHEN `resolution_state` = 'UNDONE' THEN 'RESOLVED'
-		        ELSE `resolution_state`
-		    END
-		WHERE `payload_type` IN %s
-		""",
-		(_LEGACY_PAYLOAD_TYPES,),
-	)
-	frappe.db.sql(
-		"""
-		UPDATE `tabShop Board Event`
-		SET `resolution_state` = 'RESOLVED'
-		WHERE `resolution_state` = 'UNDONE'
-		"""
-	)
-	frappe.db.sql(
-		"""
-		UPDATE `tabShop Board Event`
-		SET `resolution_state` = 'NONE'
-		WHERE `resolution_state` IN ('EXECUTING', 'EXPIRED')
-		"""
-	)
+	if frappe.db.has_column("Shop Board Event", "resolution_state"):
+		frappe.db.sql(
+			"""
+			UPDATE `tabShop Board Event`
+			SET `payload_type` = 'STATE_MUTATION',
+			    `resolution_state` = CASE
+			        WHEN `resolution_state` IN ('PENDING', 'EXECUTING', 'EXPIRED') THEN 'NONE'
+			        WHEN `resolution_state` = 'UNDONE' THEN 'RESOLVED'
+			        ELSE `resolution_state`
+			    END
+			WHERE `payload_type` IN %s
+			""",
+			(_LEGACY_PAYLOAD_TYPES,),
+		)
+		frappe.db.sql(
+			"""
+			UPDATE `tabShop Board Event`
+			SET `resolution_state` = 'RESOLVED'
+			WHERE `resolution_state` = 'UNDONE'
+			"""
+		)
+		frappe.db.sql(
+			"""
+			UPDATE `tabShop Board Event`
+			SET `resolution_state` = 'NONE'
+			WHERE `resolution_state` IN ('EXECUTING', 'EXPIRED')
+			"""
+		)
+	else:
+		frappe.db.sql(
+			"""
+			UPDATE `tabShop Board Event`
+			SET `payload_type` = 'STATE_MUTATION'
+			WHERE `payload_type` IN %s
+			""",
+			(_LEGACY_PAYLOAD_TYPES,),
+		)
 
 
 def execute() -> None:

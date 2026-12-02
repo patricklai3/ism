@@ -361,7 +361,7 @@ class TestSimulationFoundation(ISMTestCase):
 
 		sample_hist = frappe.get_doc("Repair Order", hist_ros[0])
 		self.assertEqual(sample_hist.status, "Closed / Released")
-		self.assertGreater(flt(sample_hist.services[0].actual_duration_hours), 0.0)
+		self.assertGreater(flt(sample_hist.total_bay_hours), 0.0)
 
 		pkg_name = ctx.manifest.resolve("packages.cabin_filter_service")
 		emp_res = get_estimate(

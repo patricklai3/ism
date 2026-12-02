@@ -195,10 +195,14 @@ class TestScheduleEntry(ISMTestCase):
 			se.save(ignore_permissions=True)
 
 		mock_ro_validate.assert_not_called()
-		self.ro.reload()
-		self.assertEqual(len(self.ro.schedule_entries), 1)
-		self.assertEqual(self.ro.schedule_entries[0].schedule_entry, se.name)
-		self.assertEqual(self.ro.schedule_entries[0].status, "Confirmed")
+		linked = frappe.get_all(
+			"Schedule Entry",
+			filters={"repair_order": self.ro.name},
+			fields=["name", "status"],
+		)
+		self.assertEqual(len(linked), 1)
+		self.assertEqual(linked[0].name, se.name)
+		self.assertEqual(linked[0].status, "Confirmed")
 
 	def test_warnings_and_no_show_release_capacity(self):
 		"""Verify assignment warnings use doc flags without msgprint, and No Show releases bay capacity."""

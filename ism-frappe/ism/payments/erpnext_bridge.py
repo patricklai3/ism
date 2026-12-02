@@ -237,7 +237,7 @@ def _get_square_settings_snapshot_safe() -> dict[str, Any]:
 	singles = frappe.db.get_singles_dict("ISM Settings") or {}
 	return {
 		"environment": _clean_str(singles.get("square_environment")) or SQUARE_ENV_DISABLED,
-		"currency": _clean_str(singles.get("square_currency")) or SQUARE_CURRENCY,
+		"currency": SQUARE_CURRENCY,
 		"mode_of_payment": _clean_str(singles.get("square_mode_of_payment")) or SQUARE_DEFAULT_MOP,
 		"bank_account": _clean_str(singles.get("square_bank_account")),
 		"application_id": _clean_str(singles.get("square_application_id")),
@@ -659,7 +659,7 @@ def execute_tokenized_payment(
 	if square_env == SQUARE_ENV_DISABLED:
 		frappe.throw(_("Online Square payments are currently disabled."), frappe.ValidationError)
 	assert_cad_currency(
-		settings.get("currency") or settings.get("square_currency") or SQUARE_CURRENCY,
+		settings.get("currency") or SQUARE_CURRENCY,
 		context="ISM Settings Square",
 	)
 

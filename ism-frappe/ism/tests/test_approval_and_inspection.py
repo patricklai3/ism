@@ -37,7 +37,6 @@ TINY_PNG_DATA_URI = (
 
 _SETTINGS_FIELDS = (
 	"sms_gateway_provider",
-	"sms_gateway_endpoint",
 	"sms_sender_id",
 	"disclaimer_text",
 	"authorization_token_expiry_hours",
@@ -55,7 +54,11 @@ class TestApprovalAndInspection(ISMTestCase):
 		clear_portal_rate_limits()
 		settings = frappe.get_single("ISM Settings")
 		self._orig_settings = {field: getattr(settings, field, None) for field in _SETTINGS_FIELDS}
-		self._orig_sms_api_key = settings.get_password("sms_gateway_api_key", raise_exception=False) if settings.sms_gateway_api_key else ""
+		self._orig_telnyx_api_key = (
+			settings.get_password("telnyx_api_key", raise_exception=False)
+			if settings.telnyx_api_key
+			else ""
+		)
 
 	def tearDown(self):
 		try:
@@ -63,8 +66,8 @@ class TestApprovalAndInspection(ISMTestCase):
 			settings = frappe.get_single("ISM Settings")
 			for field, value in self._orig_settings.items():
 				settings.set(field, value)
-			if self._orig_sms_api_key is not None:
-				settings.sms_gateway_api_key = self._orig_sms_api_key
+			if self._orig_telnyx_api_key is not None:
+				settings.telnyx_api_key = self._orig_telnyx_api_key
 			settings.save(ignore_permissions=True)
 		finally:
 			super().tearDown()
@@ -328,15 +331,14 @@ class TestApprovalAndInspection(ISMTestCase):
 		self.assertEqual(fallback["requested_channel"], "sms")
 		self.assertEqual(fallback["delivery_status"], "Link Only (SMS Unconfigured)")
 
-		# Active HTTP Webhook dispatch sends POST with bearer header
-		settings.sms_gateway_provider = "Custom HTTP Webhook"
-		settings.sms_gateway_endpoint = "https://sms.example.test/send"
-		settings.sms_gateway_api_key = "secret-token-123"
-		settings.sms_sender_id = "ISM-SHOP"
+		# Active Telnyx dispatch sends POST with bearer header
+		settings.sms_gateway_provider = "Telnyx"
+		settings.telnyx_api_key = "secret-token-123"
+		settings.sms_sender_id = "+14165550100"
 		settings.save(ignore_permissions=True)
 
-		mock_ok = MagicMock(status_code=200, text='{"message_id": "msg_900"}')
-		mock_ok.json.return_value = {"message_id": "msg_900"}
+		mock_ok = MagicMock(status_code=200, text='{"data": {"id": "msg_900"}}')
+		mock_ok.json.return_value = {"data": {"id": "msg_900"}}
 		with patch("ism.api.sms.requests.post", return_value=mock_ok) as post_mock:
 			sent = send_approval_request(ro.name, channel="sms")
 			self.assertTrue(sent["success"])
@@ -347,8 +349,9 @@ class TestApprovalAndInspection(ISMTestCase):
 			call_kwargs = post_mock.call_args.kwargs
 			self.assertEqual(call_kwargs["headers"]["Authorization"], "Bearer secret-token-123")
 
-		# Webhook 500 error propagates cleanly
+		# Upstream 500 error propagates cleanly
 		mock_err = MagicMock(status_code=500, text="Upstream Gateway Timeout")
+		mock_err.json.side_effect = ValueError("not json")
 		with patch("ism.api.sms.requests.post", return_value=mock_err):
 			err_res = dispatch_sms("+14165550199", "Retry")
 			self.assertFalse(err_res["success"])
@@ -378,7 +381,7 @@ class TestApprovalAndInspection(ISMTestCase):
 			"is_active": 1,
 			"description": "EV Intake Walkaround",
 			"items": [
-				{"inspection_description": "Front Bumper & Fascia", "category": "Exterior", "photo_required": 1},
+				{"inspection_description": "Front Bumper & Fascia", "category": "Exterior"},
 				{"inspection_description": "Tire Tread Depth", "category": "Tires & Brakes"},
 				{"inspection_description": "12V / HV Warning Lights", "category": "Electronics"},
 			],
@@ -401,7 +404,7 @@ class TestApprovalAndInspection(ISMTestCase):
 
 		fetched = get_inspection_template(tpl.name)
 		self.assertEqual(len(fetched["items"]), 3)
-		self.assertTrue(fetched["items"][0]["photo_required"])
+		self.assertEqual(fetched["items"][0]["category"], "Exterior")
 
 		_cust, _veh, ro = self._make_ro_with_services(status="Checked In", odometer_in=0)
 
@@ -630,28 +633,6 @@ class TestApprovalAndInspection(ISMTestCase):
 			"http://localhost:8080/webhook",
 		):
 			self.assertTrue(_is_valid_sms_webhook_url(allowed_url), msg=f"Expected allowed URL: {allowed_url}")
-
-		settings = frappe.get_single("ISM Settings")
-		settings.sms_gateway_provider = "Custom HTTP Webhook"
-		settings.sms_sender_id = "ISM-TEST"
-
-		for endpoint in ("http://sms.example.test/send", "http://169.254.169.254/hook"):
-			settings.sms_gateway_endpoint = endpoint
-			settings.save(ignore_permissions=True)
-			with patch("ism.api.sms.requests.post") as post_mock:
-				res = dispatch_sms("+14165550199", "Blocked SSRF check")
-				self.assertFalse(res["success"])
-				post_mock.assert_not_called()
-
-		settings.sms_gateway_endpoint = "http://127.0.0.1:8080/webhook"
-		settings.save(ignore_permissions=True)
-		mock_ok = MagicMock(status_code=200, text='{"message_id": "loop_1"}')
-		mock_ok.json.return_value = {"message_id": "loop_1"}
-		with patch("ism.api.sms.requests.post", return_value=mock_ok) as post_mock:
-			ok_res = dispatch_sms("+14165550199", "Loopback dev check")
-			self.assertTrue(ok_res["success"])
-			self.assertEqual(ok_res["message_id"], "loop_1")
-			post_mock.assert_called_once()
 
 	def test_portal_rate_limiting_per_ip_and_per_token(self):
 		"""Verify per-IP and per-token rate limits block brute-force and replay abuse on guest portal."""

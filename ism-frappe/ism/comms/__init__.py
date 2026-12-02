@@ -43,7 +43,6 @@ from ism.comms.otp import (
 	verify_sms_otp,
 )
 from ism.comms.providers import (
-	CustomWebhookSMSProvider,
 	DisabledSMSProvider,
 	MockSMSProvider,
 	clear_mock_sms_next_error,
@@ -77,7 +76,6 @@ from ism.comms.telnyx import (
 	TelnyxSMSProvider,
 	get_settings_password,
 	process_telnyx_webhook_event,
-	verify_custom_hmac_webhook_signature,
 	verify_telnyx_webhook_signature,
 	verify_webhook_request,
 )
@@ -98,7 +96,6 @@ __all__ = [
 	"SUPPORTED_SMS_PROVIDERS",
 	"TELNYX_MESSAGES_ENDPOINT",
 	"TELNYX_OPT_OUT_ERROR_CODES",
-	"CustomWebhookSMSProvider",
 	"DisabledSMSProvider",
 	"EmailDispatchResult",
 	"MockSMSProvider",
@@ -144,7 +141,6 @@ __all__ = [
 	"set_portal_session_cookie",
 	"should_use_secure_cookie",
 	"upsert_sms_opt_out",
-	"verify_custom_hmac_webhook_signature",
 	"verify_portal_session",
 	"verify_sms_otp",
 	"verify_telnyx_webhook_signature",

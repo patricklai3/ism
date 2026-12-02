@@ -253,24 +253,25 @@ class TestISMSettings(ISMTestCase):
 		settings.validate()
 
 	def test_sms_gateway_provider_options_and_twilio_migration(self):
-		"""Verify sms_gateway_provider only offers supported options and coerces legacy Twilio."""
+		"""Verify sms_gateway_provider only offers supported options and coerces legacy values."""
 		meta = frappe.get_meta("ISM Settings")
 		provider_field = meta.get_field("sms_gateway_provider")
 		self.assertIsNotNone(provider_field)
 		options = [opt.strip() for opt in (provider_field.options or "").splitlines() if opt.strip()]
 		self.assertEqual(
 			options,
-			["Disabled", "Telnyx", "Custom HTTP Webhook", "Mock (Deterministic Test)"],
+			["Disabled", "Telnyx", "Mock (Deterministic Test)"],
 		)
 
 		settings = frappe.new_doc("ISM Settings")
-		settings.sms_gateway_provider = "Twilio"
-		settings.before_validate()
-		settings._validate_selects()
-		settings.validate()
-		self.assertEqual(settings.sms_gateway_provider, "Disabled")
+		for legacy_provider in ("Twilio", "Custom HTTP Webhook"):
+			settings.sms_gateway_provider = legacy_provider
+			settings.before_validate()
+			settings._validate_selects()
+			settings.validate()
+			self.assertEqual(settings.sms_gateway_provider, "Disabled")
 
-		for valid_provider in ("Telnyx", "Custom HTTP Webhook", "Mock (Deterministic Test)"):
+		for valid_provider in ("Telnyx", "Mock (Deterministic Test)"):
 			settings.sms_gateway_provider = valid_provider
 			settings.before_validate()
 			settings._validate_selects()

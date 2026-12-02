@@ -768,9 +768,6 @@ def get_cockpit_snapshot(
 	for extra_col in (
 		"board_event",
 		"action_payload_json",
-		"clearing_condition_type",
-		"clearing_condition_json",
-		"auto_cleared",
 	):
 		if frappe.db.has_column("Shop Action Item", extra_col):
 			action_fields.append(extra_col)
@@ -814,7 +811,7 @@ def get_cockpit_snapshot(
 			"verdict",
 			"report_url",
 			"details_json",
-			"evaluated_by",
+			"owner",
 			"creation",
 		],
 		order_by="creation desc",
@@ -841,7 +838,7 @@ def get_cockpit_snapshot(
 				"verdict": snap.get("verdict"),
 				"report_url": snap.get("report_url"),
 				"details": parsed_details,
-				"evaluated_by": snap.get("evaluated_by"),
+				"evaluated_by": snap.get("owner"),
 				"creation": _fmt_dt(snap.get("creation")),
 				"previous_score": None,
 				"delta": None,
@@ -942,9 +939,7 @@ def get_pnl_digest_inputs(
 		codes = list({row["item_code"] for row in si_items if row.get("item_code")})
 		item_meta: Dict[str, Dict[str, Any]] = {}
 		if codes:
-			item_fields = ["name", "is_stock_item", "valuation_rate"]
-			if frappe.db.has_column("Item", "is_vehicle_part"):
-				item_fields.append("is_vehicle_part")
+			item_fields = ["name", "is_stock_item", "item_group", "valuation_rate"]
 			for row in frappe.get_all("Item", filters={"name": ["in", codes]}, fields=item_fields):
 				item_meta[row["name"]] = row
 
@@ -954,7 +949,7 @@ def get_pnl_digest_inputs(
 			amount = flt(row.get("base_net_amount")) or flt(row.get("net_amount"))
 			qty = flt(row.get("qty"))
 			is_stock = cint(meta.get("is_stock_item")) == 1
-			is_part = is_stock or cint(meta.get("is_vehicle_part")) == 1
+			is_part = is_stock or (meta.get("item_group") == "Parts")
 			is_labor = (code == "LABOR-STD") or (not is_stock and ("labor" in code.lower() or "labour" in code.lower()))
 			if is_labor:
 				labor_revenue += amount
@@ -1130,7 +1125,7 @@ def publish_health_snapshot(
 			"report_url": doc.report_url,
 			"previous_score": previous_score,
 			"delta": delta,
-			"evaluated_by": doc.evaluated_by,
+			"evaluated_by": doc.owner,
 		},
 		message=_("Published {0} health snapshot ({1}/100, {2}).").format(
 			doc.metric_key, doc.score, doc.grade

@@ -15,7 +15,6 @@ from ism.payments.contracts import (
 	SQUARE_ENV_PRODUCTION,
 	SQUARE_ENV_SANDBOX,
 	SQUARE_ENVIRONMENTS,
-	assert_cad_currency,
 )
 from ism.portal.contracts import (
 	PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
@@ -42,8 +41,8 @@ class ISMSettings(Document):
 		self._validate_self_serve_booking_settings()
 
 	def _normalize_sms_settings(self):
-		# Twilio support was removed; coerce legacy values so existing sites save cleanly.
-		if not self.sms_gateway_provider or self.sms_gateway_provider == "Twilio":
+		# Twilio and Custom HTTP Webhook support were removed; coerce legacy values so existing sites save cleanly.
+		if not self.sms_gateway_provider or self.sms_gateway_provider in ("Twilio", "Custom HTTP Webhook"):
 			self.sms_gateway_provider = "Disabled"
 
 	def _validate_operating_hours(self):
@@ -174,10 +173,6 @@ class ISMSettings(Document):
 				_("Invalid Square Environment: {0}.").format(self.square_environment),
 				frappe.ValidationError,
 			)
-
-		if not self.square_currency:
-			self.square_currency = SQUARE_CURRENCY
-		assert_cad_currency(self.square_currency, context="ISM Settings Square")
 
 		if self.square_bank_account:
 			acc = frappe.db.get_value(

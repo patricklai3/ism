@@ -176,10 +176,8 @@ def _load_shop_board_threads_map() -> dict[str, dict[str, Any]]:
 			return {}
 		rows = frappe.get_all(
 			"Shop Board Thread",
-			filters={"thread_type": "REPAIR_ORDER"},
 			fields=[
 				"thread_key",
-				"thread_type",
 				"title",
 				"repair_order",
 				"board_status",

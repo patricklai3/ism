@@ -993,9 +993,6 @@ class TestSchedulingCapacity(ISMTestCase):
 		# Verify SE is linked to RO
 		se.reload()
 		self.assertEqual(se.repair_order, ro_name)
-		# Verify RO child table was synced
-		self.assertEqual(len(ro.schedule_entries), 1)
-		self.assertEqual(ro.schedule_entries[0].schedule_entry, se.name)
 
 	def test_tier1_slot_filtering_by_technician_overlap(self):
 		"""Test that get_available_slots filters out slots where the specified technician is booked."""

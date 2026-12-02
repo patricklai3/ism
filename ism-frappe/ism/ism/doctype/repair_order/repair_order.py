@@ -34,7 +34,6 @@ from ism.ism.doctype.repair_order.fulfillment import (
 	recalculate_ro_time_logs,
 	sync_completed_deferred_services,
 	sync_declined_to_deferred_services,
-	sync_ro_schedule_entries,
 	toggle_ro_service_completion,
 	update_parts_waiting_status,
 	validate_service_completion_bay_guard,
@@ -73,8 +72,6 @@ class RepairOrder(Document):
 				raise
 
 	def before_insert(self):
-		if not self.price_list:
-			self.price_list = frappe.db.get_single_value("Selling Settings", "selling_price_list") or "Standard Selling"
 		if not self.company:
 			self.company = (
 				frappe.defaults.get_user_default("Company")
@@ -270,11 +267,6 @@ class RepairOrder(Document):
 					self.odometer_out, self.odometer_in
 				)
 			)
-
-	@frappe.whitelist()
-	def sync_schedule_entries(self, exclude_entry=None):
-		"""Sync informational schedule entries child table with linked Schedule Entry records."""
-		sync_ro_schedule_entries(self, exclude_entry=exclude_entry)
 
 	def _calculate_service_totals(self):
 		calculate_service_totals(self)

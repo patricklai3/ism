@@ -18,7 +18,6 @@ from ism.setup_tasks import (
 	backfill_service_package_models,
 	cleanup_legacy_custom_fields,
 	create_standard_inspection_template,
-	ensure_doctype_creation_enabled,
 	ensure_ism_roles,
 	seed_equipment_tags,
 	seed_schedule_entry_types,
@@ -41,7 +40,6 @@ def _run_setup_tasks(full=False):
 	seed_schedule_entry_types()
 	setup_default_ism_settings()
 	create_standard_inspection_template()
-	ensure_doctype_creation_enabled()
 	setup_default_modes_of_payment(only_if_missing=not full)
 	setup_parts_item_group()
 	setup_item_custom_fields(force_update=full)
@@ -83,7 +81,6 @@ __all__ = [
 	"backfill_service_package_models",
 	"cleanup_legacy_custom_fields",
 	"create_standard_inspection_template",
-	"ensure_doctype_creation_enabled",
 	"ensure_ism_roles",
 	"seed_equipment_tags",
 	"seed_schedule_entry_types",

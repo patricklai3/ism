@@ -10,10 +10,7 @@
   "source",
   "last_keyword",
   "opted_out_at",
-  "opted_in_at",
-  "last_event_id",
-  "customer",
-  "notes"
+  "opted_in_at"
  ],
  "fields": [
   {
@@ -53,22 +50,6 @@
    "fieldname": "opted_in_at",
    "fieldtype": "Datetime",
    "label": "Opted In At"
-  },
-  {
-   "fieldname": "last_event_id",
-   "fieldtype": "Data",
-   "label": "Last Event ID"
-  },
-  {
-   "fieldname": "customer",
-   "fieldtype": "Link",
-   "label": "Customer",
-   "options": "Customer"
-  },
-  {
-   "fieldname": "notes",
-   "fieldtype": "Small Text",
-   "label": "Notes"
   }
  ],
  "links": [],

@@ -909,7 +909,6 @@ def reschedule_self_serve_appointment(
 		if hasattr(se, "required_skills_json") and skills_json and not getattr(se, "required_skills_json", None):
 			se.required_skills_json = skills_json
 		se.reschedule_count = max(0, cint(se.reschedule_count or 0)) + 1
-		se.last_rescheduled_at = now_val
 
 		if reason and isinstance(reason, str) and reason.strip():
 			clean_reason = reason.strip()[:500]

@@ -100,7 +100,6 @@ class TestPaymentsApiE2E(ISMTestCase):
 		settings = frappe.get_single("ISM Settings")
 		return {
 			"square_environment": settings.square_environment,
-			"square_currency": settings.square_currency,
 			"square_application_id": settings.square_application_id,
 			"square_location_id": settings.square_location_id,
 			"square_webhook_notification_url": settings.square_webhook_notification_url,
@@ -122,7 +121,6 @@ class TestPaymentsApiE2E(ISMTestCase):
 	def _enable_mock_square_settings(self) -> None:
 		settings = frappe.get_single("ISM Settings")
 		settings.square_environment = SQUARE_ENV_MOCK
-		settings.square_currency = SQUARE_CURRENCY
 		settings.square_application_id = "sandbox-sq0idb-mock-app"
 		settings.square_location_id = "LMOCK00000001"
 		settings.square_webhook_notification_url = self.WEBHOOK_URL

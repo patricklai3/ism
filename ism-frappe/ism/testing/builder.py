@@ -638,7 +638,8 @@ class SimBuilder:
 		sched_date = self.ctx.rel_date(sched["date"])
 		bay_name = self.ctx.resolve("bays", sched.get("bay") or "main_lift")
 		tech_name = self.ctx.resolve("techs", sched.get("technician") or "marcus")
-		duration = int(sched.get("duration_minutes") or max(30, round(flt(ro.total_billed_hours or 1.0) * 60)))
+		approved_hours = sum(flt(s.labor_hours) for s in (ro.services or []) if s.status == "Approved")
+		duration = int(sched.get("duration_minutes") or max(30, round((approved_hours or 1.0) * 60)))
 
 		se = frappe.get_doc({
 			"doctype": "Schedule Entry",
@@ -882,7 +883,6 @@ def seed_historical_telemetry(
 					"status": "Approved",
 					"is_completed": 1,
 					"completed_at": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
-					"actual_duration_hours": actual_hrs,
 					"assigned_technician": tech_id,
 				}
 			],
