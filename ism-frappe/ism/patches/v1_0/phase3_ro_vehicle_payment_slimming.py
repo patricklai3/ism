@@ -361,13 +361,11 @@ def _migrate_vehicle_access(doctype: str) -> None:
 	for row in rows:
 		updates: dict[str, Any] = {}
 		legacy_pin_status = _str_or_none(row.get("pin_to_drive_status"))
-		if legacy_pin_status and (not _str_or_none(row.get("pin_status")) or row.get("pin_status") == "Not Requested"):
+		if legacy_pin_status and _str_or_none(row.get("pin_status")) in (None, "Not Prompted"):
 			updates["pin_status"] = legacy_pin_status
 
 		legacy_pk_status = _str_or_none(row.get("tesla_phone_key_status"))
-		if legacy_pk_status and (
-			not _str_or_none(row.get("phone_key_status")) or row.get("phone_key_status") == "Not Requested"
-		):
+		if legacy_pk_status and _str_or_none(row.get("phone_key_status")) in (None, "Not Provided"):
 			updates["phone_key_status"] = legacy_pk_status
 
 		pin_meta: dict[str, Any] = {}
@@ -553,9 +551,13 @@ def _migrate_requested_deposits() -> None:
 		if already:
 			continue
 		meta: dict[str, Any] = {
-			"deposit_request_note": (row.get("deposit_request_note") or "").strip(),
-			"deposit_request_requested_by": (row.get("deposit_request_requested_by") or "").strip(),
-			"deposit_request_requested_at": str(row.get("deposit_request_requested_at") or ""),
+			"is_deposit_request_placeholder": True,
+			"deposit_request": {
+				"status": "Requested",
+				"note": (row.get("deposit_request_note") or "").strip() or None,
+				"requested_by": (row.get("deposit_request_requested_by") or "").strip() or None,
+				"requested_at": str(row.get("deposit_request_requested_at") or "") or None,
+			},
 		}
 		frappe.get_doc(
 			{

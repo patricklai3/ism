@@ -184,7 +184,7 @@ class TestUnifiedSignals(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Order",
 			ro_done.name,
-			{"status": "Work Completed", "grand_total": 250.0, "outstanding_amount": 250.0, "vehicle_released": 0},
+			{"status": "Work Completed", "grand_total": 250.0, "outstanding_amount": 250.0},
 			update_modified=False,
 		)
 

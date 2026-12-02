@@ -20,10 +20,9 @@ from typing import Any
 
 from frappe.utils import cint
 
-from ism.portal.contracts import (
-	PHONE_KEY_STATUS_NOT_PROVIDED,
-	PIN_STATUS_NOT_PROMPTED,
-)
+# Defined locally to avoid circular imports with ism.portal (portal/__init__.py -> vaults -> vehicle_access).
+PIN_STATUS_NOT_PROMPTED = "Not Prompted"
+PHONE_KEY_STATUS_NOT_PROVIDED = "Not Provided"
 
 FORBIDDEN_ACCESS_META_KEYS: frozenset[str] = frozenset({
 	"pin",
@@ -198,3 +197,23 @@ def update_vehicle_access_json(
 
 	payload[section] = sec_dict
 	return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+parse_vehicle_access = parse_vehicle_access_json
+
+
+def merge_vehicle_access(
+	raw: Any,
+	*,
+	pin_updates: Mapping[str, Any] | None = None,
+	phone_key_updates: Mapping[str, Any] | None = None,
+) -> str:
+	"""Merge sanitized PIN and/or Phone Key metadata updates into ``vehicle_access_json``."""
+	current: Any = raw
+	if pin_updates:
+		current = update_vehicle_access_json(current, "pin", pin_updates)
+	if phone_key_updates:
+		current = update_vehicle_access_json(current, "phone_key", phone_key_updates)
+	if not pin_updates and not phone_key_updates:
+		return json.dumps(parse_vehicle_access_json(current), separators=(",", ":"), sort_keys=True)
+	return str(current)

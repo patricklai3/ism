@@ -33,6 +33,8 @@ _LEGACY_ATTR_MAP: dict[str, str] = {
 	"provisional_vehicle_info": "info",
 }
 
+LEGACY_PROVISIONAL_KEYS: dict[str, str] = _LEGACY_ATTR_MAP
+
 
 def _clean_text(value: Any) -> str | None:
 	if value is None:
