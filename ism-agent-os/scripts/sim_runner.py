@@ -1001,7 +1001,7 @@ def _probe_partially_approved_deferred(ro_id: str, idx: int) -> ProbeSpec:
 	return ProbeSpec(
 		id=f"partially_approved_deferred_{idx}",
 		category="partially_approved_deferred",
-		description=f"Verify declined lines synced to Vehicle Deferred Service for {ro_id}",
+		description=f"Verify declined Repair Order Service lines returned as deferred services for {ro_id}",
 		command="deferred",
 		args=["deferred", "--repair-order", ro_id],
 		check_fn=_check,
