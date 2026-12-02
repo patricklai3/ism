@@ -636,6 +636,83 @@ def shop_action_item_permission_query_conditions(user: str | None = None) -> str
 	return "(" + " OR ".join(clauses) + ")"
 
 
+_ACTION_ITEM_PERM_FIELDS: list[str] = [
+	"reference_doctype",
+	"reference_name",
+	"reported_by",
+	"owner",
+	"source",
+	"board_event",
+	"snoozed_until",
+	"action_payload_json",
+	"clearing_condition_type",
+	"clearing_condition_json",
+]
+
+
+def _has_manager_only_action_item_fields(
+	*,
+	source: Any = None,
+	board_event: Any = None,
+	snoozed_until: Any = None,
+	action_payload_json: Any = None,
+	clearing_condition_type: Any = None,
+	clearing_condition_json: Any = None,
+) -> bool:
+	clean_source = str(source or "").strip()
+	if clean_source and clean_source != "Manual":
+		return True
+	if str(board_event or "").strip():
+		return True
+	if snoozed_until is not None and str(snoozed_until).strip():
+		return True
+	if action_payload_json is not None and str(action_payload_json).strip():
+		return True
+	clean_clearing = str(clearing_condition_type or "").strip()
+	if clean_clearing and clean_clearing.lower() != "manual":
+		return True
+	if clearing_condition_json is not None and str(clearing_condition_json).strip():
+		return True
+	return False
+
+
+def _has_linked_action_card(doc_name: str | None) -> bool:
+	if not doc_name:
+		return False
+	if not frappe.db.exists("DocType", "Shop Board Event"):
+		return False
+	if not frappe.db.has_column("Shop Board Event", "action_item"):
+		return False
+	return bool(
+		frappe.db.exists(
+			"Shop Board Event",
+			{"payload_type": "ACTION_CARD", "action_item": doc_name},
+		)
+	)
+
+
+def _extract_action_item_perm_state(doc_or_row: Any) -> dict[str, Any]:
+	if isinstance(doc_or_row, dict):
+		getter = doc_or_row.get
+	else:
+
+		def getter(field: str) -> Any:
+			return getattr(doc_or_row, field, None)
+
+	return {
+		"ref_dt": str(getter("reference_doctype") or "").strip(),
+		"ref_name": str(getter("reference_name") or "").strip(),
+		"reported_by": str(getter("reported_by") or "").strip(),
+		"owner": str(getter("owner") or "").strip(),
+		"source": getter("source"),
+		"board_event": getter("board_event"),
+		"snoozed_until": getter("snoozed_until"),
+		"action_payload_json": getter("action_payload_json"),
+		"clearing_condition_type": getter("clearing_condition_type"),
+		"clearing_condition_json": getter("clearing_condition_json"),
+	}
+
+
 def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: str | None = None) -> bool:
 	target_user = _resolve_user(user)
 	if not target_user or target_user == "Guest":
@@ -645,38 +722,104 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 	if doc is None:
 		return True
 
+	clean_ptype = (ptype or "read").strip().lower()
+	doc_name = _extract_docname(doc)
+
 	if isinstance(doc, str):
 		row = frappe.db.get_value(
 			"Shop Action Item",
 			doc,
-			["reference_doctype", "reference_name", "reported_by", "owner"],
+			_ACTION_ITEM_PERM_FIELDS,
 			as_dict=True,
 		)
 		if not row:
 			return False
-		ref_dt = str(row.get("reference_doctype") or "").strip()
-		ref_name = str(row.get("reference_name") or "").strip()
-		reported_by = str(row.get("reported_by") or "").strip()
-		owner = str(row.get("owner") or "").strip()
+		state = _extract_action_item_perm_state(row)
+		persisted_state = state
 	else:
-		ref_dt = str(getattr(doc, "reference_doctype", None) or "").strip()
-		ref_name = str(getattr(doc, "reference_name", None) or "").strip()
-		reported_by = str(getattr(doc, "reported_by", None) or "").strip()
-		owner = str(getattr(doc, "owner", None) or "").strip()
+		state = _extract_action_item_perm_state(doc)
+		persisted_state = None
+		if (
+			clean_ptype not in _READ_ONLY_PTYPES
+			and clean_ptype != "create"
+			and doc_name
+			and not (callable(getattr(doc, "is_new", None)) and doc.is_new())
+		):
+			db_row = frappe.db.get_value(
+				"Shop Action Item",
+				doc_name,
+				_ACTION_ITEM_PERM_FIELDS,
+				as_dict=True,
+			)
+			if db_row:
+				persisted_state = _extract_action_item_perm_state(db_row)
 
-	if ref_dt == "Repair Order":
-		return bool(ref_name and is_ro_visible_to_user(ref_name, target_user))
-	if ref_dt == "Schedule Entry":
-		return bool(ref_name and is_schedule_entry_assigned_to_user(ref_name, target_user))
-	if not ref_dt and not ref_name:
-		if ptype == "create":
-			if reported_by and reported_by != target_user:
-				return False
-			if owner and owner != target_user:
-				return False
+	ref_dt = state["ref_dt"]
+	ref_name = state["ref_name"]
+	reported_by = state["reported_by"]
+	owner = state["owner"]
+
+	if clean_ptype in _READ_ONLY_PTYPES:
+		if ref_dt == "Repair Order":
+			return bool(ref_name and is_ro_visible_to_user(ref_name, target_user))
+		if ref_dt == "Schedule Entry":
+			return bool(ref_name and is_schedule_entry_assigned_to_user(ref_name, target_user))
+		if not ref_dt and not ref_name:
+			return bool(reported_by == target_user or owner == target_user)
+		return False
+
+	if clean_ptype == "create":
+		if _has_manager_only_action_item_fields(
+			source=state["source"],
+			board_event=state["board_event"],
+			snoozed_until=state["snoozed_until"],
+			action_payload_json=state["action_payload_json"],
+			clearing_condition_type=state["clearing_condition_type"],
+			clearing_condition_json=state["clearing_condition_json"],
+		):
+			return False
+		if reported_by and reported_by != target_user:
+			return False
+		if owner and owner != target_user:
+			return False
+		if ref_dt == "Repair Order":
+			return bool(
+				ref_name
+				and is_ro_visible_to_user(ref_name, target_user)
+				and not _is_ro_terminal_for_tech_write(ref_name)
+			)
+		if ref_dt == "Schedule Entry":
+			return bool(ref_name and is_schedule_entry_assigned_to_user(ref_name, target_user))
+		if not ref_dt and not ref_name:
 			return True
-		return bool(reported_by == target_user or owner == target_user)
-	return False
+		return False
+
+	# Mutating ptypes (write, delete, etc.): technicians may only mutate their own standalone Manual items.
+	for candidate in (state, persisted_state):
+		if candidate is None:
+			continue
+		if candidate["ref_dt"] or candidate["ref_name"]:
+			return False
+		if _has_manager_only_action_item_fields(
+			source=candidate["source"],
+			board_event=candidate["board_event"],
+			snoozed_until=candidate["snoozed_until"],
+			action_payload_json=candidate["action_payload_json"],
+			clearing_condition_type=candidate["clearing_condition_type"],
+			clearing_condition_json=candidate["clearing_condition_json"],
+		):
+			return False
+		cand_reporter = candidate["reported_by"]
+		cand_owner = candidate["owner"]
+		if cand_reporter and cand_reporter != target_user:
+			return False
+		if not (cand_reporter == target_user or cand_owner == target_user):
+			return False
+
+	if _has_linked_action_card(doc_name):
+		return False
+
+	return True
 
 
 __all__ = [

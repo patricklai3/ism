@@ -64,17 +64,30 @@ class ScenarioResult:
 	failures: list[str] = field(default_factory=list)
 
 
+def _as_dict(val: Any) -> dict[str, Any]:
+	return val if isinstance(val, dict) else {}
+
+
 def _run_cli(args: list[str]) -> tuple[int, str, str, Optional[dict[str, Any]], float]:
 	"""Run `python -m tools.cli --json ...` and return (rc, stdout, stderr, parsed_json, ms)."""
 	cmd = [sys.executable, "-m", "tools.cli", "--json", *args]
 	t0 = time.perf_counter()
-	proc = subprocess.run(
-		cmd,
-		cwd=str(_REPO_ROOT),
-		capture_output=True,
-		text=True,
-		timeout=60,
-	)
+	try:
+		proc = subprocess.run(
+			cmd,
+			cwd=str(_REPO_ROOT),
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
+	except subprocess.TimeoutExpired as exc:
+		elapsed_ms = (time.perf_counter() - t0) * 1000.0
+		raw_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+		raw_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+		timeout_msg = f"Command timed out after {exc.timeout}s: {' '.join(cmd)}"
+		stderr_combined = f"{raw_err.strip()}\n{timeout_msg}".strip() if raw_err.strip() else timeout_msg
+		return 124, raw_out.strip(), stderr_combined, {"success": False, "error": timeout_msg}, elapsed_ms
 	elapsed_ms = (time.perf_counter() - t0) * 1000.0
 	parsed: Optional[dict[str, Any]] = None
 	stdout = (proc.stdout or "").strip()
@@ -92,11 +105,12 @@ def _run_cli(args: list[str]) -> tuple[int, str, str, Optional[dict[str, Any]], 
 
 def _make_check_e01_status(target_date: str) -> Callable[[dict[str, Any], str, int], list[tuple[str, bool]]]:
 	def _check(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-		summary = data.get("data", {}).get("summary", {})
+		d = _as_dict(data.get("data"))
+		summary = _as_dict(d.get("summary"))
 		return [
 			("rc_zero", rc == 0),
 			("success_true", data.get("success") is True),
-			("date_matches", data.get("data", {}).get("date") == target_date),
+			("date_matches", d.get("date") == target_date),
 			("active_bays_present", isinstance(summary.get("active_bays"), int) and summary["active_bays"] >= 4),
 			("scheduled_appts_present", isinstance(summary.get("scheduled_appointments"), int) and summary["scheduled_appointments"] >= 2),
 		]
@@ -105,12 +119,13 @@ def _make_check_e01_status(target_date: str) -> Callable[[dict[str, Any], str, i
 
 def _make_check_e02_tech_overview(target_date: str, elena_id: str) -> Callable[[dict[str, Any], str, int], list[tuple[str, bool]]]:
 	def _check(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-		techs = data.get("data", {}).get("technicians", [])
-		elena = [t for t in techs if t.get("employee") == elena_id]
+		d = _as_dict(data.get("data"))
+		techs = d.get("technicians") or []
+		elena = [t for t in techs if isinstance(t, dict) and t.get("employee") == elena_id]
 		return [
 			("rc_zero", rc == 0),
 			("success_true", data.get("success") is True),
-			("date_matches", data.get("data", {}).get("date") == target_date),
+			("date_matches", d.get("date") == target_date),
 			("elena_present", len(elena) == 1),
 			("elena_on_leave", bool(elena and elena[0].get("on_leave") is True)),
 		]
@@ -118,14 +133,15 @@ def _make_check_e02_tech_overview(target_date: str, elena_id: str) -> Callable[[
 
 
 def _check_e03_slots_equipment(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	slots = data.get("data", {}).get("slots", [])
-	bays = data.get("data", {}).get("resources", {}).get("bays", {})
+	d = _as_dict(data.get("data"))
+	slots = d.get("slots") or []
+	bays = _as_dict(_as_dict(d.get("resources")).get("bays"))
 	has_rack_bay = any("Alignment Rack" in tags for tags in bays.values())
 	return [
 		("rc_zero", rc == 0),
 		("success_true", data.get("success") is True),
 		("slots_found", len(slots) > 0),
-		("duration_60", data.get("data", {}).get("duration_minutes") == 60),
+		("duration_60", d.get("duration_minutes") == 60),
 		("alignment_rack_bay_present", has_rack_bay),
 	]
 
@@ -153,7 +169,7 @@ def _parse_slot_hour(slot: Any) -> int | None:
 
 
 def _check_e04_slots_afternoon(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	slots = data.get("data", {}).get("slots", [])
+	slots = _as_dict(data.get("data")).get("slots") or []
 	dict_slots = [s for s in slots if isinstance(s, dict)]
 	parsed_hours = [_parse_slot_hour(s) for s in dict_slots]
 	all_pm = bool(dict_slots) and all(h is not None and h >= 13 for h in parsed_hours)
@@ -166,7 +182,7 @@ def _check_e04_slots_afternoon(data: dict[str, Any], _raw: str, rc: int) -> list
 
 
 def _check_e05_unscheduled(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	services = d.get("services") or []
 	return [
 		("rc_zero", rc == 0),
@@ -177,8 +193,8 @@ def _check_e05_unscheduled(data: dict[str, Any], _raw: str, rc: int) -> list[tup
 
 def _check_e06_vin_batch(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	results = data.get("results") or []
-	decode_d = (results[0].get("result", {}) if len(results) >= 1 else {}).get("data", {})
-	info_ok = len(results) >= 2 and results[1].get("ok") is True
+	decode_d = _as_dict(_as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None).get("data"))
+	info_ok = len(results) >= 2 and isinstance(results[1], dict) and results[1].get("ok") is True
 	return [
 		("rc_zero", rc == 0),
 		("batch_total_2", data.get("total") == 2 and data.get("succeeded") == 2),
@@ -188,7 +204,7 @@ def _check_e06_vin_batch(data: dict[str, Any], _raw: str, rc: int) -> list[tuple
 
 
 def _check_e07_plate_search(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	vehicles = d.get("vehicles") or d.get("items") or []
 	return [
 		("rc_zero", rc == 0),
@@ -198,7 +214,7 @@ def _check_e07_plate_search(data: dict[str, Any], _raw: str, rc: int) -> list[tu
 
 
 def _check_e08_deferred(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	items = d.get("deferred_services") or d.get("items") or d.get("services") or []
 	has_hazard = any(bool(it.get("safety_hazard")) for it in items if isinstance(it, dict))
 	return [
@@ -211,8 +227,8 @@ def _check_e08_deferred(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[
 
 def _check_e09_pricing_baseline_and_small(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	results = data.get("results") or []
-	r0 = (results[0].get("result", {}) if len(results) >= 1 else {}).get("data", {})
-	r1 = (results[1].get("result", {}) if len(results) >= 2 else {}).get("data", {})
+	r0 = _as_dict(_as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None).get("data"))
+	r1 = _as_dict(_as_dict(results[1].get("result") if len(results) >= 2 and isinstance(results[1], dict) else None).get("data"))
 	return [
 		("rc_zero", rc == 0),
 		("batch_ok", data.get("succeeded") == 2),
@@ -223,8 +239,8 @@ def _check_e09_pricing_baseline_and_small(data: dict[str, Any], _raw: str, rc: i
 
 def _check_e10_pricing_floor_and_fallback(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	results = data.get("results") or []
-	r0 = (results[0].get("result", {}) if len(results) >= 1 else {}).get("data", {})
-	r1 = (results[1].get("result", {}) if len(results) >= 2 else {}).get("data", {})
+	r0 = _as_dict(_as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None).get("data"))
+	r1 = _as_dict(_as_dict(results[1].get("result") if len(results) >= 2 and isinstance(results[1], dict) else None).get("data"))
 	return [
 		("rc_zero", rc == 0),
 		("batch_ok", data.get("succeeded") == 2),
@@ -234,7 +250,7 @@ def _check_e10_pricing_floor_and_fallback(data: dict[str, Any], _raw: str, rc: i
 
 
 def _check_e11_intake_slots(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	ro_obj = d.get("repair_order") or {}
 	ro_name = ro_obj.get("name") if isinstance(ro_obj, dict) else d.get("name")
 	slots = d.get("slots") or []
@@ -260,12 +276,12 @@ def _make_check_dry_run_missing(expected_token: str) -> Callable[[dict[str, Any]
 
 def _check_e13_quote_amend_approval_batch(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	results = data.get("results") or []
-	r0 = (results[0].get("result", {}) if len(results) >= 1 else {})
-	r1 = (results[1].get("result", {}) if len(results) >= 2 else {})
-	r2 = (results[2].get("result", {}) if len(results) >= 3 else {})
-	ro_name = (r0.get("data") or {}).get("name")
-	total_services = (r1.get("data") or {}).get("total_services")
-	approval_url = (r2.get("urls") or {}).get("approval")
+	r0 = _as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None)
+	r1 = _as_dict(results[1].get("result") if len(results) >= 2 and isinstance(results[1], dict) else None)
+	r2 = _as_dict(results[2].get("result") if len(results) >= 3 and isinstance(results[2], dict) else None)
+	ro_name = _as_dict(r0.get("data")).get("name")
+	total_services = _as_dict(r1.get("data")).get("total_services")
+	approval_url = _as_dict(r2.get("urls")).get("approval")
 	return [
 		("rc_zero", rc == 0),
 		("batch_3_ok", data.get("total") == 3 and data.get("succeeded") == 3 and data.get("failed") == 0),
@@ -276,7 +292,7 @@ def _check_e13_quote_amend_approval_batch(data: dict[str, Any], _raw: str, rc: i
 
 
 def _check_e14_estimate(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	est = d.get("p80_minutes") or d.get("estimated_minutes") or d.get("total_minutes")
 	return [
 		("rc_zero", rc == 0),
@@ -287,8 +303,8 @@ def _check_e14_estimate(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[
 
 def _check_e15_alternates_and_templates(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
 	results = data.get("results") or []
-	alts = (results[0].get("result", {}) if len(results) >= 1 else {}).get("data", {}).get("alternates") or []
-	tpls = (results[1].get("result", {}) if len(results) >= 2 else {}).get("data", {}).get("templates") or []
+	alts = _as_dict(_as_dict(results[0].get("result") if len(results) >= 1 and isinstance(results[0], dict) else None).get("data")).get("alternates") or []
+	tpls = _as_dict(_as_dict(results[1].get("result") if len(results) >= 2 and isinstance(results[1], dict) else None).get("data")).get("templates") or []
 	return [
 		("rc_zero", rc == 0),
 		("batch_ok", data.get("succeeded") == 2),
@@ -301,7 +317,7 @@ def _make_check_e16_bay_conflict(bay_name: str) -> Callable[[dict[str, Any], str
 	bay_lower = bay_name.lower()
 
 	def _check(data: dict[str, Any], raw: str, rc: int) -> list[tuple[str, bool]]:
-		d = data.get("data", {})
+		d = _as_dict(data.get("data"))
 		msg = str(data.get("message") or data.get("error") or raw or "")
 		lowered = msg.lower()
 		urls = data.get("urls") or d.get("urls") or {}
@@ -346,7 +362,7 @@ def _check_e19_offline_bay(data: dict[str, Any], raw: str, rc: int) -> list[tupl
 
 
 def _check_e20_check_stock(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	return [
 		("rc_zero", rc == 0),
 		("success_true", data.get("success") is True),
@@ -363,7 +379,7 @@ def _check_e21_open_po_lookup(data: dict[str, Any], _raw: str, rc: int) -> list[
 
 
 def _check_e22_action_items(data: dict[str, Any], _raw: str, rc: int) -> list[tuple[str, bool]]:
-	d = data.get("data", {})
+	d = _as_dict(data.get("data"))
 	items = d.get("items")
 	return [
 		("rc_zero", rc == 0),
@@ -805,7 +821,7 @@ def run_suite(
 			raw_combined = f"{stdout}\n{stderr}".strip()
 			payload = parsed or {}
 
-			ro_name = payload.get("data", {}).get("name")
+			ro_name = _as_dict(payload.get("data")).get("name")
 			if isinstance(ro_name, str) and ro_name.startswith("RO-"):
 				context_vars["ro_name"] = ro_name
 

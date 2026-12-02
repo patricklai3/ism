@@ -283,6 +283,7 @@ def bind_ticket(
 	issue_id: str,
 	*,
 	assignee_agent_id: str = "",
+	overwrite_existing: bool = True,
 	data_dir: str | Path | None = None,
 ) -> dict[str, Any]:
 	"""Bind canonical alias keys (e.g. SE:SE-1 and RO:RO-1) to a single Paperclip issue_id."""
@@ -298,6 +299,12 @@ def bind_ticket(
 	with state_lock(base_dir):
 		store = read_json_file(path, {"version": 1, "keys": {}, "updated_at": 0.0})
 		key_map = store.get("keys") if isinstance(store.get("keys"), dict) else {}
+
+		if not overwrite_existing:
+			for k in clean_keys:
+				existing = key_map.get(k)
+				if isinstance(existing, dict) and str(existing.get("issue_id") or "").strip():
+					return store
 
 		old_issues: set[str] = set()
 		for k in clean_keys:

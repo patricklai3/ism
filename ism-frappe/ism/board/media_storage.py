@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import frappe
 import requests
@@ -59,6 +60,12 @@ DEFAULT_MAX_AUDIO_MB = 15
 DEFAULT_MAX_IMAGE_MB = 10
 
 GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+ALLOWED_GDRIVE_TOKEN_URIS: frozenset[tuple[str, str]] = frozenset(
+	{
+		("oauth2.googleapis.com", "/token"),
+		("accounts.google.com", "/o/oauth2/token"),
+	}
+)
 GDRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 GDRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 GDRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -364,6 +371,32 @@ def _parse_range_header(range_header: str | None, total_size: int) -> tuple[int,
 	return start, end
 
 
+def _validate_google_token_uri(token_uri: str) -> str:
+	"""Validate service account token_uri against Google's HTTPS OAuth2 token endpoints."""
+	cleaned = (token_uri or "").strip()
+	parsed = urlparse(cleaned)
+	host = (parsed.hostname or "").lower()
+	if (
+		parsed.scheme != "https"
+		or parsed.username is not None
+		or parsed.password is not None
+		or parsed.port is not None
+		or parsed.netloc.lower() != host
+		or parsed.params
+		or parsed.query
+		or parsed.fragment
+		or (host, parsed.path) not in ALLOWED_GDRIVE_TOKEN_URIS
+	):
+		frappe.throw(
+			_(
+				"Invalid Google Drive Service Account token_uri. "
+				"Must be https://oauth2.googleapis.com/token or https://accounts.google.com/o/oauth2/token."
+			),
+			frappe.ValidationError,
+		)
+	return f"https://{host}{parsed.path}"
+
+
 class GoogleDriveStorageBackend:
 	"""Pure HTTPS Google Drive storage backend using requests + bundled cryptography."""
 
@@ -442,7 +475,7 @@ class GoogleDriveStorageBackend:
 
 		client_email = (sa_info.get("client_email") or "").strip()
 		private_key = sa_info.get("private_key") or ""
-		token_uri = (sa_info.get("token_uri") or GDRIVE_TOKEN_URL).strip()
+		token_uri = _validate_google_token_uri(str(sa_info.get("token_uri") or GDRIVE_TOKEN_URL))
 		if not client_email or not private_key:
 			frappe.throw(
 				_("Service Account JSON must include client_email and private_key."),

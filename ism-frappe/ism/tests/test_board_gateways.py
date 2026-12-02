@@ -610,3 +610,446 @@ class TestBoardGateways(ISMTestCase):
 
 		frappe.set_user("Administrator")
 		self._track_ro_board_artifacts(ro.name)
+
+	def test_assigned_tech_cannot_resolve_dismiss_or_save_ro_or_board_action_item(self):
+		"""CH-933: Assigned tech cannot resolve/dismiss/save RO-linked or ACTION_CARD-linked Shop Action Items."""
+		from ism.ism.doctype.shop_action_item.shop_action_item import (
+			dismiss_action_item,
+			resolve_action_item,
+		)
+
+		tech_email = self._create_user_with_roles("sai_guard_tech@example.test", ["ISM Technician"])
+		mgr_email = self._create_user_with_roles("sai_guard_mgr@example.test", ["ISM Manager"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Guard Tech",
+				"employee_name": "Guard Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		self.create_test_schedule_entry(
+			repair_order=ro.name,
+			assigned_technician=tech_emp.name,
+			status="Confirmed",
+		)
+		tkey = ensure_thread_for_ro(ro.name)
+
+		sai = frappe.get_doc(
+			{
+				"doctype": "Shop Action Item",
+				"title": "Board AI Manager Approval Required",
+				"category": "Quote / Supplement",
+				"priority": "High",
+				"status": "Open",
+				"source": "Board AI",
+				"reference_doctype": "Repair Order",
+				"reference_name": ro.name,
+				"dedup_key": f"board_ai_guard:{ro.name}:1",
+			}
+		).insert(ignore_permissions=True)
+		self.track(sai)
+
+		action_card = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro.name,
+				"actor_type": "SYSTEM",
+				"actor_user": "Administrator",
+				"payload_type": "TEXT",
+				"body_text": "Approve supplement",
+				"ai_status": "NONE",
+				"resolution_state": "NONE",
+			}
+		).insert(ignore_permissions=True)
+		self.track(action_card)
+		frappe.db.set_value(
+			"Shop Board Event",
+			action_card.name,
+			{
+				"payload_type": "ACTION_CARD",
+				"target_role": "MANAGER",
+				"resolution_state": "PENDING",
+				"action_item": sai.name,
+			},
+			update_modified=False,
+		)
+
+		frappe.set_user(tech_email)
+		# Tech can still read the RO-linked action item
+		self.assertTrue(frappe.has_permission("Shop Action Item", "read", doc=sai.name))
+		self.assertFalse(frappe.has_permission("Shop Action Item", "write", doc=sai.name))
+
+		# All mutation paths must raise PermissionError for the assigned tech
+		with self.assertRaises(frappe.PermissionError):
+			resolve_action_item(sai.name, resolution_notes="Tech bypass attempt")
+		with self.assertRaises(frappe.PermissionError):
+			dismiss_action_item(sai.name, reason="Tech dismiss bypass")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_doc("Shop Action Item", sai.name).resolve(resolution_notes="Doc method bypass")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_doc("Shop Action Item", sai.name).dismiss(reason="Doc dismiss bypass")
+
+		tampered = frappe.get_doc("Shop Action Item", sai.name)
+		tampered.status = "Resolved"
+		with self.assertRaises(frappe.PermissionError):
+			tampered.save()
+
+		# Even attempting to clear reference/source in memory before save is blocked
+		stripped = frappe.get_doc("Shop Action Item", sai.name)
+		stripped.reference_doctype = None
+		stripped.reference_name = None
+		stripped.source = "Manual"
+		stripped.status = "Resolved"
+		with self.assertRaises(frappe.PermissionError):
+			stripped.save()
+
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("Shop Action Item", sai.name, "status"), "Open")
+		self.assertEqual(
+			frappe.db.get_value("Shop Board Event", action_card.name, "resolution_state"),
+			"PENDING",
+		)
+
+		# Manager can resolve cleanly
+		frappe.set_user(mgr_email)
+		res = resolve_action_item(sai.name, resolution_notes="Approved by manager")
+		self.assertEqual(res["status"], "success")
+		self.assertEqual(frappe.db.get_value("Shop Action Item", sai.name, "status"), "Resolved")
+
+		frappe.set_user("Administrator")
+		self._track_ro_board_artifacts(ro.name)
+
+	def test_assigned_tech_cannot_overwrite_open_sai_via_dedup_key_or_create_on_terminal_ro(self):
+		"""CH-933: Tech cannot hijack open SAIs via dedup_key, set manager fields, or create on terminal ROs."""
+		from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
+
+		tech_email = self._create_user_with_roles("sai_dedup_tech@example.test", ["ISM Technician"])
+		tech_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "Dedup Tech",
+				"employee_name": "Dedup Tech",
+				"status": "Active",
+				"designation": "Technician",
+				"company": self.get_manifest().company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"user_id": tech_email,
+			}
+		).insert(ignore_permissions=True)
+		self.track(tech_emp)
+
+		active_ro, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		terminal_ro, _, _ = self._create_ro(approved=True, status="Closed / Released")
+		for ro in (active_ro, terminal_ro):
+			self.create_test_schedule_entry(
+				repair_order=ro.name,
+				assigned_technician=tech_emp.name,
+				status="Confirmed",
+			)
+
+		active_key = f"board_ai_dedup:{active_ro.name}:0"
+		terminal_key = f"board_ai_dedup:{terminal_ro.name}:0"
+		active_sai = frappe.get_doc(
+			{
+				"doctype": "Shop Action Item",
+				"title": "Original Active Board AI Item",
+				"category": "Quote / Supplement",
+				"priority": "High",
+				"status": "Open",
+				"source": "Board AI",
+				"reference_doctype": "Repair Order",
+				"reference_name": active_ro.name,
+				"dedup_key": active_key,
+				"details": "Keep intact",
+			}
+		).insert(ignore_permissions=True)
+		self.track(active_sai)
+
+		terminal_sai = frappe.get_doc(
+			{
+				"doctype": "Shop Action Item",
+				"title": "Original Terminal Board AI Item",
+				"category": "Quote / Supplement",
+				"priority": "High",
+				"status": "Open",
+				"source": "Board AI",
+				"reference_doctype": "Repair Order",
+				"reference_name": terminal_ro.name,
+				"dedup_key": terminal_key,
+				"details": "Keep terminal intact",
+			}
+		).insert(ignore_permissions=True)
+		self.track(terminal_sai)
+
+		frappe.set_user(tech_email)
+		# Overwrite attempts on active & terminal ROs (with and without detaching reference) must fail
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(
+				title="Hijacked Active",
+				reference_doctype="Repair Order",
+				reference_name=active_ro.name,
+				dedup_key=active_key,
+			)
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(title="Detached Active", dedup_key=active_key)
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(title="Detached Terminal", dedup_key=terminal_key)
+
+		# Creating a new item on a terminal RO or with manager-only fields must fail
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(
+				title="Terminal RO Escalation",
+				reference_doctype="Repair Order",
+				reference_name=terminal_ro.name,
+			)
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(
+				title="Spoofed Source",
+				source="Board AI",
+			)
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(
+				title="Spoofed Clearing",
+				clearing_condition_type="ro_status",
+			)
+
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.get_value("Shop Action Item", active_sai.name, "title"),
+			"Original Active Board AI Item",
+		)
+		self.assertEqual(
+			frappe.db.get_value("Shop Action Item", active_sai.name, "reference_name"),
+			active_ro.name,
+		)
+		self.assertEqual(
+			frappe.db.get_value("Shop Action Item", terminal_sai.name, "title"),
+			"Original Terminal Board AI Item",
+		)
+
+	def test_dedup_key_update_validates_existing_reference_permission_for_user_perm_restricted_user(self):
+		"""CH-933: Maintenance User restricted by User Permission cannot hijack another customer's RO SAI via dedup_key."""
+		from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
+
+		maint_email = self._create_user_with_roles("sai_maint_scoped@example.test", ["Maintenance User"])
+		ro_a, cust_a, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		ro_b, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
+		del ro_a
+
+		up = frappe.get_doc(
+			{
+				"doctype": "User Permission",
+				"user": maint_email,
+				"allow": "Customer",
+				"for_value": cust_a.name,
+			}
+		).insert(ignore_permissions=True)
+		self.track(up)
+
+		cust_b_key = f"cust_b_ro_dedup:{ro_b.name}"
+		ro_b_sai = frappe.get_doc(
+			{
+				"doctype": "Shop Action Item",
+				"title": "Customer B Private RO Item",
+				"category": "Customer Comms",
+				"priority": "High",
+				"status": "Open",
+				"source": "Manual",
+				"reference_doctype": "Repair Order",
+				"reference_name": ro_b.name,
+				"dedup_key": cust_b_key,
+			}
+		).insert(ignore_permissions=True)
+		self.track(ro_b_sai)
+
+		frappe.set_user(maint_email)
+		with self.assertRaises(frappe.PermissionError):
+			create_shop_action_item(title="Hijack Customer B", dedup_key=cust_b_key)
+
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.get_value("Shop Action Item", ro_b_sai.name, "title"),
+			"Customer B Private RO Item",
+		)
+		self.assertEqual(
+			frappe.db.get_value("Shop Action Item", ro_b_sai.name, "reference_name"),
+			ro_b.name,
+		)
+
+	def test_gdrive_service_account_token_uri_allowlist(self):
+		"""CH-1017: _exchange_service_account_token validates token_uri against strict HTTPS Google allowlist."""
+		import json
+
+		from ism.board import media_storage
+
+		for valid_uri in (
+			"https://oauth2.googleapis.com/token",
+			"https://accounts.google.com/o/oauth2/token",
+		):
+			settings = frappe._dict(
+				{
+					"gdrive_auth_mode": media_storage.AUTH_MODE_SERVICE_ACCOUNT,
+					"gdrive_service_account_json": json.dumps(
+						{
+							"client_email": "svc@example.iam.gserviceaccount.com",
+							"private_key": "FAKE-KEY",
+							"token_uri": valid_uri,
+						}
+					),
+				}
+			)
+			backend = media_storage.GoogleDriveStorageBackend(settings)
+			fake_resp = MagicMock(status_code=200)
+			fake_resp.json.return_value = {"access_token": "tok_ok", "expires_in": 3600}
+			with (
+				patch.object(media_storage, "_sign_rs256_jwt", return_value="signed.jwt.val") as mock_sign,
+				patch("ism.board.media_storage.requests.post", return_value=fake_resp) as mock_post,
+			):
+				token, ttl = backend._exchange_service_account_token()
+			self.assertEqual(token, "tok_ok")
+			self.assertEqual(ttl, 3300)
+			self.assertEqual(mock_sign.call_args.args[1]["aud"], valid_uri)
+			self.assertEqual(mock_post.call_args.args[0], valid_uri)
+
+		invalid_uris = (
+			"http://oauth2.googleapis.com/token",
+			"https://evil.example.com/token",
+			"https://oauth2.googleapis.com@evil.example.com/token",
+			"https://oauth2.googleapis.com:8443/token",
+			"https://oauth2.googleapis.com/token?next=https://evil.example.com",
+			"https://oauth2.googleapis.com/token#frag",
+			"https://oauth2.googleapis.com/v2/token",
+			"https://accounts.google.com/token",
+		)
+		for bad_uri in invalid_uris:
+			settings = frappe._dict(
+				{
+					"gdrive_auth_mode": media_storage.AUTH_MODE_SERVICE_ACCOUNT,
+					"gdrive_service_account_json": json.dumps(
+						{
+							"client_email": "svc@example.iam.gserviceaccount.com",
+							"private_key": "FAKE-KEY",
+							"token_uri": bad_uri,
+						}
+					),
+				}
+			)
+			backend = media_storage.GoogleDriveStorageBackend(settings)
+			with (
+				patch.object(media_storage, "_sign_rs256_jwt") as mock_sign,
+				patch("ism.board.media_storage.requests.post") as mock_post,
+				self.assertRaises(frappe.ValidationError, msg=f"Should reject token_uri: {bad_uri}"),
+			):
+				backend._exchange_service_account_token()
+			mock_sign.assert_not_called()
+			mock_post.assert_not_called()
+
+	def test_post_board_capture_duplicate_entry_uses_locking_current_read(self):
+		"""CH-1134: DuplicateEntryError under stale snapshot uses LOCK IN SHARE MODE without get_doc."""
+		ro_a, _, _ = self._create_ro(approved=True)
+		ro_b, _, _ = self._create_ro(approved=True)
+		tkey_a = ensure_thread_for_ro(ro_a.name)
+		tkey_b = ensure_thread_for_ro(ro_b.name)
+		self.track("Shop Board Thread", tkey_a)
+		self.track("Shop Board Thread", tkey_b)
+
+		idem_key = f"ch1134-capture-{frappe.generate_hash(length=8)}"
+		existing = frappe.get_doc(
+			{
+				"doctype": "Shop Board Event",
+				"thread": tkey_a,
+				"thread_type": "REPAIR_ORDER",
+				"repair_order": ro_a.name,
+				"event_timestamp": now_datetime(),
+				"actor_type": "MANAGER",
+				"actor_user": "Administrator",
+				"payload_type": "TEXT",
+				"body_text": "Original concurrent capture",
+				"resolution_state": "NONE",
+				"idempotency_key": idem_key,
+				"ai_status": "NONE",
+			}
+		).insert(ignore_permissions=True)
+		self.track(existing)
+
+		real_get_value = frappe.db.get_value
+		real_get_doc = frappe.get_doc
+		real_sql = frappe.db.sql
+		lock_queries: list[str] = []
+
+		def _stale_get_value(doctype, *args, **kwargs):
+			if doctype == "Shop Board Event":
+				return None
+			return real_get_value(doctype, *args, **kwargs)
+
+		def _stale_get_doc(*args, **kwargs):
+			if args and isinstance(args[0], dict) and args[0].get("doctype") == "Shop Board Event":
+				doc = MagicMock()
+				doc.insert.side_effect = frappe.DuplicateEntryError("Shop Board Event", idem_key)
+				return doc
+			if len(args) >= 2 and args[0] == "Shop Board Event":
+				raise frappe.DoesNotExistError(f"Stale snapshot cannot see {args[1]}")
+			return real_get_doc(*args, **kwargs)
+
+		def _spy_sql(query, values=None, *args, **kwargs):
+			if isinstance(query, str) and "LOCK IN SHARE MODE" in query.upper():
+				lock_queries.append(query)
+			return real_sql(query, values, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
+			patch.object(frappe, "get_doc", side_effect=_stale_get_doc),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+		):
+			same_thread_res = board_api.post_board_capture(
+				thread_key=tkey_a,
+				text="Duplicate capture retry",
+				idempotency_key=idem_key,
+			)
+
+		self.assertTrue(same_thread_res["ok"])
+		self.assertTrue(same_thread_res["duplicate"])
+		self.assertEqual(same_thread_res["event"]["name"], existing.name)
+		self.assertEqual(same_thread_res["event"]["body_text"], "Original concurrent capture")
+		self.assertEqual(same_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
+
+		# Cross-thread duplicate must also read the existing thread via LOCK IN SHARE MODE
+		lock_queries.clear()
+
+		def _stale_cross_thread_get_doc(*args, **kwargs):
+			if len(args) >= 2 and args[0] == "Shop Board Thread" and args[1] == tkey_a:
+				raise frappe.DoesNotExistError(f"Stale snapshot cannot see {args[1]}")
+			return _stale_get_doc(*args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
+			patch.object(frappe, "get_doc", side_effect=_stale_cross_thread_get_doc),
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+		):
+			cross_thread_res = board_api.post_board_capture(
+				thread_key=tkey_b,
+				text="Cross-thread duplicate retry",
+				idempotency_key=idem_key,
+			)
+
+		self.assertTrue(cross_thread_res["ok"])
+		self.assertTrue(cross_thread_res["duplicate"])
+		self.assertEqual(cross_thread_res["event"]["name"], existing.name)
+		self.assertEqual(cross_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
+		self.assertTrue(any("tabShop Board Thread" in q for q in lock_queries))

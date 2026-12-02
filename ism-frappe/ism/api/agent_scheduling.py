@@ -739,6 +739,13 @@ def update_appointment_status(
 
 	doc = frappe.get_doc("Schedule Entry", schedule_entry)
 	doc.check_permission("write")
+	if doc.status in ("Completed", "Cancelled") and status != doc.status:
+		frappe.throw(
+			_("Cannot change Schedule Entry {0} status from '{1}' to '{2}'.").format(
+				doc.name, doc.status, status
+			),
+			frappe.ValidationError,
+		)
 	doc.status = status
 	if notes_str:
 		doc.notes = f"{doc.notes}\n{notes_str}".strip() if doc.notes else notes_str

@@ -436,4 +436,43 @@ class TestBookableCatalog(ISMTestCase):
 				vehicle_generation="Model S Apr 2016 - Jan 2021",
 			)
 
+	def test_ch952_service_package_rejects_negative_pricing_and_non_positive_item_qty(self):
+		"""CH-952: ServicePackage.validate rejects negative labor/rate values and non-positive child qty while allowing zero rates."""
+		item = self.create_test_item(
+			item_code=f"{TEST_PREFIX}CH952_ITEM_{frappe.generate_hash(length=4)}",
+			is_stock_item=0,
+			standard_rate=25.0,
+		)
+
+		invalid_parent_cases = [
+			{"standard_labor_hours": -0.5, "hourly_rate": 120.0, "service_rate": 0.0},
+			{"standard_labor_hours": 1.0, "hourly_rate": -10.0, "service_rate": 0.0},
+			{"standard_labor_hours": 0.0, "hourly_rate": 0.0, "service_rate": -50.0, "is_flat_rate": 1},
+			{"standard_labor_hours": 1.0, "hourly_rate": 120.0, "service_rate": -25.0, "is_flat_rate": 0},
+		]
+		for idx, overrides in enumerate(invalid_parent_cases):
+			with self.assertRaises(frappe.ValidationError):
+				self._create_package(f"CH952_BadParent_{idx}", **overrides)
+
+		invalid_item_cases = [
+			{"item_code": item.name, "qty": 0, "rate": 10.0},
+			{"item_code": item.name, "qty": -2, "rate": 10.0},
+			{"item_code": item.name, "qty": 1, "rate": -5.0},
+		]
+		for idx, row in enumerate(invalid_item_cases):
+			with self.assertRaises(frappe.ValidationError):
+				self._create_package(f"CH952_BadItem_{idx}", items=[row])
+
+		# Zero labor/rate values and $0.00 child part rate with positive qty remain valid
+		zero_pkg = self._create_package(
+			"CH952_ZeroAllowed",
+			standard_labor_hours=0.0,
+			hourly_rate=0.0,
+			service_rate=0.0,
+			is_flat_rate=1,
+			items=[{"item_code": item.name, "qty": 1.0, "rate": 0.0}],
+		)
+		self.assertEqual(float(zero_pkg.service_rate), 0.0)
+		self.assertEqual(float(zero_pkg.items[0].rate), 0.0)
+
 

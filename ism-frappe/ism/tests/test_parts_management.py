@@ -2530,6 +2530,341 @@ class TestPartsManagement(ISMTestCase):
 				bill_no=f"DUP3-{tag}",
 			)
 
+	def _create_user_with_roles(
+		self,
+		prefix: str,
+		roles: list[str],
+		*,
+		link_employee: bool = False,
+	) -> tuple[str, str | None]:
+		email = f"{TEST_PREFIX}{prefix}_{frappe.generate_hash(length=6)}@example.test".lower()
+		user = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": email,
+				"first_name": prefix,
+				"enabled": 1,
+				"user_type": "System User",
+				"roles": [{"role": role} for role in roles],
+			}
+		).insert(ignore_permissions=True)
+		self.track(user)
+
+		emp_name: str | None = None
+		if link_employee:
+			emp = frappe.get_doc(
+				{
+					"doctype": "Employee",
+					"first_name": f"Tech {prefix}",
+					"employee_name": f"Tech {prefix}",
+					"status": "Active",
+					"designation": "Technician",
+					"company": self._get_company(),
+					"gender": "Male",
+					"date_of_birth": "1990-01-01",
+					"date_of_joining": "2020-01-01",
+					"user_id": email,
+				}
+			).insert(ignore_permissions=True)
+			self.track(emp)
+			emp_name = emp.name
+		return email, emp_name
+
+	def _create_approved_ro_with_part(
+		self,
+		item_code: str,
+		*,
+		qty: float = 1.0,
+		rate: float = 150.0,
+		assigned_technician: str | None = None,
+	):
+		customer = self.create_test_customer()
+		vehicle = self.create_test_vehicle(customer=customer.name, model="Model 3", model_year=2023)
+		ro = frappe.get_doc(
+			{
+				"doctype": "Repair Order",
+				"customer": customer.name,
+				"vehicle": vehicle.name,
+				"company": self._get_company(),
+				"odometer_in": 25000,
+				"status": "Authorized - In Progress",
+				"approval_status": "Approved",
+				"services": [
+					{
+						"service_name": "Control Arm Replacement",
+						"status": "Approved",
+						"assigned_technician": assigned_technician,
+						"labor_hours": 1.0,
+						"labor_rate": 150.0,
+						"parts": json.dumps(
+							[
+								{
+									"item_code": item_code,
+									"item_name": item_code,
+									"qty": qty,
+									"rate": rate,
+								}
+							]
+						),
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+		self.track(ro)
+		return ro
+
+	def test_ch950_technician_blocked_from_procurement_info_and_quick_create(self):
+		"""CH-950: Both pure ISM Technician and (ISM Technician, Maintenance User) are blocked from procurement and catalog writes."""
+		from ism.api import parts_procurement
+
+		tag = frappe.generate_hash(length=5)
+		part_num = f"{TEST_PREFIX}CH950-{tag}"
+		part = quick_create_part(
+			part_number=part_num,
+			part_name="CH950 Priced Part",
+			part_source="OEM",
+			part_condition="New",
+			unit_rate=245.0,
+			valuation_rate=135.0,
+		)
+		item_code = part["item_code"]
+		self.track("Item", item_code)
+		frappe.db.set_value("Item", item_code, "last_purchase_rate", 130.0)
+
+		sup_name = f"{TEST_PREFIX}CH950_Sup_{tag}"
+		ensure_supplier_and_link_to_item(supplier_name=sup_name, item_code=item_code)
+		self.track("Supplier", sup_name)
+
+		pkg_name = f"{TEST_PREFIX}CH950_Pkg_{tag}"
+		quick_create_service_package(
+			package_name=pkg_name,
+			standard_labor_hours=1.5,
+			hourly_rate=160.0,
+		)
+		self.track("Service Package", pkg_name)
+
+		personas = [
+			("tech_pure", ["ISM Technician"]),
+			("tech_maint", ["ISM Technician", "Maintenance User"]),
+		]
+		orig_user = frappe.session.user
+		try:
+			for prefix, roles in personas:
+				frappe.set_user("Administrator")
+				email, emp_name = self._create_user_with_roles(prefix, roles, link_employee=True)
+				ro = self._create_approved_ro_with_part(item_code, assigned_technician=emp_name)
+
+				frappe.set_user(email)
+				blocked_calls = (
+					lambda: get_item_procurement_info(item_code),
+					lambda: parts_procurement.get_item_procurement_info(item_code),
+					lambda: get_repair_order_procurement_data(ro.name),
+					lambda: parts_procurement.get_repair_order_procurement_data(ro.name),
+					lambda: ensure_supplier_and_link_to_item(f"{TEST_PREFIX}NEW_SUP_{tag}", item_code=item_code),
+					lambda: quick_create_part(part_number=part_num, unit_rate=0, valuation_rate=0),
+					lambda: quick_create_part(part_number=f"{TEST_PREFIX}NEW_{prefix}_{tag}", unit_rate=0),
+					lambda: quick_create_service_package(package_name=pkg_name),
+					lambda: quick_create_service_package(package_name=f"{TEST_PREFIX}NEW_PKG_{prefix}_{tag}"),
+					lambda: link_part_to_service_packages(item_code, [pkg_name]),
+					lambda: bulk_import_parts(items=[{"part_number": f"{TEST_PREFIX}BLK_{prefix}_{tag}"}]),
+				)
+				for call in blocked_calls:
+					with self.assertRaises(frappe.PermissionError):
+						call()
+		finally:
+			frappe.set_user(orig_user)
+
+	def test_ch950_technician_zero_pricing_in_catalog_search_and_alternates(self):
+		"""CH-950: Isolated technicians receive technical catalog/alternate metadata with zero pricing keys."""
+		forbidden_keys = frozenset(
+			{
+				"hourly_rate",
+				"service_rate",
+				"rate",
+				"valuation_rate",
+				"last_purchase_rate",
+				"standard_rate",
+			}
+		)
+		tag = frappe.generate_hash(length=5)
+		oem_num = f"{TEST_PREFIX}OEM950-{tag}"
+		part = quick_create_part(
+			part_number=oem_num,
+			part_name="CH950 Alternate Arm",
+			part_source="OEM",
+			part_condition="New",
+			unit_rate=210.0,
+			valuation_rate=115.0,
+		)
+		item_code = part["item_code"]
+		self.track("Item", item_code)
+
+		pkg_name = f"{TEST_PREFIX}CH950_SearchPkg_{tag}"
+		quick_create_service_package(
+			package_name=pkg_name,
+			applicable_model="Model 3",
+			standard_labor_hours=1.2,
+			hourly_rate=175.0,
+		)
+		self.track("Service Package", pkg_name)
+		link_part_to_service_packages(item_code, [pkg_name], slot_number=1, qty=1, rate=210.0)
+
+		personas = [
+			("tech_pure_cat", ["ISM Technician"]),
+			("tech_maint_cat", ["ISM Technician", "Maintenance User"]),
+		]
+		orig_user = frappe.session.user
+		try:
+			for prefix, roles in personas:
+				frappe.set_user("Administrator")
+				email, _emp = self._create_user_with_roles(prefix, roles, link_employee=False)
+				frappe.set_user(email)
+
+				pkg_rows = search_service_packages(query=pkg_name)
+				self.assertTrue(any(row["name"] == pkg_name for row in pkg_rows))
+				for row in pkg_rows:
+					self.assertEqual(forbidden_keys.intersection(row.keys()), set())
+
+				if frappe.has_permission("Item", "read"):
+					for alt_rows in (
+						get_component_alternates(service_package=pkg_name, component_slot="Slot 1"),
+						get_component_alternates(oem_part_number=oem_num),
+						get_component_alternates(item_code=item_code),
+					):
+						self.assertTrue(any(row["item_code"] == item_code for row in alt_rows))
+						for row in alt_rows:
+							self.assertEqual(forbidden_keys.intersection(row.keys()), set())
+				else:
+					with self.assertRaises(frappe.PermissionError):
+						get_component_alternates(item_code=item_code)
+		finally:
+			frappe.set_user(orig_user)
+
+	def test_ch950_non_tech_read_only_user_cannot_probe_quick_create_or_procurement(self):
+		"""CH-950: Non-tech read-only user cannot probe quick_create/procurement; authorized buyer retains full data."""
+		tag = frappe.generate_hash(length=5)
+		part_num = f"{TEST_PREFIX}RO950-{tag}"
+		part = quick_create_part(
+			part_number=part_num,
+			part_name="CH950 Buyer Part",
+			part_source="OEM",
+			part_condition="New",
+			unit_rate=185.0,
+			valuation_rate=95.0,
+		)
+		item_code = part["item_code"]
+		self.track("Item", item_code)
+		frappe.db.set_value("Item", item_code, "last_purchase_rate", 92.0)
+
+		sup_name = f"{TEST_PREFIX}Buyer_Sup_{tag}"
+		ensure_supplier_and_link_to_item(supplier_name=sup_name, item_code=item_code)
+		self.track("Supplier", sup_name)
+
+		pkg_name = f"{TEST_PREFIX}Buyer_Pkg_{tag}"
+		quick_create_service_package(package_name=pkg_name, standard_labor_hours=1.0, hourly_rate=155.0)
+		self.track("Service Package", pkg_name)
+		ro = self._create_approved_ro_with_part(item_code, rate=185.0)
+
+		ro_user, _ = self._create_user_with_roles("readonly_item", ["Sales User"])
+		buyer_user, _ = self._create_user_with_roles("buyer_ctrl", ["Purchase User", "Stock User", "ISM Manager"])
+
+		orig_user = frappe.session.user
+		try:
+			frappe.set_user(ro_user)
+			with self.assertRaises(frappe.PermissionError):
+				get_item_procurement_info(item_code)
+			with self.assertRaises(frappe.PermissionError):
+				get_repair_order_procurement_data(ro.name)
+			with self.assertRaises(frappe.PermissionError):
+				quick_create_part(part_number=part_num, unit_rate=0, valuation_rate=0)
+
+			frappe.set_user(buyer_user)
+			proc_info = get_item_procurement_info(item_code)
+			self.assertEqual(proc_info["default_supplier"], sup_name)
+			self.assertIn(sup_name, proc_info["known_suppliers"])
+			self.assertEqual(flt(proc_info["rate"]), 92.0)
+
+			ro_proc = get_repair_order_procurement_data(ro.name)
+			self.assertEqual(len(ro_proc["parts"]), 1)
+			self.assertEqual(ro_proc["parts"][0]["default_supplier"], sup_name)
+			self.assertEqual(flt(ro_proc["parts"][0]["rate"]), 185.0)
+
+			pkg_rows = search_service_packages(query=pkg_name)
+			matched_pkg = next(row for row in pkg_rows if row["name"] == pkg_name)
+			self.assertEqual(flt(matched_pkg["hourly_rate"]), 155.0)
+			self.assertEqual(flt(matched_pkg["service_rate"]), 155.0)
+		finally:
+			frappe.set_user(orig_user)
+
+	def test_ch951_technician_committed_orders_redacted_while_preserving_fifo_math(self):
+		"""CH-951: Isolated technicians get accurate FIFO committed_qty/available_qty without unassigned RO IDs."""
+		tag = frappe.generate_hash(length=5)
+		company = self._get_company()
+		wh = get_default_warehouse(company)
+		part = quick_create_part(
+			part_number=f"{TEST_PREFIX}CH951-{tag}",
+			part_name="CH951 FIFO Part",
+			unit_rate=80.0,
+		)
+		item_code = part["item_code"]
+		self.track("Item", item_code)
+
+		# Stock 5 units into default warehouse
+		se = frappe.get_doc(
+			{
+				"doctype": "Stock Entry",
+				"stock_entry_type": "Material Receipt",
+				"company": company,
+				"to_warehouse": wh,
+				"items": [
+					{
+						"item_code": item_code,
+						"qty": 5,
+						"t_warehouse": wh,
+						"basic_rate": 50.0,
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+		se.submit()
+		self.track(se)
+
+		tech_email, tech_emp = self._create_user_with_roles(
+			"tech_fifo",
+			["ISM Technician", "Maintenance User"],
+			link_employee=True,
+		)
+		_other_email, other_emp = self._create_user_with_roles(
+			"other_fifo",
+			["ISM Technician"],
+			link_employee=True,
+		)
+
+		ro_own_prior = self._create_approved_ro_with_part(item_code, qty=1.0, assigned_technician=tech_emp)
+		ro_other_prior = self._create_approved_ro_with_part(item_code, qty=2.0, assigned_technician=other_emp)
+		ro_target = self._create_approved_ro_with_part(item_code, qty=1.0, assigned_technician=tech_emp)
+
+		# Admin sees both prior RO commitments
+		admin_stock = get_repair_order_parts_stock(ro_name=ro_target.name)[item_code]
+		self.assertEqual(flt(admin_stock["committed_qty"]), 3.0)
+		self.assertEqual(flt(admin_stock["available_qty"]), 2.0)
+		admin_ro_ids = {entry["repair_order"] for entry in admin_stock["committed_orders"]}
+		self.assertIn(ro_own_prior.name, admin_ro_ids)
+		self.assertIn(ro_other_prior.name, admin_ro_ids)
+
+		# Isolated technician preserves aggregate FIFO math but never sees unassigned RO ID
+		orig_user = frappe.session.user
+		try:
+			frappe.set_user(tech_email)
+			tech_stock = get_repair_order_parts_stock(ro_name=ro_target.name)[item_code]
+			self.assertEqual(flt(tech_stock["committed_qty"]), 3.0)
+			self.assertEqual(flt(tech_stock["available_qty"]), 2.0)
+			tech_ro_ids = {entry["repair_order"] for entry in tech_stock["committed_orders"]}
+			self.assertIn(ro_own_prior.name, tech_ro_ids)
+			self.assertNotIn(ro_other_prior.name, tech_ro_ids)
+		finally:
+			frappe.set_user(orig_user)
+
 
 
 

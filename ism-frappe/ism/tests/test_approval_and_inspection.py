@@ -1193,3 +1193,127 @@ class TestApprovalAndInspection(ISMTestCase):
 		returned_names = {t["name"] for t in listed["templates"]}
 		self.assertTrue(created_names.issubset(returned_names))
 		self.assertGreaterEqual(listed["count"], 22)
+
+	def test_submit_customer_approval_current_read_blocks_stale_replay_and_hydrates_supplements(self):
+		"""CH-1059: submit_customer_approval enforces locks against current-read rows and hydrates doc."""
+		# Part 1: Stale snapshot replay must be blocked BEFORE creating duplicate signature File
+		_c1, _v1, ro1 = self._make_ro_with_services(
+			services=[
+				{
+					"service_title": "Brake Fluid Flush",
+					"status": "Estimating",
+					"labor_hours": 1.0,
+					"labor_rate": 150.0,
+				}
+			]
+		)
+		token1, _url1 = get_or_create_approval_token(ro1.name)
+		stale_ro1 = frappe.get_doc("Repair Order", ro1.name)
+
+		first_res = submit_customer_approval(
+			token=token1,
+			approvals={ro1.services[0].name: "Approved"},
+			signer_name="Alex Rivera",
+			signature_data=TINY_PNG_DATA_URI,
+		)
+		self.assertTrue(first_res["success"])
+
+		files_before = frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": "Repair Order", "attached_to_name": ro1.name},
+			pluck="name",
+		)
+		real_get_doc = frappe.get_doc
+
+		def _stale_get_doc_1(*args, **kwargs):
+			if len(args) >= 2 and args[0] == "Repair Order" and args[1] == ro1.name:
+				return stale_ro1
+			return real_get_doc(*args, **kwargs)
+
+		with patch("ism.api.approval.frappe.get_doc", side_effect=_stale_get_doc_1):
+			with self.assertRaises(frappe.ValidationError) as replay_err:
+				submit_customer_approval(
+					token=token1,
+					approvals={ro1.services[0].name: "Approved"},
+					signer_name="Alex Rivera Duplicate",
+					signature_data=TINY_PNG_DATA_URI,
+				)
+		self.assertIn("already been authorized", str(replay_err.exception))
+		files_after = frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": "Repair Order", "attached_to_name": ro1.name},
+			pluck="name",
+		)
+		self.assertEqual(files_before, files_after)
+
+		# Part 2: Legitimate concurrent supplement approval hydrates current-read rows & _original_modified
+		_c2, _v2, ro2 = self._make_ro_with_services(
+			services=[
+				{
+					"service_title": "Initial Brake Service",
+					"status": "Estimating",
+					"labor_hours": 1.0,
+					"labor_rate": 150.0,
+				},
+				{
+					"service_title": "Supplement Rotor Upgrade",
+					"status": "Estimating",
+					"labor_hours": 1.0,
+					"labor_rate": 100.0,
+					"is_supplement": 1,
+				},
+			]
+		)
+		token2, _url2 = get_or_create_approval_token(ro2.name)
+		stale_ro2 = frappe.get_doc("Repair Order", ro2.name)
+
+		# First request approves service 0 and advances DB modified + approval_logs
+		res_initial = submit_customer_approval(
+			token=token2,
+			approvals={ro2.services[0].name: "Approved"},
+			signer_name="Jordan Lee",
+			signature_data=TINY_PNG_DATA_URI,
+		)
+		self.assertTrue(res_initial["success"])
+
+		# Concurrently commit an inspection_items child row after stale_ro2 was captured
+		ro2.reload()
+		ro2.append(
+			"inspection_items",
+			{
+				"inspection_description": "Concurrent Check-in Tire Tread",
+				"category": "Exterior",
+			},
+		)
+		ro2.save(ignore_permissions=True)
+
+		# Second request unblocks from FOR UPDATE with a stale snapshot from before res_initial
+		served_stale = {"done": False}
+
+		def _stale_get_doc_2(*args, **kwargs):
+			if (
+				not served_stale["done"]
+				and len(args) >= 2
+				and args[0] == "Repair Order"
+				and args[1] == ro2.name
+			):
+				served_stale["done"] = True
+				return stale_ro2
+			return real_get_doc(*args, **kwargs)
+
+		with patch("ism.api.approval.frappe.get_doc", side_effect=_stale_get_doc_2):
+			res_supp = submit_customer_approval(
+				token=token2,
+				approvals={ro2.services[1].name: "Approved"},
+				signer_name="Jordan Lee Supplement",
+				signature_data=TINY_PNG_DATA_URI,
+			)
+		self.assertTrue(res_supp["success"])
+
+		ro2.reload()
+		self.assertEqual(ro2.services[0].status, "Approved")
+		self.assertEqual(ro2.services[1].status, "Approved")
+		self.assertEqual(ro2.approval_status, "Approved")
+		self.assertEqual(len(ro2.approval_logs), 2)
+		self.assertEqual(len(ro2.inspection_items), 1)
+		self.assertEqual(ro2.inspection_items[0].inspection_description, "Concurrent Check-in Tire Tread")

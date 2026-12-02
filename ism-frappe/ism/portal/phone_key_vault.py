@@ -772,8 +772,11 @@ def submit_schedule_entry_phone_key(
 	invite_url = validate_tesla_phone_key_url(raw_invite_url)
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		return submit_ro_phone_key(linked_ro, invite_url, actor_label=actor_label)
+	if linked_ro:
+		try:
+			return submit_ro_phone_key(linked_ro, invite_url, actor_label=actor_label)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
 
 	if not is_schedule_entry_tesla_vehicle(se):
 		frappe.throw(
@@ -826,8 +829,11 @@ def remove_schedule_entry_phone_key(
 	"""Erase Schedule Entry Tesla Phone Key invite from __Auth and reset status to Not Provided."""
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		return remove_ro_phone_key(linked_ro, actor_label=actor_label)
+	if linked_ro:
+		try:
+			return remove_ro_phone_key(linked_ro, actor_label=actor_label)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
 
 	_assert_customer_se_phone_key_mutable(se)
 	remove_encrypted_password("Schedule Entry", se.name, fieldname=_PHONE_KEY_FIELDNAME)
@@ -879,10 +885,14 @@ def get_schedule_entry_phone_key_for_staff(
 
 	se = _lock_schedule_entry_row(schedule_entry)
 	linked_ro = (se.get("repair_order") or "").strip()
-	if linked_ro and frappe.db.exists("Repair Order", linked_ro):
-		ro_res = get_ro_phone_key_for_staff(linked_ro, channel=channel)
-		ro_res["schedule_entry"] = se.name
-		return ro_res
+	if linked_ro:
+		try:
+			ro_res = get_ro_phone_key_for_staff(linked_ro, channel=channel)
+		except frappe.DoesNotExistError:
+			frappe.clear_last_message()
+		else:
+			ro_res["schedule_entry"] = se.name
+			return ro_res
 
 	if not frappe.has_permission("Schedule Entry", ptype="read", doc=se.name, user=user):
 		frappe.throw(
@@ -990,11 +1000,12 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 	"""Atomically re-encrypt a Schedule Entry Tesla Phone Key into an RO-bound envelope and erase the SE copy."""
 	se_name = _normalize_se_name(schedule_entry)
 	ro_name = _normalize_ro_name(repair_order)
-	if not frappe.db.exists("Schedule Entry", se_name) or not frappe.db.exists("Repair Order", ro_name):
+	try:
+		se = _lock_schedule_entry_row(se_name)
+		ro = _lock_repair_order_row(ro_name)
+	except frappe.DoesNotExistError:
+		frappe.clear_last_message()
 		return False
-
-	se = _lock_schedule_entry_row(se_name)
-	ro = _lock_repair_order_row(ro_name)
 
 	if ro.get("status") in RO_PHONE_KEY_PURGE_STATUSES:
 		purge_schedule_entry_phone_key(

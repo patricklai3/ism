@@ -943,3 +943,104 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self.assertEqual(res.status, "Blocked - Opted Out")
 		self.assertEqual(res.error_code, "OPTED_OUT")
 		self.assertTrue(res.opted_out)
+
+	def test_ch1165_late_sent_after_failed_preserves_payload_no_false_signal_and_opt_out_phone_fallback(self):
+		"""CH-1165: Rejected status regression keeps payload, suppresses false failure signal, and opt-out uses target_phone."""
+		msg_id = "msg_ch1165_late_sent"
+		original_payload = '{"original":"failed_event"}'
+		audit_doc = frappe.get_doc(
+			{
+				"doctype": "SMS Audit Log",
+				"direction": "Outbound",
+				"provider": "Telnyx",
+				"message_type": "Other",
+				"phone_e164": "+14165550184",
+				"provider_message_id": msg_id,
+				"status": "Failed",
+				"last_webhook_event_id": "evt_ch1165_failed_1",
+				"webhook_payload_sanitized": original_payload,
+				"message_preview": "CH-1165 test",
+			}
+		).insert(ignore_permissions=True)
+		self.track("SMS Audit Log", audit_doc.name)
+
+		late_sent_payload = {
+			"data": {
+				"id": "evt_ch1165_late_sent",
+				"event_type": "message.sent",
+				"payload": {
+					"id": msg_id,
+					"to": [{"phone_number": "+14165550184", "status": "sent"}],
+				},
+			}
+		}
+		dup_failed_payload = {
+			"data": {
+				"id": "evt_ch1165_failed_2",
+				"event_type": "message.finalized",
+				"payload": {
+					"id": msg_id,
+					"to": [{"phone_number": "+14165550184", "status": "delivery_failed"}],
+				},
+			}
+		}
+		with patch("ism.comms.telnyx._emit_telnyx_signal") as emit_mock:
+			res_sent = process_telnyx_webhook_event(late_sent_payload)
+			self.assertEqual(res_sent["status"], "Failed")
+			emit_mock.assert_not_called()
+
+			audit_doc.reload()
+			self.assertEqual(audit_doc.status, "Failed")
+			self.assertEqual(audit_doc.webhook_payload_sanitized, original_payload)
+
+			res_dup_fail = process_telnyx_webhook_event(dup_failed_payload)
+			self.assertEqual(res_dup_fail["status"], "Failed")
+			emit_mock.assert_not_called()
+
+		# Carrier opt-out with blank audit_doc.phone_e164 uses target_phone fallback from payload
+		fallback_phone = "+14165550183"
+		msg_id_opt = "msg_ch1165_opt_out_fallback"
+		audit_opt = frappe.get_doc(
+			{
+				"doctype": "SMS Audit Log",
+				"direction": "Outbound",
+				"provider": "Telnyx",
+				"message_type": "Other",
+				"phone_e164": "+14165550199",
+				"provider_message_id": msg_id_opt,
+				"status": "Queued",
+				"message_preview": "CH-1165 opt-out fallback",
+			}
+		).insert(ignore_permissions=True)
+		self.track("SMS Audit Log", audit_opt.name)
+		frappe.db.set_value("SMS Audit Log", audit_opt.name, "phone_e164", "")
+
+		opt_out_payload = {
+			"data": {
+				"id": "evt_ch1165_opt_out_1",
+				"event_type": "message.finalized",
+				"payload": {
+					"id": msg_id_opt,
+					"to": [
+						{
+							"phone_number": fallback_phone,
+							"status": "delivery_failed",
+							"errors": [{"code": "40300", "detail": "Destination opted out"}],
+						}
+					],
+				},
+			}
+		}
+		with (
+			patch("ism.comms.telnyx._emit_telnyx_signal") as emit_mock,
+			patch("frappe.model.document.Document._validate_mandatory", lambda _self: None),
+		):
+			res_opt = process_telnyx_webhook_event(opt_out_payload)
+		if frappe.db.exists("SMS Opt Out", fallback_phone):
+			self.track("SMS Opt Out", fallback_phone)
+		self.assertTrue(res_opt["opt_out_updated"])
+		emit_mock.assert_called_once()
+		self.assertEqual(emit_mock.call_args.args[0], "sms_opt_out")
+		self.assertEqual(emit_mock.call_args.kwargs["phone_e164"], fallback_phone)
+		self.assertEqual(emit_mock.call_args.kwargs["dedup_key"], f"sms:opt_out:{fallback_phone}")
+		self.assertIn(fallback_phone, emit_mock.call_args.kwargs["title"])

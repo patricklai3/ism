@@ -570,10 +570,119 @@ class TestUnifiedSignals(ISMTestCase):
 		expected_sig = "sha256=" + hmac.new(b"test-hmac-secret", raw_body, hashlib.sha256).hexdigest()
 		self.assertEqual(mock_post.call_args.kwargs["headers"]["X-ISM-Signature"], expected_sig)
 
-		# Network error is silently swallowed
-		with patch("ism.signals.requests.post", side_effect=OSError("connection refused")):
+		# Network error is logged cleanly without raising
+		mock_logger = MagicMock()
+		with (
+			patch("ism.signals.requests.post", side_effect=OSError("connection refused")),
+			patch("ism.signals.frappe.logger", return_value=mock_logger) as mock_get_logger,
+		):
 			callbacks[0]()
+		mock_get_logger.assert_called_once_with("ism.signals")
+		mock_logger.warning.assert_called_once()
+		self.assertIn("connection refused", str(mock_logger.warning.call_args))
 
 		# Unknown signal_kind rejected
 		with self.assertRaises(ValueError):
 			upsert_system_action_item("nonexistent_kind", title="Bad")
+
+	def test_stranded_draft_ledger_skips_ro_and_per_queries_when_no_drafts(self):
+		"""CH-1135: Zero RO/PER queries when no stranded drafts exist; scoped attribution when present."""
+		from ism.signals import _evaluate_stranded_draft_ledger_signals
+
+		ref_now = now_datetime()
+		old_ts = add_to_date(ref_now, minutes=-120)
+
+		# Case 1: Zero stranded drafts -> must NOT query Repair Order or Payment Entry Reference
+		queried_doctypes: list[str] = []
+
+		def _empty_get_all(doctype, *args, **kwargs):
+			queried_doctypes.append(doctype)
+			return []
+
+		with patch.object(frappe, "get_all", side_effect=_empty_get_all):
+			empty_results = _evaluate_stranded_draft_ledger_signals(ref_now)
+
+		self.assertEqual(empty_results, [])
+		self.assertNotIn("Repair Order", queried_doctypes)
+		self.assertNotIn("Payment Entry Reference", queried_doctypes)
+
+		# Case 2: Stranded draft SI & PE -> scoped PER/RO queries and accurate RO attribution
+		captured_filters: dict[str, dict] = {}
+
+		def _populated_get_all(doctype, *args, **kwargs):
+			filters = kwargs.get("filters") or {}
+			captured_filters[doctype] = filters
+			if doctype == "Sales Invoice":
+				return [
+					{
+						"name": "SINV-DRAFT-1",
+						"creation": old_ts,
+						"modified": old_ts,
+						"customer": "Cust A",
+						"grand_total": 250.0,
+					}
+				]
+			if doctype == "Purchase Invoice":
+				return []
+			if doctype == "Payment Entry":
+				return [
+					{
+						"name": "PE-DRAFT-1",
+						"creation": old_ts,
+						"modified": old_ts,
+						"party": "Cust B",
+						"paid_amount": 120.0,
+					}
+				]
+			if doctype == "Payment Entry Reference":
+				return [{"parent": "PE-DRAFT-1", "reference_name": "SINV-PAID-2"}]
+			if doctype == "Repair Order":
+				return [
+					{"name": "RO-1", "sales_invoice": "SINV-DRAFT-1"},
+					{"name": "RO-2", "sales_invoice": "SINV-PAID-2"},
+				]
+			return []
+
+		with patch.object(frappe, "get_all", side_effect=_populated_get_all):
+			results = _evaluate_stranded_draft_ledger_signals(ref_now)
+
+		self.assertEqual(
+			captured_filters["Payment Entry Reference"]["parent"],
+			["in", ["PE-DRAFT-1"]],
+		)
+		self.assertEqual(
+			captured_filters["Repair Order"]["sales_invoice"],
+			["in", ["SINV-DRAFT-1", "SINV-PAID-2"]],
+		)
+		by_key = {sig["signal_key"]: sig for sig in results}
+		self.assertEqual(by_key["stranded_draft_ledger:Sales Invoice:SINV-DRAFT-1"]["ro_name"], "RO-1")
+		self.assertEqual(by_key["stranded_draft_ledger:Payment Entry:PE-DRAFT-1"]["ro_name"], "RO-2")
+
+	def test_checkout_ready_emits_for_uninvoiced_work_completed_ro_when_released(self):
+		"""CH-1137: Uninvoiced Work Completed RO (outstanding_amount=None, grand_total>0) emits checkout_ready."""
+		from ism.signals import _evaluate_ro_derived_signals
+
+		ref_now = now_datetime()
+		base_ro = {
+			"status": "Work Completed",
+			"approval_status": "Approved",
+			"customer_name": "Test Customer",
+			"vehicle_display": "2023 Tesla Model 3",
+			"grand_total": 450.0,
+			"modified": ref_now,
+		}
+		active_ros = [
+			{**base_ro, "name": "RO-UNINVOICED-REL", "outstanding_amount": None, "vehicle_released": 1},
+			{**base_ro, "name": "RO-PAID-REL", "outstanding_amount": 0.0, "vehicle_released": 1},
+			{**base_ro, "name": "RO-PAID-UNREL", "outstanding_amount": 0.0, "vehicle_released": 0},
+		]
+
+		signals = _evaluate_ro_derived_signals(active_ros, [], today(), ref_now)
+		checkout_by_ro = {
+			sig["ro_name"]: sig for sig in signals if sig["signal_kind"] == "checkout_ready"
+		}
+
+		self.assertIn("RO-UNINVOICED-REL", checkout_by_ro)
+		self.assertEqual(checkout_by_ro["RO-UNINVOICED-REL"]["fingerprint_basis"]["outstanding_amount"], 450.0)
+		self.assertNotIn("RO-PAID-REL", checkout_by_ro)
+		self.assertIn("RO-PAID-UNREL", checkout_by_ro)

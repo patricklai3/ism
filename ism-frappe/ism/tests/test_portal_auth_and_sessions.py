@@ -1121,3 +1121,19 @@ class TestPortalAuthAndSessions(ISMTestCase):
 			rendered = env.from_string(body).render(**ctx)
 			self.assertNotIn("<img src=x", rendered)
 			self.assertNotIn("</script><img", rendered)
+
+	def test_unknown_phone_login_otp_enforces_opt_out_when_setting_is_none(self):
+		"""CH-1040: sms_enforce_opt_out=None must fail closed for unknown phones in request_portal_login_otp."""
+		from ism.comms.providers import upsert_sms_opt_out
+
+		unknown_phone = "+14165550199"
+		opt_name = upsert_sms_opt_out(unknown_phone, is_opted_out=True, source="Telnyx STOP Keyword")
+		self.track("SMS Opt Out", opt_name)
+
+		settings_doc = frappe.get_single("ISM Settings")
+		settings_doc.sms_enforce_opt_out = None
+		with patch("ism.portal.auth._get_settings", return_value=settings_doc):
+			res = request_portal_login_otp(unknown_phone, client_ip="198.51.100.99")
+
+		self.assertFalse(res["success"])
+		self.assertEqual(res["error_code"], "OPTED_OUT")

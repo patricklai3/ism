@@ -710,18 +710,46 @@ def post_board_capture(
 			ev.insert(ignore_permissions=True)
 		except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
 			if clean_idem:
-				existing_name = frappe.db.get_value(
-					"Shop Board Event", {"idempotency_key": clean_idem}, "name"
+				existing_rows = frappe.db.sql(
+					"""
+					SELECT *
+					FROM `tabShop Board Event`
+					WHERE `idempotency_key` = %s
+					LIMIT 1
+					LOCK IN SHARE MODE
+					""",
+					(clean_idem,),
+					as_dict=True,
 				)
-				if existing_name:
-					existing_doc = frappe.get_doc("Shop Board Event", existing_name)
-					existing_thread = frappe.get_doc("Shop Board Thread", existing_doc.thread)
-					if existing_thread.repair_order:
-						assert_can_access_ro(existing_thread.repair_order, user=caller_user)
+				if existing_rows:
+					existing_row = existing_rows[0]
+					existing_thread_name = existing_row.get("thread")
+					if existing_thread_name and existing_thread_name != thread_doc.name:
+						thread_rows = frappe.db.sql(
+							"""
+							SELECT *
+							FROM `tabShop Board Thread`
+							WHERE `name` = %s
+							LIMIT 1
+							LOCK IN SHARE MODE
+							""",
+							(existing_thread_name,),
+							as_dict=True,
+						)
+						existing_thread: Any = thread_rows[0] if thread_rows else thread_doc
+					else:
+						existing_thread = thread_doc
+					existing_ro = (
+						existing_thread.get("repair_order")
+						if isinstance(existing_thread, dict)
+						else getattr(existing_thread, "repair_order", None)
+					)
+					if existing_ro:
+						assert_can_access_ro(existing_ro, user=caller_user)
 					return {
 						"ok": True,
 						"duplicate": True,
-						"event": _serialize_event(existing_doc),
+						"event": _serialize_event(existing_row),
 						"thread": _serialize_thread(existing_thread),
 					}
 			raise

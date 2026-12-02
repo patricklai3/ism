@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -10,6 +11,48 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_SAFE_RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+	parsed = urllib.parse.urlsplit(url)
+	scheme = parsed.scheme.lower()
+	host = (parsed.hostname or "").lower()
+	port = parsed.port
+	if port is None:
+		if scheme == "https":
+			port = 443
+		elif scheme == "http":
+			port = 80
+	return (scheme, host, port)
+
+
+class _CrossOriginAuthStripRedirectHandler(urllib.request.HTTPRedirectHandler):
+	"""Strip Authorization headers when following a 3xx redirect to a different origin."""
+
+	def redirect_request(
+		self,
+		req: urllib.request.Request,
+		fp: Any,
+		code: int,
+		msg: str,
+		headers: Any,
+		newurl: str,
+	) -> urllib.request.Request | None:
+		new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+		if new_req is None:
+			return None
+		resolved_new = urllib.parse.urljoin(req.full_url, newurl)
+		if _url_origin(req.full_url) != _url_origin(resolved_new):
+			for hdr in list(new_req.headers.keys()):
+				if hdr.lower() == "authorization":
+					new_req.headers.pop(hdr, None)
+			for hdr in list(new_req.unredirected_hdrs.keys()):
+				if hdr.lower() == "authorization":
+					new_req.unredirected_hdrs.pop(hdr, None)
+		return new_req
 
 
 class PaperclipApiError(RuntimeError):
@@ -48,6 +91,7 @@ class PaperclipClient:
 
 	def __init__(self, config: PaperclipConfig) -> None:
 		self.config = config
+		self._opener = urllib.request.build_opener(_CrossOriginAuthStripRedirectHandler)
 
 	def _headers(self) -> dict[str, str]:
 		headers = {
@@ -67,6 +111,7 @@ class PaperclipClient:
 		*,
 		params: Mapping[str, Any] | None = None,
 		body: Mapping[str, Any] | None = None,
+		retryable: bool | None = None,
 	) -> Any:
 		url = f"{self.config.base_url}/{path.lstrip('/')}"
 		if params:
@@ -74,16 +119,31 @@ class PaperclipClient:
 			if clean:
 				url = f"{url}?{urllib.parse.urlencode(clean)}"
 
+		verb = method.upper()
+		is_retryable = verb in _SAFE_RETRY_METHODS if retryable is None else bool(retryable)
 		data = json.dumps(body).encode("utf-8") if body is not None else None
-		attempts = max(1, int(self.config.max_retries) + 1)
+		attempts = max(1, int(self.config.max_retries) + 1) if is_retryable else 1
+		open_fn = self._opener.open if urllib.request.urlopen is _DEFAULT_URLOPEN else urllib.request.urlopen
 		last_exc: PaperclipApiError | None = None
 
 		for attempt in range(attempts):
-			req = urllib.request.Request(url, data=data, headers=self._headers(), method=method.upper())
+			req = urllib.request.Request(url, data=data, headers=self._headers(), method=verb)
 			try:
-				with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
+				with open_fn(req, timeout=self.config.timeout) as resp:
+					status = getattr(resp, "status", 200) or 200
 					raw = resp.read().decode("utf-8", errors="replace").strip()
-					return json.loads(raw) if raw else {}
+					try:
+						return json.loads(raw) if raw else {}
+					except json.JSONDecodeError as exc:
+						err = PaperclipApiError(
+							f"Paperclip {verb} {path} returned invalid JSON: {raw[:240]}",
+							status_code=status,
+						)
+						if is_retryable and attempt + 1 < attempts:
+							last_exc = err
+							time.sleep(0.25 * (2**attempt))
+							continue
+						raise err from exc
 			except urllib.error.HTTPError as exc:
 				raw_err = exc.read().decode("utf-8", errors="replace").strip()
 				details: Any = raw_err
@@ -92,19 +152,26 @@ class PaperclipClient:
 				except json.JSONDecodeError:
 					pass
 				err = PaperclipApiError(
-					f"Paperclip {method.upper()} {path} failed with HTTP {exc.code}: {raw_err[:240]}",
+					f"Paperclip {verb} {path} failed with HTTP {exc.code}: {raw_err[:240]}",
 					status_code=exc.code,
 					details=details,
 				)
 				# Never retry 409 Conflict (atomic checkout semantics) or other 4xx except 429
-				if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+				if is_retryable and exc.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
 					last_exc = err
 					time.sleep(0.25 * (2**attempt))
 					continue
 				raise err from exc
 			except urllib.error.URLError as exc:
 				err = PaperclipApiError(f"Paperclip connection error ({url}): {exc.reason}", status_code=0)
-				if attempt + 1 < attempts:
+				if is_retryable and attempt + 1 < attempts:
+					last_exc = err
+					time.sleep(0.25 * (2**attempt))
+					continue
+				raise err from exc
+			except (TimeoutError, OSError, http.client.HTTPException) as exc:
+				err = PaperclipApiError(f"Paperclip transport error ({url}): {exc}", status_code=0)
+				if is_retryable and attempt + 1 < attempts:
 					last_exc = err
 					time.sleep(0.25 * (2**attempt))
 					continue
@@ -175,7 +242,13 @@ class PaperclipClient:
 		return _unwrap_obj(res)
 
 	def create_interaction(self, issue_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-		res = self.request("POST", f"/api/issues/{issue_id}/interactions", body=payload)
+		has_idempotency_key = bool(str(payload.get("idempotencyKey") or "").strip())
+		res = self.request(
+			"POST",
+			f"/api/issues/{issue_id}/interactions",
+			body=payload,
+			retryable=has_idempotency_key,
+		)
 		return _unwrap_obj(res)
 
 	def create_approval(self, company_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:

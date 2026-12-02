@@ -451,3 +451,99 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro.payment_status = "Refunded"
 			ro.validate()
 			self.assertEqual(ro.payment_status, "Refunded")
+
+	def test_add_supplement_parts_validation_adhoc_and_customer_supplied(self):
+		"""CH-1007: add_supplement_to_ro validates parts JSON/item_code and preserves ad-hoc & customer-supplied parts."""
+		catalog_item = self.create_test_item(
+			item_code=f"{TEST_PREFIX}SUPP-CATALOG-1",
+			item_name="Catalog Brake Sensor",
+			is_stock_item=0,
+			standard_rate=40.0,
+		)
+		ro = self._create_ro(
+			services=[
+				{
+					"service_title": "Base Inspection",
+					"status": "Approved",
+					"labor_hours": 1.0,
+					"labor_rate": 100.0,
+				}
+			],
+			approval_status="Approved",
+		)
+		ro.insert(ignore_permissions=True)
+		self.track(ro)
+
+		# Malformed JSON -> ValidationError
+		with self.assertRaises(frappe.ValidationError):
+			ro.add_supplement(
+				service_title="Bad JSON Supp",
+				labor_hours=1.0,
+				labor_rate=100.0,
+				parts="{not valid json",
+			)
+
+		# Non-list JSON -> ValidationError
+		with self.assertRaises(frappe.ValidationError):
+			ro.add_supplement(
+				service_title="Dict JSON Supp",
+				labor_hours=1.0,
+				labor_rate=100.0,
+				parts=json.dumps({"item_code": catalog_item.name}),
+			)
+
+		# Unknown non-empty item_code -> ValidationError
+		with self.assertRaises(frappe.ValidationError):
+			ro.add_supplement(
+				service_title="Unknown Code Supp",
+				labor_hours=1.0,
+				labor_rate=100.0,
+				parts=json.dumps([{"item_code": "NO-SUCH-ITEM-CH1007", "qty": 1, "rate": 25.0}]),
+			)
+
+		# Mix of catalog part, ad-hoc part (no item_code), and non-catalog Customer Supplied part
+		res = ro.add_supplement(
+			service_title="Mixed Supplement Parts",
+			labor_hours=1.0,
+			labor_rate=100.0,
+			parts=json.dumps([
+				{
+					"item_code": catalog_item.name,
+					"qty": 1,
+				},
+				{
+					"item_name": "Custom Fastener Kit",
+					"qty": 2,
+					"rate": 12.5,
+				},
+				{
+					"item_name": "Customer Brought Caliper",
+					"part_source": "Customer Supplied",
+					"qty": 1,
+					"rate": 199.99,
+				},
+			]),
+		)
+		self.assertEqual(res["status"], "success")
+
+		ro.reload()
+		supp_row = next(s for s in ro.services if s.service_title == "Mixed Supplement Parts")
+		saved_parts = json.loads(supp_row.parts)
+		self.assertEqual(len(saved_parts), 3)
+
+		by_name = {p["item_name"]: p for p in saved_parts}
+		self.assertEqual(by_name["Catalog Brake Sensor"]["item_code"], catalog_item.name)
+		self.assertEqual(flt(by_name["Catalog Brake Sensor"]["amount"], 2), 40.0)
+
+		self.assertEqual(by_name["Custom Fastener Kit"]["item_code"], "")
+		self.assertEqual(flt(by_name["Custom Fastener Kit"]["qty"], 2), 2.0)
+		self.assertEqual(flt(by_name["Custom Fastener Kit"]["rate"], 2), 12.5)
+		self.assertEqual(flt(by_name["Custom Fastener Kit"]["amount"], 2), 25.0)
+
+		self.assertEqual(by_name["Customer Brought Caliper"]["item_code"], "")
+		self.assertEqual(by_name["Customer Brought Caliper"]["part_source"], "Customer Supplied")
+		self.assertEqual(flt(by_name["Customer Brought Caliper"]["rate"], 2), 0.0)
+		self.assertEqual(flt(by_name["Customer Brought Caliper"]["amount"], 2), 0.0)
+
+		self.assertEqual(flt(supp_row.parts_total, 2), 65.0)
+		self.assertEqual(flt(supp_row.total_amount, 2), 165.0)

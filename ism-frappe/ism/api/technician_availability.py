@@ -459,6 +459,7 @@ def _check_technician_availability(
 	seg_dates = [s["date"] for s in span["segments"]] or [target_date]
 	emp_leaves = _get_leaves_by_employee([employee], min(seg_dates), max(seg_dates)).get(employee, [])
 
+	off_shift = False
 	if span["segments"]:
 		for prop_seg in span["segments"]:
 			seg_d = str(prop_seg["date"])
@@ -466,13 +467,8 @@ def _check_technician_availability(
 			seg_end = to_timedelta(prop_seg["end_time"])
 			base_shift = get_technician_shift_window(profile, seg_d, settings=settings)
 			if not base_shift:
-				return {
-					"is_available": False,
-					"reason": "off_shift",
-					"on_leave": False,
-					"half_day": False,
-					"conflicts": [],
-				}
+				off_shift = True
+				continue
 			eff_shift = apply_leave_to_shift_window(base_shift, emp_leaves, seg_d)
 			if not eff_shift:
 				leave_res = _is_employee_on_leave_for_date(emp_leaves, seg_d)
@@ -495,24 +491,13 @@ def _check_technician_availability(
 						"half_day_period": leave_res.get("half_day_period"),
 						"conflicts": [],
 					}
-				return {
-					"is_available": False,
-					"reason": "off_shift",
-					"on_leave": False,
-					"half_day": False,
-					"conflicts": [],
-				}
+				off_shift = True
 	else:
 		for seg_d in dict.fromkeys(seg_dates):
 			base_shift = get_technician_shift_window(profile, str(seg_d), settings=settings)
 			if not base_shift:
-				return {
-					"is_available": False,
-					"reason": "off_shift",
-					"on_leave": False,
-					"half_day": False,
-					"conflicts": [],
-				}
+				off_shift = True
+				continue
 			eff_shift = apply_leave_to_shift_window(base_shift, emp_leaves, str(seg_d))
 			if not eff_shift:
 				leave_res = _is_employee_on_leave_for_date(emp_leaves, str(seg_d))
@@ -582,14 +567,26 @@ def _check_technician_availability(
 		return {
 			"is_available": False,
 			"reason": "overlap",
+			"off_shift": off_shift,
 			"on_leave": False,
 			"half_day": False,
 			"conflicts": conflicts,
 		}
 
+	if off_shift:
+		return {
+			"is_available": False,
+			"reason": "off_shift",
+			"off_shift": True,
+			"on_leave": False,
+			"half_day": False,
+			"conflicts": [],
+		}
+
 	return {
 		"is_available": True,
 		"reason": None,
+		"off_shift": False,
 		"on_leave": False,
 		"half_day": False,
 		"conflicts": [],

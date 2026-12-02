@@ -952,6 +952,165 @@ class TestMonitoringCockpit(ISMTestCase):
 			self.assertEqual(snap_err["data"]["leave_conflicts"], [])
 			mock_log_error.assert_called_once()
 
+	def test_ch1142_cockpit_snapshot_surfaces_leave_conflicts_in_generalist_fallback(self):
+		"""CH-1142: get_cockpit_snapshot surfaces leave conflicts even when zero active Technician Profiles exist."""
+		from unittest.mock import patch
+
+		from frappe.utils import add_days, getdate
+
+		from ism.scheduling.time_utils import get_shop_settings
+
+		target_date = add_days(today(), 28)
+		while getdate(target_date).weekday() != 2:
+			target_date = add_days(target_date, 1)
+
+		suffix = frappe.generate_hash(length=6).upper()
+		tech_designation = get_shop_settings().get("technician_designation") or "Technician"
+		emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": f"CH1142Gen{suffix}",
+				"employee_name": f"CH1142Gen{suffix}",
+				"status": "Active",
+				"designation": tech_designation,
+				"company": self.manifest.company,
+				"gender": "Male",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+			}
+		).insert(ignore_permissions=True)
+		self.track(emp)
+
+		se = self.create_test_schedule_entry(
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			status="Confirmed",
+			assigned_technician=emp.name,
+			service_bay=None,
+		)
+
+		leave = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": emp.name,
+				"leave_type": frappe.db.get_value("Leave Type", {}, "name") or "Casual Leave",
+				"from_date": target_date,
+				"to_date": target_date,
+				"status": "Approved",
+				"company": self.manifest.company,
+			}
+		)
+		leave.flags.ignore_validate = True
+		leave.flags.ignore_mandatory = True
+		leave.insert(ignore_permissions=True)
+		self.track(leave)
+		frappe.db.set_value("Leave Application", leave.name, "docstatus", 1)
+		leave.docstatus = 1
+
+		real_exists = frappe.db.exists
+
+		def _no_active_profiles_exists(dt, dn=None, *args, **kwargs):
+			if dt == "Technician Profile" and dn == {"is_active": 1}:
+				return None
+			return real_exists(dt, dn, *args, **kwargs)
+
+		with (
+			patch("ism.api.agent_monitoring.load_active_technician_profiles", return_value={}),
+			patch("ism.api.agent_assignment.load_active_technician_profiles", return_value={}),
+			patch("ism.api.agent_assignment.frappe.db.exists", side_effect=_no_active_profiles_exists),
+		):
+			snap = get_cockpit_snapshot(date=target_date)
+
+		self.assertTrue(snap["success"])
+		conflicts = {c["schedule_entry"]: c for c in snap["data"]["leave_conflicts"]}
+		self.assertIn(se.name, conflicts)
+		self.assertIn(leave.name, conflicts[se.name]["leave_names"])
+
+	def test_ch909_parts_summary_excludes_customer_supplied_master_and_respects_warehouse_override(self):
+		"""CH-909: _compute_batch_parts_summaries excludes Customer Supplied master items and keys FIFO stock by per-part warehouse."""
+		import json
+		from unittest.mock import patch
+
+		from ism.api.agent_monitoring import _compute_batch_parts_summaries
+
+		active_ros = [
+			{"name": "RO-CH909-1", "company": "Test Co", "approval_status": "Approved"},
+			{"name": "RO-CH909-2", "company": "Test Co", "approval_status": "Approved"},
+			{"name": "RO-CH909-3", "company": "Test Co", "approval_status": "Approved"},
+		]
+		fifo_ros = [
+			{"name": "RO-CH909-1", "company": "Test Co", "creation": "2026-11-25 08:00:00", "sales_invoice": None},
+			{"name": "RO-CH909-2", "company": "Test Co", "creation": "2026-11-25 09:00:00", "sales_invoice": None},
+			{"name": "RO-CH909-3", "company": "Test Co", "creation": "2026-11-25 10:00:00", "sales_invoice": None},
+		]
+		# RO-1 & RO-2 pre-populated as get_cockpit_snapshot does; RO-3 loaded via extra_svcs fallback
+		ro_required_parts = {
+			"RO-CH909-1": {
+				("Overflow - ISM", "PART-WH"): 1.0,
+				(None, "PART-CS-MASTER"): 2.0,
+			},
+			"RO-CH909-2": {
+				(None, "PART-WH"): 1.0,
+			},
+		}
+
+		def _fake_get_all(doctype, *args, **kwargs):
+			if doctype == "Repair Order":
+				return fifo_ros
+			if doctype == "Repair Order Service":
+				return [
+					{
+						"parent": "RO-CH909-3",
+						"parts": json.dumps(
+							[
+								{"item_code": "PART-WH", "qty": 1.0, "warehouse": "Overflow - ISM"},
+								{"item_code": "PART-CS-MASTER", "qty": 1.0},
+							]
+						),
+					}
+				]
+			if doctype == "Item":
+				fields = kwargs.get("fields") or []
+				self.assertIn("part_source", fields)
+				return [
+					{"name": "PART-WH", "item_name": "Warehouse Part", "part_source": "OEM"},
+					{"name": "PART-CS-MASTER", "item_name": "Customer Part", "part_source": "Customer Supplied"},
+				]
+			return []
+
+		stock_by_wh = {
+			"Stores - ISM": {"PART-WH": 0.0},
+			"Overflow - ISM": {"PART-WH": 1.0},
+		}
+
+		def _fake_stock_map(codes, warehouse=None):
+			wh_map = stock_by_wh.get(warehouse, {})
+			return {c: wh_map.get(c, 0.0) for c in codes}
+
+		with (
+			patch("ism.api.agent_monitoring.frappe.get_all", side_effect=_fake_get_all),
+			patch("ism.api.agent_monitoring.frappe.db.has_column", return_value=True),
+			patch("ism.api.agent_monitoring._resolve_default_warehouse", return_value="Stores - ISM"),
+			patch("ism.api.agent_monitoring._get_items_stock_qty_map", side_effect=_fake_stock_map),
+		):
+			summaries = _compute_batch_parts_summaries(active_ros, ro_required_parts)
+
+		# RO-1 uses Overflow - ISM (qty 1.0 available) and skips PART-CS-MASTER -> ready
+		self.assertEqual(summaries["RO-CH909-1"]["required_count"], 1)
+		self.assertFalse(summaries["RO-CH909-1"]["has_stock_deficit"])
+		self.assertTrue(summaries["RO-CH909-1"]["all_parts_ready"])
+
+		# RO-2 uses default Stores - ISM (qty 0.0 available) -> deficit
+		self.assertEqual(summaries["RO-CH909-2"]["required_count"], 1)
+		self.assertTrue(summaries["RO-CH909-2"]["has_stock_deficit"])
+		self.assertEqual(summaries["RO-CH909-2"]["deficit_items"][0]["warehouse"], "Stores - ISM")
+
+		# RO-3 uses Overflow - ISM after RO-1 consumed its 1.0 unit -> FIFO deficit in Overflow - ISM, CS master skipped
+		self.assertEqual(summaries["RO-CH909-3"]["required_count"], 1)
+		self.assertTrue(summaries["RO-CH909-3"]["has_stock_deficit"])
+		self.assertEqual(summaries["RO-CH909-3"]["deficit_items"][0]["warehouse"], "Overflow - ISM")
+
 
 
 

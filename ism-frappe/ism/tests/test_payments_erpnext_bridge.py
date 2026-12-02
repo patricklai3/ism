@@ -1556,3 +1556,138 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 			self.track("Payment Entry", wh_tx.payment_entry)
 		self.assertEqual(wh_tx.status, TX_STATUS_POSTED)
 		self.assertEqual(wh_tx.square_payment_id, sq_id)
+
+	def test_ch1163_blocking_deposit_tx_blocks_invoice_balance_charge(self):
+		"""CH-1163: In-flight or unposted Reconciliation Error Manual Deposit blocks Invoice Balance charge."""
+		ro = self._create_ro(status="Work Completed", labor_hours=1.0)
+		chk = ro.process_payment_and_release(paid_amount=0, odometer_out=42025)
+		si_name = chk["sales_invoice"]
+		self.track("Sales Invoice", si_name)
+
+		dep_tx = frappe.get_doc(
+			{
+				"doctype": "ISM Payment Transaction",
+				"repair_order": ro.name,
+				"customer": ro.customer,
+				"company": ro.company,
+				"payment_intent": INTENT_MANUAL_DEPOSIT,
+				"status": TX_STATUS_PENDING,
+				"currency": SQUARE_CURRENCY,
+				"amount": 50.0,
+				"amount_cents": 5000,
+				"square_environment": SQUARE_ENV_MOCK,
+				"idempotency_key": f"ch1163-dep-{uuid.uuid4().hex[:10]}",
+				"erpnext_sync_status": "Not Posted",
+			}
+		).insert(ignore_permissions=True)
+		self.track("ISM Payment Transaction", dep_tx.name)
+
+		client = _FakeSquareClient()
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_INVOICE_BALANCE,
+				source_id="mock_tok_ok",
+				idempotency_key=f"ch1163-inv1-{uuid.uuid4().hex[:10]}",
+				square_client=client,
+			)
+		self.assertEqual(len(client.calls), 0)
+
+		# Unposted settled Reconciliation Error Manual Deposit also blocks Invoice Balance
+		frappe.db.set_value(
+			"ISM Payment Transaction",
+			dep_tx.name,
+			{
+				"status": TX_STATUS_RECONCILIATION_ERROR,
+				"square_payment_id": f"sq_ch1163_{uuid.uuid4().hex[:8]}",
+				"payment_entry": None,
+				"erpnext_sync_status": "Manual Review Required",
+			},
+		)
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_INVOICE_BALANCE,
+				source_id="mock_tok_ok",
+				idempotency_key=f"ch1163-inv2-{uuid.uuid4().hex[:10]}",
+				square_client=client,
+			)
+		self.assertEqual(len(client.calls), 0)
+
+	def test_ch1164_manual_deposit_enforces_remaining_ro_balance_and_flags_overpayment(self):
+		"""CH-1164: Manual Deposit validates remaining RO balance pre-charge and flags overpayment on settle."""
+		ro = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+		self.assertEqual(flt(ro.grand_total, 2), 200.0)
+		self._set_deposit_request(ro, 100.0)
+
+		# Counter payment leaves $50.00 remaining -> $100.00 deposit request must be rejected pre-charge
+		frappe.db.set_value("Repair Order", ro.name, "paid_amount", 150.0)
+		client = _FakeSquareClient()
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_ok",
+				idempotency_key=f"ch1164-pre1-{uuid.uuid4().hex[:10]}",
+				square_client=client,
+			)
+		self.assertEqual(len(client.calls), 0)
+
+		# Fully paid RO -> remaining_cents == 0 must also be rejected pre-charge
+		frappe.db.set_value("Repair Order", ro.name, "paid_amount", 200.0)
+		with self.assertRaises(frappe.ValidationError):
+			execute_tokenized_payment(
+				repair_order=ro.name,
+				payment_intent=INTENT_MANUAL_DEPOSIT,
+				source_id="mock_tok_ok",
+				idempotency_key=f"ch1164-pre2-{uuid.uuid4().hex[:10]}",
+				square_client=client,
+			)
+		self.assertEqual(len(client.calls), 0)
+
+		# Concurrent counter payment before webhook settlement -> Manual Review + overpayment_review alert
+		ro2 = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
+		self.assertEqual(flt(ro2.grand_total, 2), 200.0)
+		sq_id = f"sq_ch1164_{uuid.uuid4().hex[:10]}"
+		tx = frappe.get_doc(
+			{
+				"doctype": "ISM Payment Transaction",
+				"repair_order": ro2.name,
+				"customer": ro2.customer,
+				"company": ro2.company,
+				"payment_intent": INTENT_MANUAL_DEPOSIT,
+				"status": TX_STATUS_INITIATED,
+				"currency": SQUARE_CURRENCY,
+				"amount": 100.0,
+				"amount_cents": 10000,
+				"square_environment": SQUARE_ENV_MOCK,
+				"idempotency_key": f"ch1164-settle-{uuid.uuid4().hex[:10]}",
+				"erpnext_sync_status": "Not Posted",
+			}
+		).insert(ignore_permissions=True)
+		self.track("ISM Payment Transaction", tx.name)
+
+		frappe.db.set_value("Repair Order", ro2.name, "paid_amount", 150.0)
+		res = reconcile_and_post_square_payment(
+			tx.name,
+			{
+				"id": sq_id,
+				"status": "COMPLETED",
+				"amount_money": {"amount": 10000, "currency": SQUARE_CURRENCY},
+			},
+			source="webhook",
+		)
+		if res.get("payment_entry"):
+			self.track("Payment Entry", res["payment_entry"])
+		self.assertEqual(res["status"], TX_STATUS_POSTED)
+		self.assertEqual(res["erpnext_sync_status"], "Manual Review Required")
+
+		alerts = frappe.get_all(
+			"Shop Action Item",
+			filters={"dedup_key": f"square:overpayment_review:{sq_id}"},
+			fields=["name", "priority", "details"],
+		)
+		self.assertEqual(len(alerts), 1)
+		self.track("Shop Action Item", alerts[0]["name"])
+		self.assertEqual(alerts[0]["priority"], "Critical")
+		self.assertIn("50.00 CAD", alerts[0]["details"])

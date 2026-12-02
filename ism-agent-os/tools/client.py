@@ -1263,10 +1263,14 @@ class IsmAgentClient:
 		*,
 		filename: str | None = None,
 		content_type: str | None = None,
+		max_bytes: int | None = None,
 	) -> Path:
 		"""Download a Shop Board media attachment over authenticated HTTP into ``dest_dir``."""
 		url = self.build_board_media_url(event_name, file_ref)
-		raw_bytes, headers = self._tx.request_bytes(url, "GET", retryable=True)
+		req_kwargs: dict[str, Any] = {"retryable": True}
+		if max_bytes is not None:
+			req_kwargs["max_bytes"] = max_bytes
+		raw_bytes, headers = self._tx.request_bytes(url, "GET", **req_kwargs)
 		safe_name = _resolve_safe_media_filename(
 			filename=filename,
 			file_ref=file_ref,
@@ -1275,21 +1279,7 @@ class IsmAgentClient:
 		)
 		out_dir = Path(dest_dir).expanduser().resolve()
 		out_dir.mkdir(parents=True, exist_ok=True)
-		target_path = out_dir / safe_name
-		fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_name}.", suffix=".tmp", dir=str(out_dir))
-		tmp_path = Path(tmp_name)
-		try:
-			with os.fdopen(fd, "wb") as fh:
-				fh.write(raw_bytes)
-				fh.flush()
-			os.replace(tmp_path, target_path)
-		except Exception:
-			try:
-				tmp_path.unlink(missing_ok=True)
-			except OSError:
-				pass
-			raise
-		return target_path
+		return _write_unique_media_file(out_dir, safe_name, raw_bytes)
 
 	def list_board_threads(
 		self,
@@ -1500,3 +1490,38 @@ def _resolve_safe_media_filename(
 		ext = _CONTENT_TYPE_EXT_MAP.get(mime) or (mimetypes.guess_extension(mime) if mime else None) or ".bin"
 		sanitized = f"{sanitized}{ext}"
 	return sanitized[:160]
+
+
+def _write_unique_media_file(out_dir: Path, safe_name: str, raw_bytes: bytes) -> Path:
+	"""Write ``raw_bytes`` atomically into ``out_dir``, disambiguating colliding filenames."""
+	base = Path(safe_name)
+	stem = base.stem or "media"
+	suffix = base.suffix
+	fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_name}.", suffix=".tmp", dir=str(out_dir))
+	tmp_path = Path(tmp_name)
+	try:
+		with os.fdopen(fd, "wb") as fh:
+			fh.write(raw_bytes)
+			fh.flush()
+		idx = 1
+		while True:
+			candidate_name = safe_name if idx == 1 else f"{stem}_{idx}{suffix}"
+			candidate = out_dir / candidate_name
+			if not candidate.exists():
+				try:
+					os.link(tmp_path, candidate)
+					tmp_path.unlink(missing_ok=True)
+					return candidate
+				except FileExistsError:
+					idx += 1
+					continue
+				except OSError:
+					os.replace(tmp_path, candidate)
+					return candidate
+			idx += 1
+	except Exception:
+		try:
+			tmp_path.unlink(missing_ok=True)
+		except OSError:
+			pass
+		raise

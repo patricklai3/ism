@@ -32,6 +32,7 @@ from ism.api.parts_stock import (
 	_validate_storage_bin_exists,
 	get_items_bin_stock_batch,
 )
+from ism.permissions import is_technician_scoped_user
 
 LHRH_PATTERN = re.compile(
 	r"\b(LH|RH)\b|\bLeft\s+Hand\b(?!\s*Drive)|\bRight\s+Hand\b(?!\s*Drive)",
@@ -59,6 +60,15 @@ _IMPORT_HEADER_TOKENS = frozenset(
 		"code",
 	}
 )
+
+
+def _is_isolated_technician() -> bool:
+	return not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user()
+
+
+def _reject_isolated_technician(message: str) -> None:
+	if _is_isolated_technician():
+		frappe.throw(message, frappe.PermissionError)
 
 
 def _normalize_part_source(part_source):
@@ -461,6 +471,9 @@ def _upsert_part_core(
 	pkg_cache: Optional[dict[str, Any]] = None,
 	fetch_stock_qty: bool = True,
 ):
+	_reject_isolated_technician(_("Technicians cannot create or update catalog parts."))
+	if not (frappe.has_permission("Item", "create") or frappe.has_permission("Item", "write")):
+		frappe.has_permission("Item", "create", throw=True)
 	part_number = require_str(part_number, "Part Number")
 	part_name = optional_str(part_name, "Part Name")
 	part_source_str = optional_str(part_source, "Part Source") or "OEM"
@@ -501,7 +514,7 @@ def _upsert_part_core(
 	item_exists = bool(frappe.db.exists("Item", item_code))
 	if item_exists:
 		item = frappe.get_doc("Item", item_code)
-		item.check_permission("read")
+		item.check_permission("write")
 	else:
 		frappe.has_permission("Item", "create", throw=True)
 	if packages_to_link and pkg_cache is None:
@@ -557,7 +570,7 @@ def _upsert_part_core(
 		except frappe.DuplicateEntryError:
 			was_created = False
 			item = frappe.get_doc("Item", item_code)
-			item.check_permission("read")
+			item.check_permission("write")
 			changed = _backfill_existing_item_fields(
 				item,
 				unit_rate_val,
@@ -570,7 +583,6 @@ def _upsert_part_core(
 			if supplier and _apply_supplier_to_item_doc(item, supplier, supplier_part_no):
 				changed = True
 			if changed:
-				item.check_permission("write")
 				item.save()
 	else:
 		changed = _backfill_existing_item_fields(
@@ -667,6 +679,7 @@ def quick_create_part(
 	"""Fast single part creator that ensures standard ERPNext inventory defaults,
 	automotive compliance custom fields, and optional auto-linking to Service Packages.
 	"""
+	_reject_isolated_technician(_("Technicians cannot create or update catalog parts."))
 	payload, _was_created = _upsert_part_core(
 		part_number=part_number,
 		part_name=part_name,
@@ -942,6 +955,7 @@ def bulk_import_parts(
 	Legacy delimited `raw_text` (or positional string passed as `items`) parses:
 	Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#
 	"""
+	_reject_isolated_technician(_("Technicians cannot bulk import catalog parts."))
 	frappe.has_permission("Item", "create", throw=True)
 	service_package = optional_str(service_package, "Service Package")
 	component_slot = optional_str(component_slot, "Component Slot")
@@ -1066,6 +1080,7 @@ def get_component_alternates(
 	Also includes unassigned compatible parts from the Service Package and batches stock/item reads.
 	"""
 	frappe.has_permission("Item", "read", throw=True)
+	hide_pricing = _is_isolated_technician()
 	service_package = optional_str(service_package, "Service Package")
 	component_slot = optional_str(component_slot, "Component Slot")
 	oem_part_number = optional_str(oem_part_number, "OEM Part Number")
@@ -1101,17 +1116,19 @@ def get_component_alternates(
 				is_unassigned = row_snum == 0 or row.component_slot == "Unassigned"
 
 				if is_in_slot or is_unassigned or not component_slot:
-					items[row.item_code] = {
+					alt_entry: dict[str, Any] = {
 						"item_code": row.item_code,
 						"item_name": row.item_name or row.item_code,
 						"slot_number": row_snum,
 						"component_slot": format_slot_label(row_snum),
 						"is_unassigned": 1 if is_unassigned and not is_in_slot else 0,
 						"is_default": cint(getattr(row, "is_default", 0)),
-						"rate": flt(row.rate) if getattr(row, "rate", None) is not None else None,
 						"qty": flt(row.qty) or 1.0,
 						"side": getattr(row, "side", "Both") or "Both",
 					}
+					if not hide_pricing:
+						alt_entry["rate"] = flt(row.rate) if getattr(row, "rate", None) is not None else None
+					items[row.item_code] = alt_entry
 
 	if not oem_part_number and item_code and frappe.db.exists("Item", item_code):
 		item_ref = frappe.get_cached_doc("Item", item_code)
@@ -1119,46 +1136,51 @@ def get_component_alternates(
 		oem_part_number = item_ref.oem_part_number
 
 	if oem_part_number:
+		matched_fields = ["name", "item_name"] if hide_pricing else ["name", "item_name", "standard_rate"]
 		matched_items = frappe.get_list(
 			"Item",
 			filters={"oem_part_number": oem_part_number, "disabled": 0},
-			fields=["name", "item_name", "standard_rate"],
+			fields=matched_fields,
 			limit_page_length=200,
 		)
 		for it in matched_items:
 			if it.name not in items:
-				items[it.name] = {
+				catalog_entry: dict[str, Any] = {
 					"item_code": it.name,
 					"item_name": it.item_name,
 					"slot_number": target_slot_num or 0,
 					"component_slot": target_slot_label or "",
 					"is_unassigned": 0,
 					"is_default": 0,
-					"rate": flt(it.standard_rate),
 					"qty": 1.0,
 					"side": "Both",
 					"is_catalog": 1,
 				}
+				if not hide_pricing:
+					catalog_entry["rate"] = flt(it.standard_rate)
+				items[it.name] = catalog_entry
 
 	if not items:
 		return []
 
 	item_codes = list(items.keys())
+	item_meta_fields = [
+		"name",
+		"item_name",
+		"part_source",
+		"part_condition",
+		"oem_part_number",
+		"revision",
+		"brand",
+		"warranty_period",
+		"stock_uom",
+	]
+	if not hide_pricing:
+		item_meta_fields.append("standard_rate")
 	item_meta_rows = frappe.get_list(
 		"Item",
 		filters={"name": ["in", item_codes]},
-		fields=[
-			"name",
-			"item_name",
-			"part_source",
-			"part_condition",
-			"oem_part_number",
-			"revision",
-			"brand",
-			"standard_rate",
-			"warranty_period",
-			"stock_uom",
-		],
+		fields=item_meta_fields,
 		limit_page_length=0,
 	)
 	item_meta_map = {row.name: row for row in item_meta_rows}
@@ -1177,8 +1199,10 @@ def get_component_alternates(
 			data["brand"] = it_doc.brand or ""
 			data["warranty_period"] = it_doc.warranty_period or "12 Months / 20,000 km"
 			data["stock_uom"] = it_doc.stock_uom or "Nos"
-			if data.get("rate") is None:
+			if not hide_pricing and data.get("rate") is None:
 				data["rate"] = flt(it_doc.standard_rate)
+		if hide_pricing:
+			data.pop("rate", None)
 
 		data["stock_qty"] = flt(stock_map.get(ic, 0.0))
 		bin_info = bin_stock_map.get(ic) or {}
@@ -1214,6 +1238,7 @@ def link_part_to_service_packages(
 	"""Link an item to multiple Service Packages as a compatible part.
 	The primary package receives slot_number (default 1); secondary packages get Unassigned (0).
 	"""
+	_reject_isolated_technician(_("Technicians cannot link parts to Service Packages."))
 	item_code = require_str(item_code, "Item Code")
 	component_slot = optional_str(component_slot, "Component Slot")
 	side = optional_str(side, "Side") or "Both"
@@ -1293,24 +1318,26 @@ def search_service_packages(
 
 	has_compat_filter = bool(model_filter or gen_filter or year_filter)
 	fetch_limit = max(resolved_limit * 4, 100) if has_compat_filter else resolved_limit
+	hide_pricing = _is_isolated_technician()
+	pkg_fields = [
+		"name",
+		"package_name",
+		"applicable_model",
+		"applicable_generation",
+		"applicable_year_from",
+		"applicable_year_to",
+		"correction_code",
+		"standard_labor_hours",
+		"is_symmetrical",
+		"is_flat_rate",
+		"tesla_manual_url",
+	]
+	if not hide_pricing:
+		pkg_fields.extend(["hourly_rate", "service_rate"])
 
 	packages = frappe.get_list(
 		"Service Package",
-		fields=[
-			"name",
-			"package_name",
-			"applicable_model",
-			"applicable_generation",
-			"applicable_year_from",
-			"applicable_year_to",
-			"correction_code",
-			"standard_labor_hours",
-			"hourly_rate",
-			"service_rate",
-			"is_symmetrical",
-			"is_flat_rate",
-			"tesla_manual_url",
-		],
+		fields=pkg_fields,
 		or_filters=or_filters,
 		limit=fetch_limit,
 		order_by="modified desc",
@@ -1356,6 +1383,9 @@ def search_service_packages(
 			manufactured_month=veh_month,
 		):
 			continue
+		if hide_pricing:
+			pkg.pop("hourly_rate", None)
+			pkg.pop("service_rate", None)
 		results.append(pkg)
 		if len(results) >= resolved_limit:
 			break
@@ -1374,6 +1404,12 @@ def quick_create_service_package(
 	is_flat_rate=0,
 ):
 	"""Fast creation of a Service Package directly from parts or service tooling."""
+	_reject_isolated_technician(_("Technicians cannot create or update Service Packages."))
+	if not (
+		frappe.has_permission("Service Package", "create")
+		or frappe.has_permission("Service Package", "write")
+	):
+		frappe.has_permission("Service Package", "create", throw=True)
 	pkg_name = require_str(package_name, "Service Package Name")
 	correction_code = optional_str(correction_code, "Correction Code")
 	applicable_model = optional_str(applicable_model, "Applicable Model")
@@ -1401,7 +1437,7 @@ def quick_create_service_package(
 	existing_name = _find_scoped_package()
 	if existing_name:
 		pkg = frappe.get_doc("Service Package", existing_name)
-		pkg.check_permission("read")
+		pkg.check_permission("write")
 		dirty = False
 		if target_model and not pkg.applicable_model:
 			pkg.applicable_model = target_model
@@ -1410,7 +1446,6 @@ def quick_create_service_package(
 			pkg.applicable_generation = target_gen
 			dirty = True
 		if dirty:
-			pkg.check_permission("write")
 			pkg.save()
 		return pkg.as_dict()
 
@@ -1433,5 +1468,5 @@ def quick_create_service_package(
 	except frappe.DuplicateEntryError:
 		fallback_name = _find_scoped_package() or pkg_name
 		pkg = frappe.get_doc("Service Package", fallback_name)
-		pkg.check_permission("read")
+		pkg.check_permission("write")
 	return pkg.as_dict()

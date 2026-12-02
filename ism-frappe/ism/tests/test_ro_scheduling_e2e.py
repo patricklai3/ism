@@ -882,3 +882,405 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 			pluck="name",
 		)
 		self.assertEqual(bay1_entries, [])
+
+	def test_allocate_schedule_entry_update_locks_and_refreshes_stale_row_both_auto_and_manual(self):
+		"""CH-1019: is_update locks via SELECT * FOR UPDATE on both auto-assign and manual paths and preserves live RO/lock."""
+		from unittest.mock import patch
+
+		import ism.api.scheduling as sched_api
+
+		if not self.tech1_id or not self.tech2_id:
+			self.skipTest("Techs not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=22)
+		self._set_ism_settings(enable_technician_capacity=1, holiday_list=None)
+
+		ro = self.create_test_repair_order(self.customer, self.vehicle)
+		se = self.create_test_schedule_entry(
+			repair_order=None,
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			service_bay=self.bay1,
+			assigned_technician=self.tech1_id,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		self.track(se)
+
+		orig_sql = frappe.db.sql
+		orig_get_doc = frappe.get_doc
+		for_update_queries = []
+
+		def _spy_sql(query, *args, **kwargs):
+			if isinstance(query, str) and "tabSchedule Entry" in query and "FOR UPDATE" in query:
+				for_update_queries.append(query)
+			return orig_sql(query, *args, **kwargs)
+
+		# Simulate stale pre-lock doc cache while DB has concurrently committed repair_order + assignment_locked=1
+		stale_doc = orig_get_doc("Schedule Entry", se.name)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se.name,
+			{
+				"repair_order": ro.name,
+				"assignment_locked": 1,
+				"assignment_mode": "Manual Override",
+				"assignment_reason": "Locked at check-in",
+			},
+			update_modified=False,
+		)
+
+		returned_stale = False
+
+		def _stale_get_doc(*args, **kwargs):
+			nonlocal returned_stale
+			if not returned_stale and len(args) == 2 and args[0] == "Schedule Entry" and args[1] == se.name:
+				returned_stale = True
+				return stale_doc
+			return orig_get_doc(*args, **kwargs)
+
+		# 1. Auto-assign update path (no assigned_technician passed): must lock, refresh, and preserve RO + locked tech
+		with (
+			patch.object(frappe.db, "sql", side_effect=_spy_sql),
+			patch.object(frappe, "get_doc", side_effect=_stale_get_doc),
+		):
+			res_auto = sched_api.allocate_schedule_entry(
+				schedule_entry_name=se.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="10:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+			)
+
+		self.assertEqual(res_auto.get("name"), se.name)
+		self.assertEqual(res_auto.get("assigned_technician"), self.tech1_id)
+		self.assertEqual(res_auto.get("assignment_locked"), 1)
+		self.assertTrue(
+			any("SELECT *" in q for q in for_update_queries),
+			f"Expected SELECT * FOR UPDATE on auto-assign update, got: {for_update_queries}",
+		)
+		db_after_auto = frappe.db.get_value(
+			"Schedule Entry",
+			se.name,
+			["repair_order", "assignment_locked", "assigned_technician"],
+			as_dict=True,
+		)
+		self.assertEqual(db_after_auto.repair_order, ro.name)
+		self.assertEqual(db_after_auto.assignment_locked, 1)
+		self.assertEqual(db_after_auto.assigned_technician, self.tech1_id)
+
+		# 2. Manual-override update path: must also acquire SELECT * FOR UPDATE and preserve committed RO
+		for_update_queries.clear()
+		with patch.object(frappe.db, "sql", side_effect=_spy_sql):
+			res_manual = sched_api.allocate_schedule_entry(
+				schedule_entry_name=se.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="11:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+				assigned_technician=self.tech2_id,
+			)
+
+		self.assertEqual(res_manual.get("name"), se.name)
+		self.assertEqual(res_manual.get("assigned_technician"), self.tech2_id)
+		self.assertEqual(res_manual.get("assignment_locked"), 1)
+		self.assertTrue(
+			any("SELECT *" in q for q in for_update_queries),
+			f"Expected SELECT * FOR UPDATE on manual-override update, got: {for_update_queries}",
+		)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "repair_order"), ro.name)
+
+	def test_allocate_schedule_entry_update_rejects_concurrent_terminal_status_and_ro_rebind(self):
+		"""CH-1019: locked row transitioning to Cancelled/Completed or bound to another RO raises ValidationError."""
+		import ism.api.scheduling as sched_api
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=24)
+		self._set_ism_settings(enable_technician_capacity=0, holiday_list=None)
+
+		ro_a = self.create_test_repair_order(self.customer, self.vehicle)
+		veh_b = self.create_test_vehicle(customer=self.customer)
+		ro_b = self.create_test_repair_order(self.customer, veh_b.name)
+
+		se = self.create_test_schedule_entry(
+			repair_order=ro_a.name,
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			service_bay=self.bay1,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		self.track(se)
+
+		# Conflicting RO rebind must raise ValidationError
+		with self.assertRaises(frappe.ValidationError):
+			sched_api.allocate_schedule_entry(
+				schedule_entry_name=se.name,
+				repair_order=ro_b.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="10:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+			)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "repair_order"), ro_a.name)
+
+		# Terminal status (Cancelled / Completed) must raise ValidationError and never resurrect to Scheduled
+		for terminal_status in ("Cancelled", "Completed"):
+			frappe.db.set_value("Schedule Entry", se.name, "status", terminal_status, update_modified=False)
+			with self.assertRaises(frappe.ValidationError):
+				sched_api.allocate_schedule_entry(
+					schedule_entry_name=se.name,
+					entry_type="Diagnostic",
+					scheduled_date=target_date,
+					scheduled_time="10:00:00",
+					estimated_duration=60,
+					service_bay=self.bay1,
+				)
+			self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "status"), terminal_status)
+
+	def test_allocate_schedule_entry_er_checkread_1020_retry_and_outer_write_guard(self):
+		"""CH-1019: ER_CHECKREAD (1020) retries once on zero-write tx and re-raises without rollback on dirty tx."""
+		from unittest.mock import patch
+
+		import ism.api.scheduling as sched_api
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=26)
+		self._set_ism_settings(enable_technician_capacity=0, holiday_list=None)
+
+		se = self.create_test_schedule_entry(
+			repair_order=None,
+			scheduled_date=target_date,
+			scheduled_time="09:00:00",
+			estimated_duration=60,
+			service_bay=self.bay1,
+			entry_type="Diagnostic",
+			status="Scheduled",
+		)
+		self.track(se)
+
+		orig_lock_row = sched_api._lock_schedule_entry_row
+		cb_cls = type(frappe.db.after_commit)
+
+		# Case 1: Clean read tx (transaction_writes == 0, no callbacks) -> rollback + cache clear + retry succeeds
+		call_count = 0
+
+		def _flaky_1020_once(name):
+			nonlocal call_count
+			call_count += 1
+			if call_count == 1:
+				raise frappe.QueryDeadlockError("1020: Record has changed since last read")
+			return orig_lock_row(name)
+
+		with (
+			patch.object(frappe.db, "transaction_writes", 0),
+			patch.object(frappe.db, "before_commit", cb_cls()),
+			patch.object(frappe.db, "after_commit", cb_cls()),
+			patch.object(frappe.db, "before_rollback", cb_cls()),
+			patch.object(frappe.db, "after_rollback", cb_cls()),
+			patch.object(sched_api, "_lock_schedule_entry_row", side_effect=_flaky_1020_once),
+			patch.object(frappe.db, "rollback") as rollback_spy,
+			patch.object(frappe, "clear_document_cache", wraps=frappe.clear_document_cache) as clear_spy,
+		):
+			res = sched_api.allocate_schedule_entry(
+				schedule_entry_name=se.name,
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="10:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+			)
+		self.assertEqual(res.get("name"), se.name)
+		self.assertEqual(call_count, 2)
+		self.assertEqual(rollback_spy.call_count, 1)
+		clear_spy.assert_any_call("Schedule Entry", se.name)
+
+		# Case 2: Outer uncommitted write (transaction_writes > 0) -> re-raises 1020 without rollback
+		frappe.db.set_value("Schedule Entry", se.name, "notes", "outer-uncommitted", update_modified=False)
+		self.assertGreater(frappe.db.transaction_writes, 0)
+		with (
+			patch.object(
+				sched_api,
+				"_lock_schedule_entry_row",
+				side_effect=frappe.QueryDeadlockError("1020: Record has changed since last read"),
+			),
+			patch.object(frappe.db, "rollback") as rollback_spy_dirty,
+		):
+			with self.assertRaises(frappe.QueryDeadlockError):
+				sched_api.allocate_schedule_entry(
+					schedule_entry_name=se.name,
+					entry_type="Diagnostic",
+					scheduled_date=target_date,
+					scheduled_time="11:00:00",
+					estimated_duration=60,
+					service_bay=self.bay1,
+				)
+			self.assertEqual(rollback_spy_dirty.call_count, 0)
+
+		# Case 3: Pending after_commit callback with zero writes -> re-raises 1020 without rollback
+		pending_cb = cb_cls()
+		pending_cb.add(lambda: None)
+		with (
+			patch.object(frappe.db, "transaction_writes", 0),
+			patch.object(frappe.db, "before_commit", cb_cls()),
+			patch.object(frappe.db, "after_commit", pending_cb),
+			patch.object(frappe.db, "before_rollback", cb_cls()),
+			patch.object(frappe.db, "after_rollback", cb_cls()),
+			patch.object(
+				sched_api,
+				"_lock_schedule_entry_row",
+				side_effect=frappe.QueryDeadlockError("1020: Record has changed since last read"),
+			),
+			patch.object(frappe.db, "rollback") as rollback_spy_cb,
+		):
+			with self.assertRaises(frappe.QueryDeadlockError):
+				sched_api.allocate_schedule_entry(
+					schedule_entry_name=se.name,
+					entry_type="Diagnostic",
+					scheduled_date=target_date,
+					scheduled_time="11:00:00",
+					estimated_duration=60,
+					service_bay=self.bay1,
+				)
+			self.assertEqual(rollback_spy_cb.call_count, 0)
+
+	def test_ch1060_technician_blocked_from_slot_search_endpoints(self):
+		"""CH-1060: ISM Technician cannot call get_available_slots or find_next_available_slot."""
+		from ism.api.scheduling import find_next_available_slot, get_available_slots
+
+		if not self.tech1_id or not self.tech2_id:
+			self.skipTest("Techs not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=28)
+		tech_email = f"ch1060_tech_{frappe.generate_hash(length=6)}@example.com"
+		u = frappe.get_doc({
+			"doctype": "User",
+			"email": tech_email,
+			"first_name": "ISM Technician",
+			"enabled": 1,
+			"send_welcome_email": 0,
+			"roles": [{"role": "ISM Technician"}],
+		})
+		u.insert(ignore_permissions=True)
+		self.track(u)
+
+		orig_user_id = frappe.db.get_value("Employee", self.tech1_id, "user_id")
+		frappe.db.set_value("Employee", self.tech1_id, "user_id", tech_email, update_modified=False)
+		orig_session_user = frappe.session.user
+		try:
+			frappe.set_user(tech_email)
+			with self.assertRaises(frappe.PermissionError):
+				get_available_slots(date=target_date, duration_minutes=60, include_all=1)
+			with self.assertRaises(frappe.PermissionError):
+				get_available_slots(
+					date=target_date,
+					duration_minutes=60,
+					technician=self.tech2_id,
+					include_all=1,
+				)
+			with self.assertRaises(frappe.PermissionError):
+				get_available_slots(
+					date=target_date,
+					duration_minutes=60,
+					assigned_technician=self.tech2_id,
+					include_all=1,
+				)
+			with self.assertRaises(frappe.PermissionError):
+				find_next_available_slot(from_date=target_date, duration_minutes=60)
+			with self.assertRaises(frappe.PermissionError):
+				find_next_available_slot(
+					from_date=target_date,
+					duration_minutes=60,
+					technician=self.tech2_id,
+				)
+			with self.assertRaises(frappe.PermissionError):
+				find_next_available_slot(
+					from_date=target_date,
+					duration_minutes=60,
+					assigned_technician=self.tech2_id,
+				)
+		finally:
+			frappe.set_user(orig_session_user)
+			frappe.db.set_value("Employee", self.tech1_id, "user_id", orig_user_id, update_modified=False)
+
+	def test_ch1061_off_shift_technician_overlap_still_blocks_and_warns(self):
+		"""CH-1061: off-shift technician with overlapping booking returns overlap+off_shift and blocks double-booking."""
+		from unittest.mock import patch
+
+		import ism.api.scheduling as sched_api
+		import ism.api.technician_availability as tech_avail
+
+		if not self.tech1_id:
+			self.skipTest("Tech 1 not available")
+
+		target_date, _ = self._next_future_weekday_pair(offset_days=30)
+		self._set_ism_settings(enable_technician_capacity=0, holiday_list=None)
+
+		with patch.object(tech_avail, "get_technician_shift_window", return_value=None):
+			# 1. Off-shift with no existing booking -> backward-compatible reason='off_shift'
+			empty_check = tech_avail._check_technician_availability(
+				employee=self.tech1_id,
+				date=target_date,
+				start_time="09:00:00",
+				duration_minutes=60,
+			)
+			self.assertFalse(empty_check["is_available"])
+			self.assertEqual(empty_check["reason"], "off_shift")
+			self.assertTrue(empty_check["off_shift"])
+			self.assertEqual(empty_check["conflicts"], [])
+
+			# 2. Existing booking for off-shift technician -> reason='overlap', off_shift=True, conflicts populated
+			se_existing = self.create_test_schedule_entry(
+				repair_order=None,
+				scheduled_date=target_date,
+				scheduled_time="09:00:00",
+				estimated_duration=60,
+				service_bay=self.bay1,
+				assigned_technician=self.tech1_id,
+				entry_type="Diagnostic",
+				status="Scheduled",
+			)
+			self.track(se_existing)
+
+			overlap_check = tech_avail._check_technician_availability(
+				employee=self.tech1_id,
+				date=target_date,
+				start_time="09:00:00",
+				duration_minutes=60,
+			)
+			self.assertFalse(overlap_check["is_available"])
+			self.assertEqual(overlap_check["reason"], "overlap")
+			self.assertTrue(overlap_check["off_shift"])
+			self.assertEqual([c["name"] for c in overlap_check["conflicts"]], [se_existing.name])
+
+			# 3. allocate_schedule_entry blocks double-booking AND includes off-shift warning
+			res = sched_api.allocate_schedule_entry(
+				entry_type="Diagnostic",
+				scheduled_date=target_date,
+				scheduled_time="09:00:00",
+				estimated_duration=60,
+				service_bay=self.bay2,
+				assigned_technician=self.tech1_id,
+				allow_technician_overlap=0,
+			)
+			self.assertTrue(res.get("conflict"))
+			self.assertEqual(res.get("conflict_type"), "technician_conflict")
+			self.assertEqual([c["name"] for c in (res.get("conflicting_entries") or [])], [se_existing.name])
+			self.assertTrue(
+				any("weekly shift" in w for w in (res.get("warnings") or [])),
+				f"Expected off-shift warning in conflict feedback, got: {res}",
+			)
+			# Ensure no second entry was created on bay2
+			bay2_entries = frappe.get_all(
+				"Schedule Entry",
+				filters={
+					"scheduled_date": target_date,
+					"service_bay": self.bay2,
+					"assigned_technician": self.tech1_id,
+				},
+				pluck="name",
+			)
+			self.assertEqual(bay2_entries, [])

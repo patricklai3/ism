@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -229,36 +230,87 @@ def enforce_comms_context_firewall(
 			raise ContextFirewallError(violations)
 
 
+def _parse_finite_float(val: Any) -> float | None:
+	"""Parse a non-boolean finite float, returning None on invalid or non-finite input."""
+	if val is None or isinstance(val, bool):
+		return None
+	try:
+		parsed = float(val)
+	except (TypeError, ValueError):
+		return None
+	if not math.isfinite(parsed):
+		return None
+	return parsed
+
+
+def _estimate_checkout_payments_cad(raw_payments: Any) -> float | None:
+	"""Sum split-tender CAD amounts from ``checkout --payments`` JSON array."""
+	if isinstance(raw_payments, list):
+		payments: Any = raw_payments
+	else:
+		try:
+			payments = _parse_json_opt(raw_payments, expected_type=list)
+		except (OSError, ValueError, TypeError, json.JSONDecodeError):
+			return None
+	if not isinstance(payments, list) or not payments:
+		return None
+	total = 0.0
+	for entry in payments:
+		if not isinstance(entry, Mapping):
+			return None
+		amt = _parse_finite_float(entry.get("amount"))
+		if amt is None or amt < 0:
+			return None
+		total += amt
+		if not math.isfinite(total):
+			return None
+	return total
+
+
 def _estimate_command_cad_amount(ns: argparse.Namespace) -> float | None:
 	"""Extract an explicit CAD dollar total from procure / deposit / pay-purchase / checkout args."""
 	cmd = str(getattr(ns, "command", "") or "").strip()
-	if cmd in ("deposit",):
-		val = getattr(ns, "amount", None)
-		return float(val) if val is not None else None
-	if cmd in ("pay-purchase", "checkout"):
-		val = getattr(ns, "paid_amount", None)
-		return float(val) if val is not None else None
+	if cmd == "deposit":
+		amt = _parse_finite_float(getattr(ns, "amount", None))
+		return amt if amt is not None and amt >= 0 else None
+	if cmd == "pay-purchase":
+		amt = _parse_finite_float(getattr(ns, "paid_amount", None))
+		return amt if amt is not None and amt >= 0 else None
+	if cmd == "checkout":
+		raw_payments = getattr(ns, "payments", None)
+		if raw_payments is not None and (isinstance(raw_payments, list) or str(raw_payments).strip()):
+			return _estimate_checkout_payments_cad(raw_payments)
+		amt = _parse_finite_float(getattr(ns, "paid_amount", None))
+		return amt if amt is not None and amt >= 0 else None
 	if cmd == "procure":
 		raw_parts = getattr(ns, "parts_json", None)
 		if not raw_parts:
 			return None
-		try:
-			parts = _parse_json_opt(raw_parts, expected_type=list)
-		except (OSError, ValueError, json.JSONDecodeError):
-			return None
-		if not isinstance(parts, list):
+		if isinstance(raw_parts, list):
+			parts: Any = raw_parts
+		else:
+			try:
+				parts = _parse_json_opt(raw_parts, expected_type=list)
+			except (OSError, ValueError, TypeError, json.JSONDecodeError):
+				return None
+		if not isinstance(parts, list) or not parts:
 			return None
 		total = 0.0
-		saw_cost = False
 		for row in parts:
 			if not isinstance(row, Mapping):
-				continue
-			qty = float(row.get("qty") or 1)
-			unit = row.get("unit_cost") if row.get("unit_cost") is not None else row.get("rate")
-			if unit is not None:
-				total += qty * float(unit)
-				saw_cost = True
-		return total if saw_cost else None
+				return None
+			raw_qty = row.get("qty")
+			qty = 1.0 if raw_qty is None else _parse_finite_float(raw_qty)
+			if qty is None or qty < 0:
+				return None
+			raw_unit = row.get("unit_cost") if row.get("unit_cost") is not None else row.get("rate")
+			unit = _parse_finite_float(raw_unit)
+			if unit is None or unit < 0:
+				return None
+			total += qty * unit
+			if not math.isfinite(total):
+				return None
+		return total
 	return None
 
 
@@ -298,21 +350,53 @@ def evaluate_autonomy_gate(
 	if cmd == "procure":
 		max_po = thresholds.get("max_auto_po_cad")
 		if max_po is not None:
+			max_po_val = _parse_finite_float(max_po)
 			amt = _estimate_command_cad_amount(ns)
-			if amt is not None and amt > float(max_po):
+			if max_po_val is None or amt is None:
 				return (
 					False,
-					f"Procurement total CAD ${amt:.2f} exceeds max_auto_po_cad (${float(max_po):.2f}).",
+					"Procurement total CAD could not be deterministically verified against max_auto_po_cad; requires Paperclip Board approval.",
 				)
+			if amt > max_po_val:
+				return (
+					False,
+					f"Procurement total CAD ${amt:.2f} exceeds max_auto_po_cad (${max_po_val:.2f}).",
+				)
+
+		has_procure_payment = (
+			bool(str(getattr(ns, "payment_method", "") or "").strip())
+			or getattr(ns, "paid_amount", None) is not None
+		)
+		if has_procure_payment:
+			max_pay = thresholds.get("max_auto_payment_cad")
+			if max_pay is not None:
+				max_pay_val = _parse_finite_float(max_pay)
+				paid_amt = _parse_finite_float(getattr(ns, "paid_amount", None))
+				if max_pay_val is None or paid_amt is None or paid_amt < 0:
+					return (
+						False,
+						"Procurement payment total CAD could not be deterministically verified against max_auto_payment_cad; requires Paperclip Board approval.",
+					)
+				if paid_amt > max_pay_val:
+					return (
+						False,
+						f"Payment total CAD ${paid_amt:.2f} exceeds max_auto_payment_cad (${max_pay_val:.2f}).",
+					)
 
 	if cmd in ("deposit", "pay-purchase", "checkout"):
 		max_pay = thresholds.get("max_auto_payment_cad")
 		if max_pay is not None:
+			max_pay_val = _parse_finite_float(max_pay)
 			amt = _estimate_command_cad_amount(ns)
-			if amt is not None and amt > float(max_pay):
+			if max_pay_val is None or amt is None:
 				return (
 					False,
-					f"Payment total CAD ${amt:.2f} exceeds max_auto_payment_cad (${float(max_pay):.2f}).",
+					f"Payment total CAD for '{cmd}' could not be deterministically verified against max_auto_payment_cad; requires Paperclip Board approval.",
+				)
+			if amt > max_pay_val:
+				return (
+					False,
+					f"Payment total CAD ${amt:.2f} exceeds max_auto_payment_cad (${max_pay_val:.2f}).",
 				)
 
 	return (True, None)

@@ -11,7 +11,61 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
+from ism.permissions import (
+	_ACTION_ITEM_PERM_FIELDS,
+	_has_linked_action_card,
+	_has_manager_only_action_item_fields,
+	_is_ro_terminal_for_tech_write,
+	is_manager_or_advisor,
+	is_technician_scoped_user,
+)
+
 _VALID_SOURCES = ("Manual", "Agent", "Board AI")
+
+
+def _assert_can_mutate_action_item(doc: Document) -> None:
+	"""Enforce manager/advisor gating on updates to linked, non-Manual, or board-linked Action Items."""
+	if getattr(getattr(doc, "flags", None), "ignore_permissions", False):
+		return
+	if frappe.session.user == "Administrator" or is_manager_or_advisor():
+		return
+
+	def _is_restricted_state(getter: Any) -> bool:
+		if str(getter("reference_doctype") or "").strip() or str(getter("reference_name") or "").strip():
+			return True
+		return _has_manager_only_action_item_fields(
+			source=getter("source"),
+			board_event=getter("board_event"),
+			snoozed_until=getter("snoozed_until"),
+			action_payload_json=getter("action_payload_json"),
+			clearing_condition_type=getter("clearing_condition_type"),
+			clearing_condition_json=getter("clearing_condition_json"),
+		)
+
+	if _is_restricted_state(lambda field: getattr(doc, field, None)):
+		frappe.throw(
+			_("Only ISM Service Advisors or Managers can modify linked or system-managed Action Items."),
+			frappe.PermissionError,
+		)
+
+	doc_name = getattr(doc, "name", None)
+	if doc_name and not (callable(getattr(doc, "is_new", None)) and doc.is_new()):
+		db_row = frappe.db.get_value(
+			"Shop Action Item",
+			doc_name,
+			_ACTION_ITEM_PERM_FIELDS,
+			as_dict=True,
+		)
+		if db_row and _is_restricted_state(db_row.get):
+			frappe.throw(
+				_("Only ISM Service Advisors or Managers can modify linked or system-managed Action Items."),
+				frappe.PermissionError,
+			)
+		if _has_linked_action_card(doc_name):
+			frappe.throw(
+				_("Only ISM Service Advisors or Managers can modify Action Items linked to Board Action Cards."),
+				frappe.PermissionError,
+			)
 
 
 def _normalize_json_field(value: Any, field_label: str) -> str | None:
@@ -33,6 +87,9 @@ def _normalize_json_field(value: Any, field_label: str) -> str | None:
 
 class ShopActionItem(Document):
 	def validate(self) -> None:
+		if not self.is_new() and not getattr(self.flags, "ignore_permissions", False):
+			_assert_can_mutate_action_item(self)
+
 		if self.status in ("Resolved", "Dismissed"):
 			if not self.resolved_by:
 				self.resolved_by = frappe.session.user
@@ -63,6 +120,7 @@ class ShopActionItem(Document):
 	@frappe.whitelist(methods=["POST"])
 	def resolve(self, resolution_notes: str | None = None) -> dict[str, Any]:
 		self.check_permission("write")
+		_assert_can_mutate_action_item(self)
 		if resolution_notes is not None and not isinstance(resolution_notes, str):
 			frappe.throw(_("Resolution Notes must be a string."), frappe.ValidationError)
 		if self.status == "Resolved":
@@ -92,6 +150,7 @@ class ShopActionItem(Document):
 	@frappe.whitelist(methods=["POST"])
 	def dismiss(self, reason: str | None = None) -> dict[str, Any]:
 		self.check_permission("write")
+		_assert_can_mutate_action_item(self)
 		if reason is not None and not isinstance(reason, str):
 			frappe.throw(_("Reason must be a string."), frappe.ValidationError)
 		if self.status == "Dismissed":
@@ -211,6 +270,31 @@ def create_shop_action_item(
 	clean_item_code = item_code.strip() if isinstance(item_code, str) and item_code.strip() else None
 	clean_details = details.strip() if isinstance(details, str) and details.strip() else None
 
+	is_mgr = is_manager_or_advisor()
+	if not is_mgr:
+		if _has_manager_only_action_item_fields(
+			source=clean_source,
+			board_event=clean_board_event,
+			snoozed_until=snoozed_until,
+			action_payload_json=clean_action_payload,
+			clearing_condition_type=clean_clearing_type,
+			clearing_condition_json=clean_clearing_json,
+		):
+			frappe.throw(
+				_("Only ISM Service Advisors or Managers can set system-managed Action Item fields."),
+				frappe.PermissionError,
+			)
+		if (
+			ref_dt == "Repair Order"
+			and ref_name
+			and is_technician_scoped_user()
+			and _is_ro_terminal_for_tech_write(ref_name)
+		):
+			frappe.throw(
+				_("Cannot create Action Items on a terminal Repair Order."),
+				frappe.PermissionError,
+			)
+
 	if clean_dedup_key:
 		existing_name = frappe.db.get_value(
 			"Shop Action Item",
@@ -219,7 +303,18 @@ def create_shop_action_item(
 		)
 		if existing_name:
 			doc = frappe.get_doc("Shop Action Item", existing_name)
+			if doc.reference_doctype and doc.reference_name:
+				frappe.has_permission(doc.reference_doctype, "read", doc=doc.reference_name, throw=True)
 			doc.check_permission("write")
+			_assert_can_mutate_action_item(doc)
+			if not is_mgr and (
+				(ref_dt or None) != (doc.reference_doctype or None)
+				or (ref_name or None) != (doc.reference_name or None)
+			):
+				frappe.throw(
+					_("Only ISM Service Advisors or Managers can change an Action Item reference."),
+					frappe.PermissionError,
+				)
 			doc.title = clean_title
 			doc.category = clean_category
 			doc.priority = clean_priority
@@ -290,6 +385,7 @@ def resolve_action_item(
 		frappe.throw(_("Action Item {0} not found").format(name), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Shop Action Item", name)
 	doc.check_permission("write")
+	_assert_can_mutate_action_item(doc)
 	if status.strip() == "Dismissed":
 		return doc.dismiss(reason=resolution_notes)
 	return doc.resolve(resolution_notes=resolution_notes)
@@ -312,4 +408,5 @@ def dismiss_action_item(
 		frappe.throw(_("Action Item {0} not found").format(name), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Shop Action Item", name)
 	doc.check_permission("write")
+	_assert_can_mutate_action_item(doc)
 	return doc.dismiss(reason=reason)

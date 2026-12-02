@@ -29,13 +29,13 @@ from ism.api.technician_availability import (
 	get_active_technicians,
 	get_daily_technician_overview,
 )
-from ism.api.agent_assignment import detect_leave_conflicts_for_entries
+from ism.api.agent_assignment import _resolve_rebalance_profiles, detect_leave_conflicts_for_entries
 from ism.permissions import require_manager_or_advisor
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, load_bay_tags_map
 from ism.scheduling.entry_queries import build_holiday_checker
 from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_duration
 from ism.scheduling.shifts import fetch_leaves_with_period
-from ism.scheduling.skills import load_active_technician_profiles
+from ism.scheduling.skills import load_active_technician_employee_ids, load_active_technician_profiles
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
 
 _ACTIVE_RO_STATUSES: Tuple[str, ...] = (
@@ -116,10 +116,29 @@ def _load_ism_monitoring_settings() -> Dict[str, Any]:
 	}
 
 
+def _iter_part_demand(
+	req_map: dict[str | tuple[str | None, str], float],
+	default_wh: str | None,
+) -> dict[tuple[str | None, str], float]:
+	"""Normalize per-RO part demand keys to `(effective_warehouse, item_code)` tuples."""
+	resolved: dict[tuple[str | None, str], float] = {}
+	for raw_key, qty in req_map.items():
+		if isinstance(raw_key, tuple):
+			part_wh, code = raw_key
+			wh = (str(part_wh).strip() or None) if part_wh is not None else None
+			eff_wh = wh or default_wh
+		else:
+			code = raw_key
+			eff_wh = default_wh
+		if code:
+			resolved[(eff_wh, code)] = resolved.get((eff_wh, code), 0.0) + flt(qty)
+	return resolved
+
+
 def _compute_batch_parts_summaries(
-	active_ros: List[Dict[str, Any]],
-	ro_required_parts: Dict[str, Dict[str, float]],
-) -> Dict[str, Dict[str, Any]]:
+	active_ros: list[dict[str, Any]],
+	ro_required_parts: dict[str, dict[str | tuple[str | None, str], float]],
+) -> dict[str, dict[str, Any]]:
 	"""Compute FIFO stock availability and open PO coverage for active approved ROs in batch."""
 	active_ro_names = {r["name"] for r in active_ros}
 	fifo_ros_raw = frappe.get_all(
@@ -169,42 +188,63 @@ def _compute_batch_parts_summaries(
 					continue
 				code = p.get("item_code")
 				if code and isinstance(code, str):
-					req_map[code] = req_map.get(code, 0.0) + flt(p.get("qty", 1.0))
+					part_wh = str(p.get("warehouse") or "").strip() or None
+					req_key = (part_wh, code)
+					req_map[req_key] = req_map.get(req_key, 0.0) + flt(p.get("qty", 1.0))
 
-	all_codes: List[str] = list(
+	all_codes: list[str] = list(
 		dict.fromkeys(
-			code
+			raw_key[1] if isinstance(raw_key, tuple) else raw_key
 			for req_map in ro_required_parts.values()
-			for code in req_map
+			for raw_key in req_map
+			if (raw_key[1] if isinstance(raw_key, tuple) else raw_key)
 		)
 	)
-	stock_item_meta: Dict[str, str] = {}
+	stock_item_meta: dict[str, str] = {}
 	if all_codes:
+		item_fields = ["name", "item_name"]
+		if frappe.db.has_column("Item", "part_source"):
+			item_fields.append("part_source")
 		for row in frappe.get_all(
 			"Item",
 			filters={"name": ["in", all_codes], "is_stock_item": 1},
-			fields=["name", "item_name"],
+			fields=item_fields,
+			limit_page_length=0,
 		):
+			if str(row.get("part_source") or "").strip() == "Customer Supplied":
+				continue
 			stock_item_meta[row["name"]] = row.get("item_name") or row["name"]
 
 	valid_codes = sorted(stock_item_meta.keys())
-	wh_by_company: Dict[str, Optional[str]] = {}
-	actual_by_wh: Dict[Optional[str], Dict[str, float]] = {}
+	wh_by_company: dict[str, str | None] = {}
+	actual_by_wh: dict[str | None, dict[str, float]] = {}
 
-	def _warehouse_for(company: Optional[str]) -> Optional[str]:
+	def _warehouse_for(company: str | None) -> str | None:
 		key = company or ""
 		if key not in wh_by_company:
 			wh_by_company[key] = _resolve_default_warehouse(company)
 		return wh_by_company[key]
 
 	if valid_codes:
+		warehouses_to_query: list[str | None] = []
+		seen_wh: set[str | None] = set()
 		for comp in {r.get("company") for r in active_ros + fifo_ros}:
 			wh = _warehouse_for(comp)
-			if wh not in actual_by_wh:
-				actual_by_wh[wh] = {
-					k: flt(v)
-					for k, v in _get_items_stock_qty_map(valid_codes, warehouse=wh).items()
-				}
+			if wh not in seen_wh:
+				seen_wh.add(wh)
+				warehouses_to_query.append(wh)
+		for req_map in ro_required_parts.values():
+			for raw_key in req_map:
+				if isinstance(raw_key, tuple) and raw_key[0]:
+					wh = str(raw_key[0]).strip() or None
+					if wh and wh not in seen_wh:
+						seen_wh.add(wh)
+						warehouses_to_query.append(wh)
+		for wh in warehouses_to_query:
+			actual_by_wh[wh] = {
+				k: flt(v)
+				for k, v in _get_items_stock_qty_map(valid_codes, warehouse=wh).items()
+			}
 
 	# Batch-fetch open unreceived Purchase Order quantities linked to active ROs.
 	open_po_qty_map: Dict[Tuple[str, str], float] = {}
@@ -238,32 +278,37 @@ def _compute_batch_parts_summaries(
 					open_po_qty_map[key] = open_po_qty_map.get(key, 0.0) + rem
 
 	# Walk approved ROs in strict FIFO order, deducting stock commitments per warehouse.
-	remaining_stock_by_wh: Dict[Optional[str], Dict[str, float]] = {
+	remaining_stock_by_wh: dict[str | None, dict[str, float]] = {
 		wh: dict(stock_map) for wh, stock_map in actual_by_wh.items()
 	}
-	fifo_available_by_ro: Dict[str, Dict[str, float]] = {}
+	fifo_available_by_ro: dict[str, dict[tuple[str | None, str], float]] = {}
 
 	for cro in fifo_ros:
 		ro_id = cro["name"]
-		wh = _warehouse_for(cro.get("company"))
-		wh_stock = remaining_stock_by_wh.setdefault(wh, {})
-		req_map = ro_required_parts.get(ro_id, {})
-		ro_avail: Dict[str, float] = {}
-		for code, req_qty in req_map.items():
+		default_wh = _warehouse_for(cro.get("company"))
+		resolved_reqs = _iter_part_demand(ro_required_parts.get(ro_id, {}), default_wh)
+		ro_avail: dict[tuple[str | None, str], float] = {}
+		for (eff_wh, code), req_qty in resolved_reqs.items():
 			if code not in stock_item_meta:
 				continue
+			wh_stock = remaining_stock_by_wh.setdefault(eff_wh, {})
 			avail_now = max(0.0, flt(wh_stock.get(code, 0.0)))
-			ro_avail[code] = avail_now
+			ro_avail[(eff_wh, code)] = avail_now
 			wh_stock[code] = max(0.0, avail_now - flt(req_qty))
 		if ro_id in active_ro_names:
 			fifo_available_by_ro[ro_id] = ro_avail
 
-	summaries: Dict[str, Dict[str, Any]] = {}
+	summaries: dict[str, dict[str, Any]] = {}
 	for ro in active_ros:
 		ro_id = ro["name"]
 		is_approved = ro.get("approval_status") in _APPROVED_RO_STATES
-		req_map = ro_required_parts.get(ro_id, {})
-		stock_reqs = {code: flt(qty) for code, qty in req_map.items() if code in stock_item_meta and flt(qty) > 0}
+		default_wh = _warehouse_for(ro.get("company"))
+		resolved_reqs = _iter_part_demand(ro_required_parts.get(ro_id, {}), default_wh)
+		stock_reqs = {
+			(eff_wh, code): flt(qty)
+			for (eff_wh, code), qty in resolved_reqs.items()
+			if code in stock_item_meta and flt(qty) > 0
+		}
 		if not is_approved or not stock_reqs or ro_id in stock_issued_ro_names:
 			summaries[ro_id] = {
 				"required_count": len(stock_reqs),
@@ -274,20 +319,26 @@ def _compute_batch_parts_summaries(
 			}
 			continue
 
-		wh = _warehouse_for(ro.get("company"))
 		ro_avail_map = fifo_available_by_ro.get(ro_id, {})
-		deficit_items: List[Dict[str, Any]] = []
+		deficit_items: list[dict[str, Any]] = []
 		has_stock_deficit = False
 		has_uncovered_deficit = False
+		remaining_po_by_code: dict[str, float] = {}
 
-		for code, req_qty in sorted(stock_reqs.items()):
+		for (eff_wh, code), req_qty in sorted(
+			stock_reqs.items(), key=lambda item: (item[0][1], item[0][0] or "")
+		):
 			if ro_id in fifo_available_by_ro:
-				avail_qty = flt(ro_avail_map.get(code, 0.0))
+				avail_qty = flt(ro_avail_map.get((eff_wh, code), 0.0))
 			else:
-				avail_qty = max(0.0, flt(remaining_stock_by_wh.get(wh, {}).get(code, 0.0)))
-			open_po_qty = flt(open_po_qty_map.get((ro_id, code), 0.0))
+				avail_qty = max(0.0, flt(remaining_stock_by_wh.get(eff_wh, {}).get(code, 0.0)))
+			if code not in remaining_po_by_code:
+				remaining_po_by_code[code] = flt(open_po_qty_map.get((ro_id, code), 0.0))
+			open_po_qty = remaining_po_by_code[code]
 			shortfall = max(0.0, req_qty - avail_qty)
 			uncovered = max(0.0, shortfall - open_po_qty)
+			if shortfall > 0:
+				remaining_po_by_code[code] = max(0.0, open_po_qty - shortfall)
 			if shortfall > 1e-6:
 				has_stock_deficit = True
 				if uncovered > 1e-6:
@@ -295,6 +346,7 @@ def _compute_batch_parts_summaries(
 				deficit_items.append({
 					"item_code": code,
 					"item_name": stock_item_meta.get(code, code),
+					"warehouse": eff_wh,
 					"required_qty": round(req_qty, 3),
 					"available_qty": round(avail_qty, 3),
 					"open_po_qty": round(open_po_qty, 3),
@@ -435,8 +487,12 @@ def get_cockpit_snapshot(
 			*carryover_entries,
 			*(e for e in raw_entries if e.get("assigned_technician")),
 		]
-		if conflict_entries and raw_profiles:
-			emp_ids = sorted(raw_profiles.keys())
+		conflict_profiles = raw_profiles
+		if conflict_entries and not conflict_profiles:
+			active_emp_ids = load_active_technician_employee_ids(settings=settings)
+			conflict_profiles, _using_fallback = _resolve_rebalance_profiles(active_emp_ids)
+		if conflict_entries and conflict_profiles:
+			emp_ids = sorted(conflict_profiles.keys())
 			min_conflict_date = min(
 				[target_date]
 				+ [str(e.get("scheduled_date")) for e in conflict_entries if e.get("scheduled_date")]
@@ -454,7 +510,7 @@ def get_cockpit_snapshot(
 				is_holiday_fn = build_holiday_checker(settings.get("holiday_list"), min_conflict_date)
 				leave_conflicts = detect_leave_conflicts_for_entries(
 					conflict_entries,
-					profiles=raw_profiles,
+					profiles=conflict_profiles,
 					leaves_by_emp=leaves_by_emp,
 					settings=settings,
 					is_holiday_fn=is_holiday_fn,
@@ -513,7 +569,7 @@ def get_cockpit_snapshot(
 		}
 		for name in active_ro_names
 	}
-	ro_required_parts: Dict[str, Dict[str, float]] = {}
+	ro_required_parts: dict[str, dict[tuple[str | None, str], float]] = {}
 
 	if active_ro_names:
 		has_se_col = frappe.db.has_column("Repair Order Service", "schedule_entry")
@@ -563,7 +619,9 @@ def get_cockpit_snapshot(
 						continue
 					code = p.get("item_code")
 					if code and isinstance(code, str):
-						req_map[code] = req_map.get(code, 0.0) + flt(p.get("qty", 1.0))
+						part_wh = str(p.get("warehouse") or "").strip() or None
+						req_key = (part_wh, code)
+						req_map[req_key] = req_map.get(req_key, 0.0) + flt(p.get("qty", 1.0))
 
 		for ro_id, meta in ro_services_meta.items():
 			approved_frts = meta.pop("_approved_frts", [])

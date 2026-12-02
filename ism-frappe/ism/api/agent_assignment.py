@@ -269,22 +269,33 @@ def detect_leave_conflicts_for_entries(
 			seg_date = seg.get("date")
 			if not seg_date:
 				continue
+			seg_leaves: list[dict[str, Any]] = []
+			for lv in emp_leaves:
+				f_str = normalize_date(lv.get("from_date")) or str(lv.get("from_date") or "")
+				t_str = normalize_date(lv.get("to_date")) or str(lv.get("to_date") or "")
+				if f_str and t_str and f_str <= seg_date <= t_str:
+					seg_leaves.append(lv)
+			if not seg_leaves:
+				continue
 			raw_shift = get_technician_shift_window(profile, seg_date, settings=settings)
-			eff_shift = apply_leave_to_shift_window(raw_shift, emp_leaves, seg_date)
-			if not is_interval_within_shift(
-				to_timedelta(seg["start_time"]),
-				to_timedelta(seg["end_time"]),
-				eff_shift,
-			):
-				if seg_date not in conflict_dates:
-					conflict_dates.append(seg_date)
-				for lv in emp_leaves:
-					f_str = normalize_date(lv.get("from_date")) or str(lv.get("from_date") or "")
-					t_str = normalize_date(lv.get("to_date")) or str(lv.get("to_date") or "")
-					if f_str <= seg_date <= t_str:
-						lv_name = str(lv.get("name") or "").strip()
-						if lv_name and lv_name not in leave_names:
-							leave_names.append(lv_name)
+			eff_shift = apply_leave_to_shift_window(raw_shift, seg_leaves, seg_date)
+			if eff_shift == raw_shift:
+				continue
+			seg_start = to_timedelta(seg["start_time"])
+			seg_end = to_timedelta(seg["end_time"])
+			if is_interval_within_shift(seg_start, seg_end, eff_shift):
+				continue
+			if eff_shift is not None and raw_shift is not None:
+				hit_am = eff_shift["start"] > raw_shift["start"] and seg_start < eff_shift["start"]
+				hit_pm = eff_shift["end"] < raw_shift["end"] and seg_end > eff_shift["end"]
+				if not (hit_am or hit_pm):
+					continue
+			if seg_date not in conflict_dates:
+				conflict_dates.append(seg_date)
+			for lv in seg_leaves:
+				lv_name = str(lv.get("name") or "").strip()
+				if lv_name and lv_name not in leave_names:
+					leave_names.append(lv_name)
 
 		if conflict_dates:
 			conflicts.append(
@@ -449,6 +460,36 @@ def get_rebalance_inputs(
 	target_ro_names: list[str] = []
 	window_entries_out: list[dict[str, Any]] = []
 
+	def _serialize_window_entry(
+		row: dict[str, Any],
+		sched_str: str,
+		comp_str: str | None,
+		reqs: list[list[Any]],
+		frt_hours: float,
+	) -> dict[str, Any]:
+		return {
+			"name": str(row["name"]),
+			"repair_order": row.get("repair_order") or None,
+			"entry_type": row.get("entry_type") or "",
+			"service_bay": row.get("service_bay") or None,
+			"assigned_technician": row.get("assigned_technician") or None,
+			"scheduled_date": sched_str,
+			"scheduled_time": _fmt_time(row.get("scheduled_time")) or "08:00:00",
+			"estimated_duration": max(1, cint(row.get("estimated_duration") or 60)),
+			"completion_date": comp_str or sched_str,
+			"completion_time": _fmt_time(row.get("completion_time")),
+			"status": (row.get("status") or "").strip(),
+			"waiter_preference": (row.get("waiter_preference") or "Drop-Off").strip() or "Drop-Off",
+			"assignment_locked": cint(row.get("assignment_locked") or 0),
+			"assignment_mode": (row.get("assignment_mode") or "Auto").strip() or "Auto",
+			"assignment_reason": row.get("assignment_reason") or "",
+			"is_comeback": cint(row.get("is_comeback") or 0),
+			"required_skills": reqs,
+			"frt_hours": frt_hours,
+			"creation": _fmt_dt(row.get("creation")),
+			"modified": _fmt_dt(row.get("modified")),
+		}
+
 	for row in window_rows:
 		se_name = str(row["name"])
 		sched_str = normalize_date(row.get("scheduled_date")) or str(row.get("scheduled_date") or "")
@@ -482,29 +523,34 @@ def get_rebalance_inputs(
 				target_ro_names.append(ro_name)
 
 		window_entries_out.append(
-			{
-				"name": se_name,
-				"repair_order": row.get("repair_order") or None,
-				"entry_type": row.get("entry_type") or "",
-				"service_bay": row.get("service_bay") or None,
-				"assigned_technician": row.get("assigned_technician") or None,
-				"scheduled_date": sched_str,
-				"scheduled_time": _fmt_time(row.get("scheduled_time")) or "08:00:00",
-				"estimated_duration": max(1, cint(row.get("estimated_duration") or 60)),
-				"completion_date": comp_str or sched_str,
-				"completion_time": _fmt_time(row.get("completion_time")),
-				"status": (row.get("status") or "").strip(),
-				"waiter_preference": (row.get("waiter_preference") or "Drop-Off").strip() or "Drop-Off",
-				"assignment_locked": cint(row.get("assignment_locked") or 0),
-				"assignment_mode": (row.get("assignment_mode") or "Auto").strip() or "Auto",
-				"assignment_reason": row.get("assignment_reason") or "",
-				"is_comeback": cint(row.get("is_comeback") or 0),
-				"required_skills": reqs,
-				"frt_hours": flt(frt_map.get(se_name, 0.0)),
-				"creation": _fmt_dt(row.get("creation")),
-				"modified": _fmt_dt(row.get("modified")),
-			}
+			_serialize_window_entry(row, sched_str, comp_str, reqs, flt(frt_map.get(se_name, 0.0)))
 		)
+
+	if max_date_str > iso_date:
+		future_rows = (
+			frappe.qb.from_(se)
+			.select(*(getattr(se, f) for f in se_fields))
+			.where(se.status.notin(list(INACTIVE_WORK_STATUSES)))
+			.where(se.scheduled_date > iso_date)
+			.where(se.scheduled_date <= max_date_str)
+			.orderby(se.scheduled_date)
+			.orderby(se.scheduled_time)
+			.orderby(se.name)
+			.run(as_dict=True)
+		)
+		for row in future_rows:
+			sched_str = normalize_date(row.get("scheduled_date")) or str(row.get("scheduled_date") or "")
+			comp_raw = row.get("completion_date")
+			comp_str = (normalize_date(comp_raw) or str(comp_raw)) if comp_raw else None
+			if not comp_str and sched_str:
+				span = calculate_working_span(
+					sched_str,
+					row.get("scheduled_time") or "08:00:00",
+					row.get("estimated_duration") or 60,
+					is_holiday_fn=is_holiday_fn,
+				)
+				comp_str = normalize_date(span.get("completion_date")) or sched_str
+			window_entries_out.append(_serialize_window_entry(row, sched_str, comp_str, [], 0.0))
 
 	# 4. Approved Leave Applications across [window_start, max_date_str]
 	profile_emp_ids = sorted(profiles.keys())

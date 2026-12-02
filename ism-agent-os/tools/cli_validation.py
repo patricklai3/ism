@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from datetime import date
 from typing import Any, Callable, Optional
@@ -155,11 +156,24 @@ def _check_non_negative_int_arg(
 		return
 	try:
 		parsed = int(val)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, OverflowError):
 		missing.append(f"{flag_name} (must be a non-negative integer)")
 		return
 	if parsed < 0:
 		missing.append(f"{flag_name} (must be >= 0)")
+
+
+def _parse_finite_float(val: Any) -> float | None:
+	"""Parse val as a finite float, rejecting booleans and non-finite values."""
+	if isinstance(val, bool):
+		return None
+	try:
+		parsed = float(val)
+	except (TypeError, ValueError):
+		return None
+	if not math.isfinite(parsed):
+		return None
+	return parsed
 
 
 def _validate_job_status(args: argparse.Namespace, missing: list[str], *, allow_step_refs: bool = False) -> None:
@@ -171,14 +185,13 @@ def _validate_job_status(args: argparse.Namespace, missing: list[str], *, allow_
 
 def _validate_deposit(args: argparse.Namespace, missing: list[str], *, allow_step_refs: bool = False) -> None:
 	amount = getattr(args, "amount", None)
+	if amount is None:
+		return
 	if allow_step_refs and _contains_step_ref(amount):
 		return
-	if amount is not None and not isinstance(amount, bool):
-		try:
-			if float(amount) <= 0:
-				missing.append("--amount (must be > 0)")
-		except (TypeError, ValueError):
-			missing.append("--amount (must be > 0)")
+	parsed = _parse_finite_float(amount)
+	if parsed is None or parsed <= 0:
+		missing.append("--amount (must be > 0)")
 
 
 def _validate_record_inspection(
@@ -250,7 +263,7 @@ def _validate_publish_score(
 		return
 	try:
 		parsed = int(score_val)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, OverflowError):
 		missing.append("--score (must be 0..100)")
 		return
 	if parsed < 0 or parsed > 100:
@@ -302,13 +315,8 @@ def _validate_move_stock(
 		return
 	if allow_step_refs and _contains_step_ref(qty):
 		return
-	if isinstance(qty, bool):
-		missing.append("--qty (must be > 0)")
-		return
-	try:
-		if float(qty) <= 0:
-			missing.append("--qty (must be > 0)")
-	except (TypeError, ValueError):
+	parsed = _parse_finite_float(qty)
+	if parsed is None or parsed <= 0:
 		missing.append("--qty (must be > 0)")
 
 

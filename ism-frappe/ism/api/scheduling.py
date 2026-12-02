@@ -2,25 +2,40 @@
 # For license information, please see license.txt
 
 import json
-import re
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Union
-from urllib.parse import quote
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, get_url, getdate
+from frappe.utils import add_days, cint, getdate
 
 from ism.permissions import is_technician_scoped_user
+from ism.scheduling.allocation_helpers import (
+	_find_conflicting_bay_entries as _find_conflicting_bay_entries,
+	_find_conflicting_vehicle_entries as _find_conflicting_vehicle_entries,
+	_find_nearest_alternative_slots as _find_nearest_alternative_slots,
+	_format_services_summary as _format_services_summary,
+	_normalize_optional_tech as _normalize_optional_tech,
+	_release_savepoint_safe as _release_savepoint_safe,
+	_rollback_savepoint_safe as _rollback_savepoint_safe,
+	_sync_allocated_ro_services as _sync_allocated_ro_services,
+	_throw_inactive_bay_error as _throw_inactive_bay_error,
+	build_conflict_feedback as build_conflict_feedback,
+	resolve_service_bay_identifier as resolve_service_bay_identifier,
+	resolve_technician_identifier as resolve_technician_identifier,
+)
 from ism.scheduling.assignment import plan_multi_service_split, select_technician_for_slot
 from ism.scheduling.capacity import (
 	INACTIVE_WORK_STATUSES,
 	NON_BLOCKING_ENTRY_STATUSES,
-	ShopCapacityWindow,
-	load_bay_tags_map,
 	load_package_tags_map,
 	parse_required_tags as _parse_required_tags,
 	resolve_candidate_bays,
+)
+from ism.scheduling.checkin_service import (
+	_create_repair_order_from_schedule_entry,
+	_resolve_provisional_customer_for_entry as _resolve_provisional_customer_for_entry,
+	_resolve_provisional_vehicle_for_entry as _resolve_provisional_vehicle_for_entry,
 )
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
@@ -31,6 +46,10 @@ from ism.scheduling.entry_queries import (
 	find_conflicting_vehicle_entries,
 	intervals_overlap,
 	span_datetimes,
+)
+from ism.scheduling.self_serve_helpers import (
+	_can_safely_restart_read_transaction,
+	_is_snapshot_isolation_conflict,
 )
 from ism.scheduling.skills import (
 	get_required_skills_for_repair_order,
@@ -314,142 +333,6 @@ def auto_assign_bay(
 	return bays[0]["bay_name"]
 
 
-def _normalize_optional_tech(technician: Optional[str]) -> Optional[str]:
-	if technician is None:
-		return None
-	if not isinstance(technician, str):
-		frappe.throw(_("Technician must be a string."), frappe.ValidationError)
-	text = technician.strip()
-	if not text or text.lower() in ("none", "null", "unassigned"):
-		return None
-	return text
-
-
-def _throw_inactive_bay_error(bay_name: str) -> None:
-	frappe.throw(
-		_("Service Bay '{0}' is inactive / offline and cannot be scheduled.").format(bay_name),
-		frappe.ValidationError,
-	)
-
-
-def resolve_service_bay_identifier(
-	service_bay: Optional[str],
-	*,
-	allow_inactive: bool = False,
-) -> Optional[str]:
-	"""Resolve a Service Bay by exact ID, bay_name, or unambiguous case-insensitive match."""
-	if service_bay is None:
-		return None
-	if not isinstance(service_bay, str):
-		frappe.throw(_("Service Bay must be a string."), frappe.ValidationError)
-	text = service_bay.strip()
-	if not text or text.lower() in ("none", "null"):
-		return None
-
-	exact_doc = frappe.db.get_value("Service Bay", text, ["name", "is_active"], as_dict=True)
-	if exact_doc:
-		if not allow_inactive and not cint(exact_doc.get("is_active")):
-			_throw_inactive_bay_error(exact_doc["name"])
-		return exact_doc["name"]
-
-	bays = frappe.get_all("Service Bay", fields=["name", "bay_name", "is_active"], order_by="is_active desc, name asc")
-	lowered = text.lower()
-
-	# Prefer active bays on exact case-insensitive match, rejecting inactive-only matches unless allowed
-	exact_matches = [
-		b for b in bays
-		if (b.get("name") or "").lower() == lowered or (b.get("bay_name") or "").lower() == lowered
-	]
-	if exact_matches:
-		active_exact = [b for b in exact_matches if cint(b.get("is_active"))]
-		if active_exact:
-			if len(active_exact) == 1:
-				return active_exact[0]["name"]
-		elif len(exact_matches) == 1:
-			if not allow_inactive:
-				_throw_inactive_bay_error(exact_matches[0]["name"])
-			return exact_matches[0]["name"]
-
-	partial_matches = [
-		b for b in bays
-		if lowered in (b.get("name") or "").lower() or lowered in (b.get("bay_name") or "").lower()
-	]
-	active_partial = [b for b in partial_matches if cint(b.get("is_active"))]
-	if not active_partial and partial_matches and not allow_inactive:
-		if len(partial_matches) == 1:
-			_throw_inactive_bay_error(partial_matches[0]["name"])
-		frappe.throw(
-			_("Service Bay '{0}' matches only inactive / offline bays and cannot be scheduled.").format(text),
-			frappe.ValidationError,
-		)
-	candidates = active_partial or partial_matches
-
-	if len(candidates) == 1:
-		return candidates[0]["name"]
-	if len(candidates) > 1:
-		top_candidates = candidates[:5]
-		active_names = [c["name"] for c in top_candidates if cint(c.get("is_active"))]
-		tags_by_bay = load_bay_tags_map(active_names)
-		formatted = []
-		for c in top_candidates:
-			bay_id = c["name"]
-			tags = sorted(tags_by_bay.get(bay_id) or [])
-			formatted.append(f"{bay_id} [{', '.join(tags)}]" if tags else bay_id)
-		opts = ", ".join(formatted)
-		frappe.throw(
-			_("Ambiguous Service Bay '{0}'. Matching bays: {1}.").format(text, opts),
-			frappe.ValidationError,
-		)
-
-	available = ", ".join(b["name"] for b in bays if cint(b.get("is_active")))
-	msg = _("Service Bay '{0}' does not exist.").format(text)
-	if available:
-		msg += " " + _("Available bays: {0}.").format(available)
-	frappe.throw(msg, frappe.DoesNotExistError)
-
-
-def resolve_technician_identifier(technician: Optional[str]) -> Optional[str]:
-	"""Resolve a technician by Employee ID or employee_name (exact or unambiguous partial)."""
-	cleaned = _normalize_optional_tech(technician)
-	if not cleaned:
-		return None
-
-	if frappe.db.exists("Employee", cleaned):
-		return cleaned
-
-	settings = get_shop_settings()
-	tech_desig = settings.get("technician_designation")
-	employees = frappe.get_all(
-		"Employee",
-		filters={"status": "Active"},
-		fields=["name", "employee_name", "designation"],
-		order_by="employee_name asc",
-	)
-	lowered = cleaned.lower()
-
-	def _prefer_tech_desig(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-		if not tech_desig or len(rows) <= 1:
-			return rows
-		techs = [r for r in rows if r.get("designation") == tech_desig]
-		return techs or rows
-
-	exact = _prefer_tech_desig([e for e in employees if (e.get("employee_name") or "").lower() == lowered])
-	if len(exact) == 1:
-		return exact[0]["name"]
-	if len(exact) > 1:
-		opts = ", ".join(f"{e['employee_name']} ({e['name']})" for e in exact[:5])
-		frappe.throw(_("Ambiguous Technician '{0}'. Matching employees: {1}.").format(cleaned, opts), frappe.ValidationError)
-
-	partial = _prefer_tech_desig([e for e in employees if lowered in (e.get("employee_name") or "").lower()])
-	if len(partial) == 1:
-		return partial[0]["name"]
-	if len(partial) > 1:
-		opts = ", ".join(f"{e['employee_name']} ({e['name']})" for e in partial[:5])
-		frappe.throw(_("Ambiguous Technician '{0}'. Matching employees: {1}.").format(cleaned, opts), frappe.ValidationError)
-
-	frappe.throw(_("Technician '{0}' does not exist.").format(cleaned), frappe.DoesNotExistError)
-
-
 @frappe.whitelist(methods=["GET", "POST"])
 def get_available_slots(
 	date: str,
@@ -470,6 +353,11 @@ def get_available_slots(
 	Supports multi-day working spans, skill & technician filtering, vehicle overlap filtering, and include_all unavailable reasons.
 	"""
 	_ensure_schedule_read_permission(include_bays=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			_("Technicians do not have permission to access shop-wide slot availability."),
+			frappe.PermissionError,
+		)
 	norm_date = normalize_date(date) or date
 	resolved_bay = resolve_service_bay_identifier(service_bay)
 	resolved_tech = resolve_technician_identifier(technician) if technician is not None else None
@@ -561,6 +449,11 @@ def find_next_available_slot(
 ) -> Optional[Dict[str, Any]]:
 	"""Search forward from from_date up to scheduling_horizon_days for the earliest date with available slots."""
 	_ensure_schedule_read_permission(include_bays=True)
+	if not getattr(frappe.flags, "ignore_permissions", False) and is_technician_scoped_user():
+		frappe.throw(
+			_("Technicians do not have permission to access shop-wide slot availability."),
+			frappe.PermissionError,
+		)
 	norm_from = normalize_date(from_date) if from_date else None
 	resolved_bay = resolve_service_bay_identifier(service_bay)
 	resolved_tech = resolve_technician_identifier(technician) if technician is not None else None
@@ -668,253 +561,6 @@ def get_unscheduled_services(repair_order: str) -> List[Dict[str, Any]]:
 	return unscheduled
 
 
-def _format_services_summary(selected_services: List[str], repair_order: Optional[str]) -> Optional[str]:
-	if not (selected_services and repair_order):
-		return None
-
-	rows = frappe.get_all(
-		"Repair Order Service",
-		filters={"parent": repair_order, "name": ["in", selected_services]},
-		fields=["name", "service_title", "service_package", "labor_hours", "is_supplement"],
-		order_by="idx asc",
-	)
-	by_name = {r["name"]: r for r in rows}
-	lines = []
-	for svc_name in selected_services:
-		svc = by_name.get(svc_name)
-		if not svc:
-			continue
-		stitle = svc.get("service_title") or svc.get("service_package") or "Service"
-		supp_badge = " [Supplement]" if svc.get("is_supplement") else ""
-		shours = float(svc.get("labor_hours") or 0)
-		lines.append(f"- {stitle}{supp_badge} ({shours:.1f} hrs)")
-	return "\n".join(lines) if lines else None
-
-
-def _find_conflicting_bay_entries(
-	service_bay: str,
-	scheduled_date: str,
-	scheduled_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-	"""Return blocking Schedule Entry records overlapping the proposed bay window."""
-	settings = get_shop_settings()
-	holiday_fn = build_holiday_checker(
-		settings.get("holiday_list"),
-		add_days(getdate(scheduled_date), -30),
-	)
-	entries = find_conflicting_bay_entries(
-		service_bay=service_bay,
-		scheduled_date=scheduled_date,
-		scheduled_time=scheduled_time,
-		duration_minutes=duration_minutes,
-		exclude_entry=exclude_entry,
-		is_holiday_fn=holiday_fn,
-	)
-	base_url = get_url()
-	return [
-		{
-			"name": entry["name"],
-			"repair_order": entry.get("repair_order"),
-			"service_bay": entry.get("service_bay"),
-			"assigned_technician": entry.get("assigned_technician"),
-			"scheduled_date": str(entry.get("scheduled_date")),
-			"scheduled_time": str(entry.get("scheduled_time"))[:5],
-			"completion_date": str(entry.get("completion_date") or entry.get("scheduled_date")),
-			"completion_time": str(entry.get("completion_time") or "")[:5],
-			"status": entry.get("status"),
-			"desk_url": f"{base_url}/app/schedule-entry/{quote(entry['name'], safe='')}",
-		}
-		for entry in entries
-	]
-
-
-def _find_conflicting_vehicle_entries(
-	target_entry: Any,
-	scheduled_date: str,
-	scheduled_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-	"""Return blocking Schedule Entry records overlapping the proposed window for the same vehicle or phone."""
-	settings = get_shop_settings()
-	holiday_fn = build_holiday_checker(
-		settings.get("holiday_list"),
-		add_days(getdate(scheduled_date), -30),
-	)
-	entries = find_conflicting_vehicle_entries(
-		target_entry=target_entry,
-		scheduled_date=scheduled_date,
-		scheduled_time=scheduled_time,
-		duration_minutes=duration_minutes,
-		exclude_entry=exclude_entry,
-		is_holiday_fn=holiday_fn,
-	)
-	base_url = get_url()
-	return [
-		{
-			"name": entry["name"],
-			"repair_order": entry.get("repair_order"),
-			"repair_vehicle": entry.get("repair_vehicle"),
-			"service_bay": entry.get("service_bay"),
-			"assigned_technician": entry.get("assigned_technician"),
-			"scheduled_date": str(entry.get("scheduled_date")),
-			"scheduled_time": str(entry.get("scheduled_time"))[:5],
-			"completion_date": str(entry.get("completion_date") or entry.get("scheduled_date")),
-			"completion_time": str(entry.get("completion_time") or "")[:5],
-			"status": entry.get("status"),
-			"conflict_match_kind": entry.get("_conflict_match_kind") or "vehicle",
-			"desk_url": f"{base_url}/app/schedule-entry/{quote(entry['name'], safe='')}",
-		}
-		for entry in entries
-	]
-
-
-def _find_nearest_alternative_slots(
-	scheduled_date: str,
-	scheduled_time: str,
-	duration_minutes: Union[int, float],
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	max_alternatives: int = 5,
-	vehicle_identity: Optional[Any] = None,
-	exclude_entry: Optional[str] = None,
-	required_skills: Optional[Any] = None,
-) -> List[Dict[str, Any]]:
-	"""Find nearest open alternative slots on the requested date or subsequent days."""
-	try:
-		req_dt = getdate(scheduled_date)
-	except Exception:
-		req_dt = getdate()
-
-	req_hhmm = str(scheduled_time)[:5]
-	end_dt = add_days(req_dt, 7)
-	window = ShopCapacityWindow(
-		start_date=req_dt,
-		end_date=end_dt,
-		skip_holidays=True,
-		exclude_entry=exclude_entry,
-		vehicle_identity=vehicle_identity,
-		required_skills=required_skills,
-	)
-
-	alternatives: List[Dict[str, Any]] = []
-	for cur_dt in window.iter_dates():
-		day_slots = window.slots_for_date(cur_dt, duration_minutes)
-		if not day_slots:
-			continue
-		if cur_dt == req_dt:
-			later = [s for s in day_slots if (s.get("start_time") or "") >= req_hhmm]
-			earlier = [s for s in day_slots if (s.get("start_time") or "") < req_hhmm]
-			ordered = later + earlier
-		else:
-			ordered = day_slots
-
-		for slot in ordered:
-			avail_bays = slot.get("available_bay_ids") or []
-			avail_techs = slot.get("available_technician_ids") or []
-			if technician and avail_techs and technician not in avail_techs:
-				continue
-			preferred_bay = service_bay if (service_bay and service_bay in avail_bays) else (avail_bays[0] if avail_bays else None)
-			alternatives.append({
-				"date": str(cur_dt),
-				"start_time": slot.get("start_time"),
-				"service_bay": preferred_bay,
-				"available_bay_ids": avail_bays,
-				"available_technician_ids": avail_techs,
-				"effective_capacity": slot.get("effective_capacity"),
-			})
-			if len(alternatives) >= max_alternatives:
-				return alternatives
-
-	# If technician-specific search yielded nothing, retry without technician filter
-	if technician and not alternatives:
-		return _find_nearest_alternative_slots(
-			scheduled_date=scheduled_date,
-			scheduled_time=scheduled_time,
-			duration_minutes=duration_minutes,
-			service_bay=service_bay,
-			technician=None,
-			max_alternatives=max_alternatives,
-			vehicle_identity=vehicle_identity,
-			exclude_entry=exclude_entry,
-			required_skills=required_skills,
-		)
-	return alternatives
-
-
-def build_conflict_feedback(
-	conflict_type: str,
-	message: str,
-	scheduled_date: str,
-	scheduled_time: str,
-	duration_minutes: Union[int, float],
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	repair_order: Optional[str] = None,
-	schedule_entry_name: Optional[str] = None,
-	conflicting_entries: Optional[List[Dict[str, Any]]] = None,
-	vehicle_identity: Optional[Any] = None,
-	required_skills: Optional[Any] = None,
-) -> Dict[str, Any]:
-	"""Build structured conflict response with deep links, resource IDs, and nearest alternatives."""
-	base_url = get_url()
-	urls: Dict[str, str] = {
-		"calendar": f"{base_url}/app/schedule-entry/view/calendar",
-	}
-	if repair_order:
-		urls["repair_order"] = f"{base_url}/app/repair-order/{quote(repair_order, safe='')}"
-	if schedule_entry_name:
-		urls["schedule_entry"] = f"{base_url}/app/schedule-entry/{quote(schedule_entry_name, safe='')}"
-	if service_bay:
-		urls["service_bay"] = f"{base_url}/app/service-bay/{quote(service_bay, safe='')}"
-	if technician:
-		urls["technician"] = f"{base_url}/app/employee/{quote(technician, safe='')}"
-
-	conflicts = conflicting_entries or []
-	for item in conflicts:
-		if item.get("name") and "desk_url" not in item:
-			item["desk_url"] = f"{base_url}/app/schedule-entry/{quote(item['name'], safe='')}"
-	if conflicts and conflicts[0].get("name"):
-		urls["conflicting_entry"] = f"{base_url}/app/schedule-entry/{quote(conflicts[0]['name'], safe='')}"
-
-	alt_vehicle_identity = vehicle_identity
-	if alt_vehicle_identity is None and repair_order:
-		alt_vehicle_identity = {"repair_order": repair_order}
-
-	alternatives = _find_nearest_alternative_slots(
-		scheduled_date=scheduled_date,
-		scheduled_time=scheduled_time,
-		duration_minutes=duration_minutes,
-		service_bay=None if conflict_type == "bay_conflict" else service_bay,
-		technician=None if conflict_type in ("technician_conflict", "technician_on_leave") else technician,
-		vehicle_identity=alt_vehicle_identity,
-		exclude_entry=schedule_entry_name,
-		required_skills=required_skills,
-	)
-
-	return {
-		"status": "conflict",
-		"conflict": True,
-		"conflict_type": conflict_type,
-		"message": message,
-		"requested_date": str(scheduled_date),
-		"requested_time": str(scheduled_time)[:5],
-		"service_bay": service_bay,
-		"assigned_technician": technician,
-		"repair_order": repair_order,
-		"resources": {
-			"service_bay": service_bay,
-			"technician": technician,
-			"repair_order": repair_order,
-		},
-		"conflicting_entries": conflicts,
-		"urls": urls,
-		"alternative_slots": alternatives,
-	}
-
-
 def _get_shop_break_window_for_start(scheduled_time: str) -> Optional[tuple[timedelta, timedelta]]:
 	"""Return (break_start, break_end) if scheduled_time falls inside the configured shop break."""
 	settings = get_shop_settings()
@@ -1017,19 +663,25 @@ def _resolve_allocation_required_skills(
 	return []
 
 
-def _release_savepoint_safe(savepoint_name: str) -> None:
-	if hasattr(frappe.db, "release_savepoint"):
-		try:
-			frappe.db.release_savepoint(savepoint_name)
-		except Exception:
-			pass
-
-
-def _rollback_savepoint_safe(savepoint_name: str) -> None:
-	try:
-		frappe.db.rollback(save_point=savepoint_name)
-	except Exception:
-		pass
+def _lock_schedule_entry_row(schedule_entry_name: str) -> dict[str, Any]:
+	"""Acquire FOR UPDATE current-read lock on a Schedule Entry row and return the full row dict."""
+	rows = frappe.db.sql(
+		"""
+		SELECT *
+		FROM `tabSchedule Entry`
+		WHERE `name` = %s
+		ORDER BY `name` ASC
+		FOR UPDATE
+		""",
+		(schedule_entry_name,),
+		as_dict=True,
+	)
+	if not rows:
+		frappe.throw(
+			_("Schedule Entry {0} does not exist.").format(schedule_entry_name),
+			frappe.DoesNotExistError,
+		)
+	return rows[0]
 
 
 def _acquire_canonical_allocation_locks(
@@ -1037,18 +689,20 @@ def _acquire_canonical_allocation_locks(
 	settings: Dict[str, Any],
 	*,
 	force_lock_employee: str | None = None,
+	lock_schedule_entry: bool = True,
 ) -> List[str]:
 	"""Acquire canonical ISM lock order: Schedule Entry -> Service Bay -> active technician Employee."""
-	if schedule_entry_name:
+	if schedule_entry_name and lock_schedule_entry:
 		frappe.db.sql(
 			"""
-			SELECT `name`
+			SELECT *
 			FROM `tabSchedule Entry`
 			WHERE `name` = %s
 			ORDER BY `name` ASC
 			FOR UPDATE
 			""",
 			(schedule_entry_name,),
+			as_dict=True,
 		)
 
 	if frappe.db.exists("DocType", "Service Bay"):
@@ -1149,39 +803,6 @@ def _get_tags_for_ro_services(repair_order: str, service_names: Sequence[str]) -
 	return sorted(tags_set)
 
 
-def _sync_allocated_ro_services(
-	repair_order: Optional[str],
-	schedule_entry_name: str,
-	service_names: Sequence[str],
-	assigned_technician: Optional[str],
-) -> None:
-	"""Link selected Repair Order Service rows to schedule_entry and sync assigned_technician."""
-	if not repair_order or not frappe.db.exists("DocType", "Repair Order Service"):
-		return
-	has_se_col = frappe.db.has_column("Repair Order Service", "schedule_entry")
-	if not has_se_col:
-		return
-
-	if service_names:
-		update_vals: Dict[str, Any] = {"schedule_entry": schedule_entry_name}
-		if assigned_technician is not None:
-			update_vals["assigned_technician"] = assigned_technician
-		frappe.db.set_value(
-			"Repair Order Service",
-			{"parent": repair_order, "parenttype": "Repair Order", "name": ["in", list(service_names)]},
-			update_vals,
-			update_modified=False,
-		)
-	elif assigned_technician is not None:
-		frappe.db.set_value(
-			"Repair Order Service",
-			{"parent": repair_order, "parenttype": "Repair Order", "schedule_entry": schedule_entry_name},
-			"assigned_technician",
-			assigned_technician,
-			update_modified=False,
-		)
-
-
 def _build_entry_result_dict(doc: Any, extra_warnings: Optional[Sequence[str]] = None) -> Dict[str, Any]:
 	result: Dict[str, Any] = {
 		"name": doc.name,
@@ -1229,16 +850,8 @@ def allocate_schedule_entry(
 	clean_entry_name = _validate_optional_str(schedule_entry_name, "Schedule Entry identifier")
 	clean_entry_name = clean_entry_name.strip() if clean_entry_name is not None else None
 	is_update = bool(clean_entry_name)
-	doc = None
 	if is_update:
 		frappe.has_permission("Schedule Entry", "write", throw=True)
-		if not frappe.db.exists("Schedule Entry", clean_entry_name):
-			frappe.throw(
-				_("Schedule Entry {0} does not exist.").format(clean_entry_name),
-				frappe.DoesNotExistError,
-			)
-		doc = frappe.get_doc("Schedule Entry", clean_entry_name)
-		doc.check_permission("write")
 	else:
 		frappe.has_permission("Schedule Entry", "create", throw=True)
 
@@ -1273,6 +886,43 @@ def allocate_schedule_entry(
 	allow_overlap = _is_truthy_flag(allow_technician_overlap)
 	clear_bay_flag = _is_truthy_flag(clear_bay)
 	auto_split_flag = _is_truthy_flag(auto_split_services)
+
+	doc = None
+	if is_update:
+		for attempt in range(2):
+			try:
+				locked_row = _lock_schedule_entry_row(clean_entry_name)
+				doc = frappe.get_doc("Schedule Entry", clean_entry_name)
+				doc.update(locked_row)
+				doc._original_modified = locked_row.get("modified")
+				doc._doc_before_save = None
+				doc._last_span_key = None
+				doc.check_permission("write")
+				break
+			except Exception as exc:
+				if (
+					attempt == 0
+					and _is_snapshot_isolation_conflict(exc)
+					and _can_safely_restart_read_transaction()
+				):
+					frappe.db.rollback()
+					if hasattr(frappe, "clear_document_cache"):
+						frappe.clear_document_cache("Schedule Entry", clean_entry_name)
+					continue
+				raise
+
+		if doc.status in NON_BLOCKING_ENTRY_STATUSES:
+			frappe.throw(
+				_("Schedule Entry {0} is {1} and cannot be modified.").format(clean_entry_name, doc.status),
+				frappe.ValidationError,
+			)
+		if repair_order and doc.repair_order and repair_order != doc.repair_order:
+			frappe.throw(
+				_(
+					"Schedule Entry {0} is already linked to Repair Order {1} and cannot be reassigned to {2}."
+				).format(clean_entry_name, doc.repair_order, repair_order),
+				frappe.ValidationError,
+			)
 
 	if repair_order:
 		if not frappe.db.exists("Repair Order", repair_order):
@@ -1312,6 +962,14 @@ def allocate_schedule_entry(
 
 	target_tech = resolve_technician_identifier(assigned_technician)
 	is_manual_override = bool(target_tech)
+	preserve_locked_assignment = bool(
+		is_update
+		and not is_manual_override
+		and cint(getattr(doc, "assignment_locked", 0)) == 1
+		and getattr(doc, "assigned_technician", None)
+	)
+	if preserve_locked_assignment:
+		target_tech = doc.assigned_technician
 	extra_warnings: List[str] = []
 
 	tech_check = None
@@ -1339,7 +997,7 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					required_skills=resolved_skills,
 				)
-			if tech_check.get("reason") == "off_shift":
+			if tech_check.get("off_shift") or tech_check.get("reason") == "off_shift":
 				extra_warnings.append(
 					_("Assigned technician '{0}' is outside their configured weekly shift during this time window.").format(
 						target_tech
@@ -1394,6 +1052,7 @@ def allocate_schedule_entry(
 			schedule_entry_name=clean_entry_name,
 			conflicting_entries=list(tech_check["conflicts"]),
 			required_skills=resolved_skills,
+			warnings=extra_warnings or None,
 		)
 
 	if effective_bay and scheduled_date and scheduled_time:
@@ -1486,15 +1145,21 @@ def allocate_schedule_entry(
 	target_status = (doc.status if is_update else "Scheduled") or "Scheduled"
 	should_auto_assign = (
 		not is_manual_override
+		and not preserve_locked_assignment
 		and enable_tech == 1
 		and target_status not in NON_BLOCKING_ENTRY_STATUSES
 		and bool(scheduled_date)
 		and bool(scheduled_time)
 	)
 
-	assignment_mode = "Manual Override" if is_manual_override else ("Auto" if should_auto_assign else "Unassigned")
-	assignment_locked = 1 if is_manual_override else 0
-	assignment_reason = "Manual override by staff" if is_manual_override else ""
+	if preserve_locked_assignment:
+		assignment_mode = getattr(doc, "assignment_mode", None) or "Manual Override"
+		assignment_locked = 1
+		assignment_reason = getattr(doc, "assignment_reason", None) or ""
+	else:
+		assignment_mode = "Manual Override" if is_manual_override else ("Auto" if should_auto_assign else "Unassigned")
+		assignment_locked = 1 if is_manual_override else 0
+		assignment_reason = "Manual override by staff" if is_manual_override else ""
 
 	sp = f"ism_alloc_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(sp)
@@ -1502,8 +1167,9 @@ def allocate_schedule_entry(
 		active_techs: List[str] = []
 		if should_auto_assign:
 			active_techs = _acquire_canonical_allocation_locks(
-				clean_entry_name if is_update else None,
+				None if is_update else clean_entry_name,
 				settings,
+				lock_schedule_entry=not is_update,
 			)
 			if not (is_demo_mode() and not active_techs):
 				selection = select_technician_for_slot(
@@ -1626,9 +1292,10 @@ def allocate_schedule_entry(
 				assignment_reason = selection.get("assignment_reason") or ""
 		elif target_tech and scheduled_date and scheduled_time and not allow_overlap:
 			_acquire_canonical_allocation_locks(
-				clean_entry_name if is_update else None,
+				None if is_update else clean_entry_name,
 				settings,
 				force_lock_employee=target_tech,
+				lock_schedule_entry=not is_update,
 			)
 			from ism.api.technician_availability import _check_technician_availability
 
@@ -1654,6 +1321,12 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					required_skills=resolved_skills,
 				)
+			if recheck.get("off_shift") or recheck.get("reason") == "off_shift":
+				off_shift_msg = _(
+					"Assigned technician '{0}' is outside their configured weekly shift during this time window."
+				).format(target_tech)
+				if off_shift_msg not in extra_warnings:
+					extra_warnings.append(off_shift_msg)
 			if recheck.get("conflicts"):
 				_rollback_savepoint_safe(sp)
 				conflict_names = ", ".join(c.get("name") for c in recheck["conflicts"] if c.get("name"))
@@ -1672,6 +1345,7 @@ def allocate_schedule_entry(
 					schedule_entry_name=clean_entry_name,
 					conflicting_entries=list(recheck["conflicts"]),
 					required_skills=resolved_skills,
+					warnings=extra_warnings or None,
 				)
 
 		if is_update:
@@ -1769,122 +1443,6 @@ def allocate_schedule_entry(
 	return _build_entry_result_dict(doc, extra_warnings=extra_warnings)
 
 
-def _resolve_provisional_customer_for_entry(provisional_name: Optional[str]) -> Optional[str]:
-	"""Resolve provisional customer name against existing Customer records (exact or case-insensitive)."""
-	cleaned = (provisional_name or "").strip()
-	if not cleaned:
-		return None
-	frappe.has_permission("Customer", "read", throw=True)
-	exact = (
-		frappe.db.get_value("Customer", cleaned, "name")
-		or frappe.db.get_value("Customer", {"customer_name": cleaned}, "name")
-	)
-	if exact:
-		frappe.has_permission("Customer", "read", doc=exact, throw=True)
-		return exact
-
-	lowered = cleaned.lower()
-	candidates = frappe.get_list("Customer", fields=["name", "customer_name"], limit=0)
-	matches = [
-		row["name"]
-		for row in candidates
-		if (row.get("name") or "").strip().lower() == lowered
-		or (row.get("customer_name") or "").strip().lower() == lowered
-	]
-	if len(matches) == 1:
-		frappe.has_permission("Customer", "read", doc=matches[0], throw=True)
-		return matches[0]
-	if len(matches) > 1:
-		frappe.throw(
-			_("Multiple Customers match '{0}': {1}.").format(cleaned, ", ".join(matches[:5])),
-			frappe.ValidationError,
-		)
-	return None
-
-
-def _resolve_provisional_vehicle_for_entry(
-	customer: str,
-	provisional_info: Optional[str],
-	*,
-	provisional_plate: Optional[str] = None,
-	provisional_color: Optional[str] = None,
-) -> Optional[str]:
-	"""Resolve provisional vehicle info against Repair Vehicles owned by or linked to customer."""
-	from ism.ism.doctype.repair_vehicle.vehicle_queries import build_vehicle_search_results
-	from ism.utils.vehicle_display import normalize_license_plate, normalize_vehicle_color
-
-	vehicles = build_vehicle_search_results(customer=customer, limit=50)
-	if not vehicles:
-		return None
-
-	norm_plate = normalize_license_plate(provisional_plate)
-	norm_color = normalize_vehicle_color(provisional_color)
-	if norm_plate:
-		plate_matches = [
-			v["name"]
-			for v in vehicles
-			if normalize_license_plate(v.get("license_plate")) == norm_plate
-		]
-		if len(plate_matches) == 1:
-			frappe.has_permission("Repair Vehicle", "read", doc=plate_matches[0], throw=True)
-			return plate_matches[0]
-
-	cleaned = (provisional_info or "").strip()
-	if not cleaned and not norm_color:
-		return vehicles[0]["name"] if len(vehicles) == 1 else None
-
-	lowered = cleaned.lower()
-	for v in vehicles:
-		for key in ("name", "vin", "license_plate"):
-			val = str(v.get(key) or "").strip().lower()
-			if val and val == lowered:
-				frappe.has_permission("Repair Vehicle", "read", doc=v["name"], throw=True)
-				return v["name"]
-
-	search_blob = " ".join(part for part in (lowered, (norm_color or "").lower(), (norm_plate or "").lower()) if part)
-	info_tokens = [tok for tok in re.split(r"[^a-z0-9]+", search_blob) if tok]
-	scored: list[tuple[int, str]] = []
-	for v in vehicles:
-		haystack_parts = [
-			str(v.get("model_year") or ""),
-			str(v.get("manufacturer") or ""),
-			str(v.get("model") or ""),
-			str(v.get("trim") or ""),
-			str(v.get("color") or ""),
-			str(v.get("vin") or ""),
-			str(v.get("license_plate") or ""),
-			str(v.get("name") or ""),
-		]
-		haystack_tokens = set(re.split(r"[^a-z0-9]+", " ".join(haystack_parts).lower()))
-		score = sum(1 for tok in info_tokens if tok in haystack_tokens)
-		model_val = str(v.get("model") or "").strip().lower()
-		if model_val and model_val in lowered:
-			score += 2
-		color_val = str(v.get("color") or "").strip().lower()
-		if norm_color and color_val and color_val == norm_color.lower():
-			score += 2
-		if score > 0:
-			scored.append((score, v["name"]))
-
-	if scored:
-		max_score = max(s for s, _ in scored)
-		top_matches = [name for s, name in scored if s == max_score]
-		if len(top_matches) == 1:
-			frappe.has_permission("Repair Vehicle", "read", doc=top_matches[0], throw=True)
-			return top_matches[0]
-		frappe.throw(
-			_("Ambiguous Repair Vehicle for Customer '{0}' matching '{1}': {2}.").format(
-				customer, cleaned or norm_plate or norm_color, ", ".join(top_matches[:5])
-			),
-			frappe.ValidationError,
-		)
-
-	if len(vehicles) == 1:
-		frappe.has_permission("Repair Vehicle", "read", doc=vehicles[0]["name"], throw=True)
-		return vehicles[0]["name"]
-	return None
-
-
 @frappe.whitelist(methods=["POST"])
 def create_repair_order_from_schedule_entry(
 	schedule_entry: str,
@@ -1897,185 +1455,9 @@ def create_repair_order_from_schedule_entry(
 	Carries forward Schedule Entry notes into Repair Order customer_concern,
 	enforces vehicle color and license plate on check-in, and links the records together.
 	"""
-	from ism.utils.vehicle_display import (
-		normalize_license_plate,
-		normalize_vehicle_color,
-		validate_repair_vehicle_ready_for_check_in,
+	return _create_repair_order_from_schedule_entry(
+		schedule_entry=schedule_entry,
+		odometer_in=odometer_in,
+		vehicle_color=vehicle_color,
+		license_plate=license_plate,
 	)
-
-	frappe.has_permission("Schedule Entry", "write", throw=True)
-	frappe.has_permission("Repair Order", "create", throw=True)
-	if vehicle_color is not None and not isinstance(vehicle_color, str):
-		frappe.throw(_("Vehicle color must be a string."), frappe.ValidationError)
-	if license_plate is not None and not isinstance(license_plate, str):
-		frappe.throw(_("License plate must be a string."), frappe.ValidationError)
-	if not schedule_entry or not isinstance(schedule_entry, str):
-		frappe.throw(_("Schedule Entry {0} does not exist.").format(schedule_entry), frappe.DoesNotExistError)
-
-	locked_rows = frappe.db.sql(
-		"""
-		SELECT `name`, `repair_order`
-		FROM `tabSchedule Entry`
-		WHERE `name` = %s
-		FOR UPDATE
-		""",
-		(schedule_entry,),
-		as_dict=True,
-	)
-	if not locked_rows:
-		frappe.throw(_("Schedule Entry {0} does not exist.").format(schedule_entry), frappe.DoesNotExistError)
-
-	se = frappe.get_doc("Schedule Entry", schedule_entry)
-	se.check_permission("write")
-	existing_ro = locked_rows[0].get("repair_order") or se.repair_order
-	if existing_ro:
-		frappe.throw(
-			_("Schedule Entry {0} is already linked to Repair Order {1}.").format(
-				schedule_entry, existing_ro
-			)
-		)
-
-	if odometer_in is None or (isinstance(odometer_in, str) and not odometer_in.strip()):
-		frappe.throw(_("Odometer In (odometer_in) is required to create a Repair Order."), frappe.MandatoryError)
-	if isinstance(odometer_in, bool):
-		frappe.throw(_("Odometer In must be a valid non-negative integer."), frappe.ValidationError)
-	try:
-		parsed_odo = int(odometer_in) if not isinstance(odometer_in, float) else (int(odometer_in) if odometer_in.is_integer() else (_ for _ in ()).throw(ValueError()))
-	except (TypeError, ValueError):
-		frappe.throw(_("Odometer In must be a valid non-negative integer."), frappe.ValidationError)
-	if parsed_odo < 0:
-		frappe.throw(_("Odometer In cannot be negative."), frappe.ValidationError)
-
-	company = (
-		frappe.defaults.get_user_default("Company")
-		or frappe.db.get_single_value("Global Defaults", "default_company")
-	)
-	if not company:
-		companies = frappe.get_list("Company", pluck="name", limit=1)
-		company = companies[0] if companies else None
-
-	ro_data = {
-		"doctype": "Repair Order",
-		"status": "Checked In",
-		"posting_date": frappe.utils.today(),
-		"customer_concern": se.notes or "",
-		"company": company,
-		"odometer_in": parsed_odo,
-	}
-	resolved_updates: Dict[str, Any] = {}
-	if not se.customer and getattr(se, "provisional_customer_name", None):
-		resolved_customer = _resolve_provisional_customer_for_entry(se.provisional_customer_name)
-		if resolved_customer:
-			se.customer = resolved_customer
-			resolved_updates["customer"] = resolved_customer
-	if not se.customer:
-		if getattr(se, "provisional_customer_name", None):
-			frappe.throw(
-				_(
-					"Schedule Entry must have a Customer to create a Repair Order. "
-					"No existing Customer matched provisional name '{0}'."
-				).format(se.provisional_customer_name),
-				frappe.ValidationError,
-			)
-		frappe.throw(_("Schedule Entry must have a Customer to create a Repair Order."), frappe.ValidationError)
-
-	if not se.repair_vehicle:
-		resolved_vehicle = _resolve_provisional_vehicle_for_entry(
-			se.customer,
-			getattr(se, "provisional_vehicle_info", None),
-			provisional_plate=getattr(se, "provisional_license_plate", None),
-			provisional_color=getattr(se, "provisional_vehicle_color", None),
-		)
-		if resolved_vehicle:
-			se.repair_vehicle = resolved_vehicle
-			resolved_updates["repair_vehicle"] = resolved_vehicle
-	if not se.repair_vehicle:
-		if getattr(se, "provisional_vehicle_info", None):
-			frappe.throw(
-				_(
-					"Schedule Entry must have a Vehicle to create a Repair Order. "
-					"No Repair Vehicle for Customer '{0}' matched '{1}'."
-				).format(se.customer, se.provisional_vehicle_info),
-				frappe.ValidationError,
-			)
-		frappe.throw(_("Schedule Entry must have a Vehicle to create a Repair Order."), frappe.ValidationError)
-
-	sp = f"ism_create_ro_se_{frappe.generate_hash(length=8)}"
-	frappe.db.savepoint(sp)
-	try:
-		if resolved_updates:
-			se.db_set(resolved_updates)
-
-		# Fill missing or updated vehicle color & license plate on Repair Vehicle before check-in validation
-		clean_color = normalize_vehicle_color(vehicle_color)
-		clean_plate = normalize_license_plate(license_plate)
-		veh_row = frappe.db.get_value(
-			"Repair Vehicle",
-			se.repair_vehicle,
-			["color", "license_plate"],
-			as_dict=True,
-		) or {}
-		existing_color = normalize_vehicle_color(veh_row.get("color"))
-		existing_plate = normalize_license_plate(veh_row.get("license_plate"))
-		fallback_color = normalize_vehicle_color(getattr(se, "provisional_vehicle_color", None))
-		fallback_plate = normalize_license_plate(getattr(se, "provisional_license_plate", None))
-
-		target_color = clean_color or (fallback_color if not existing_color else None)
-		target_plate = clean_plate or (fallback_plate if not existing_plate else None)
-		needs_color_update = bool(target_color and target_color != existing_color)
-		needs_plate_update = bool(target_plate and target_plate != existing_plate)
-		if needs_color_update or needs_plate_update:
-			veh_doc = frappe.get_doc("Repair Vehicle", se.repair_vehicle)
-			veh_doc.check_permission("write")
-			if needs_color_update:
-				veh_doc.color = target_color
-			if needs_plate_update:
-				veh_doc.license_plate = target_plate
-			veh_doc.save()
-
-		vehicle_info = validate_repair_vehicle_ready_for_check_in(se.repair_vehicle)
-
-		ro_data["customer"] = se.customer
-		ro_data["vehicle"] = se.repair_vehicle
-
-		if hasattr(frappe.get_meta("Repair Order"), "has_field") and frappe.get_meta("Repair Order").has_field("origin_schedule_entry"):
-			ro_data["origin_schedule_entry"] = se.name
-
-		ro = frappe.get_doc(ro_data)
-		ro.insert()
-
-		se.db_set("repair_order", ro.name)
-		try:
-			from ism.scheduling.assignment import on_repair_order_lock_assignments
-
-			on_repair_order_lock_assignments(ro)
-		except ImportError:
-			pass
-		try:
-			from ism.portal.pin_vault import transfer_schedule_entry_pin_to_ro
-
-			transfer_schedule_entry_pin_to_ro(se.name, ro.name)
-		except ImportError:
-			pass
-		try:
-			from ism.portal.phone_key_vault import transfer_schedule_entry_phone_key_to_ro
-
-			transfer_schedule_entry_phone_key_to_ro(se.name, ro.name)
-		except ImportError:
-			pass
-		if hasattr(ro, "sync_schedule_entries"):
-			ro.sync_schedule_entries()
-	except Exception:
-		_rollback_savepoint_safe(sp)
-		raise
-	else:
-		_release_savepoint_safe(sp)
-
-	return {
-		"repair_order": ro.name,
-		"schedule_entry": se.name,
-		"odometer_in": ro.odometer_in,
-		"customer_concern": ro.customer_concern,
-		"vehicle_display": vehicle_info.get("display") or "",
-		"vehicle_info": vehicle_info,
-	}
