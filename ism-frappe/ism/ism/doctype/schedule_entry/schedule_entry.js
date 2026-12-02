@@ -45,13 +45,7 @@ frappe.ui.form.on('Schedule Entry', {
 		frm.toggle_display('provisional_customer_name', !frm.doc.customer || Boolean(frm.doc.provisional_customer_name));
 		frm.toggle_display('provisional_phone', !frm.doc.customer || Boolean(frm.doc.provisional_phone));
 		frm.toggle_display('provisional_email', !frm.doc.customer || Boolean(frm.doc.provisional_email));
-		frm.toggle_display('provisional_vehicle_info', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_info));
-		frm.toggle_display('provisional_vehicle_model', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_model));
-		frm.toggle_display('provisional_vehicle_year', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_year));
-		frm.toggle_display('provisional_vehicle_color', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_color));
-		frm.toggle_display('provisional_license_plate', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_license_plate));
-		frm.toggle_display('provisional_vehicle_generation', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_generation));
-		frm.toggle_display('provisional_vin_or_plate', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vin_or_plate));
+		frm.toggle_display('provisional_vehicle_json', !frm.doc.repair_vehicle || Boolean(frm.doc.provisional_vehicle_json));
 	},
 
 	setup_buttons(frm) {
@@ -114,10 +108,18 @@ frappe.ui.form.on('Schedule Entry', {
 						);
 					};
 
-					const fallback_color = frm.doc.provisional_vehicle_color || '';
-					const raw_legacy = String(frm.doc.provisional_vin_or_plate || '').trim();
+					let prov_veh = {};
+					if (frm.doc.provisional_vehicle_json) {
+						try {
+							prov_veh = JSON.parse(frm.doc.provisional_vehicle_json) || {};
+						} catch (_err) {
+							prov_veh = {};
+						}
+					}
+					const fallback_color = prov_veh.color || '';
+					const raw_legacy = String(prov_veh.vin_or_plate || '').trim();
 					const legacy_plate = raw_legacy && !(raw_legacy.length === 17 && /^[A-Za-z0-9]+$/.test(raw_legacy)) ? raw_legacy.toUpperCase() : '';
-					const fallback_plate = (frm.doc.provisional_license_plate || legacy_plate || '').toUpperCase();
+					const fallback_plate = (prov_veh.license_plate || legacy_plate || '').toUpperCase();
 
 					if (frm.doc.repair_vehicle) {
 						frappe.db.get_value(
@@ -141,7 +143,7 @@ frappe.ui.form.on('Schedule Entry', {
 
 	setup_pin_to_drive_controls(frm) {
 		if (frm.is_new() || frm.doc.docstatus === 2) return;
-		if (frm.doc.pin_to_drive_status !== 'Provided') return;
+		if (frm.doc.pin_status !== 'Provided') return;
 		if (!frm.doc.repair_order && SE_PIN_PURGE_STATUSES.includes(frm.doc.status)) return;
 
 		const allowed_roles = [
@@ -238,7 +240,7 @@ frappe.ui.form.on('Schedule Entry', {
 
 	setup_phone_key_controls(frm) {
 		if (frm.is_new() || frm.doc.docstatus === 2) return;
-		if (frm.doc.tesla_phone_key_status !== 'Provided') return;
+		if (frm.doc.phone_key_status !== 'Provided') return;
 		if (!frm.doc.repair_order && SE_PIN_PURGE_STATUSES.includes(frm.doc.status)) return;
 
 		const allowed_roles = [

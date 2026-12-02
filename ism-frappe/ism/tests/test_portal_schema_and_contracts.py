@@ -238,49 +238,42 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 	def test_repair_order_pin_to_drive_schema(self):
 		meta = frappe.get_meta("Repair Order")
 		field_names = [df.fieldname for df in meta.fields]
-		self.assertLess(field_names.index("tab_workshop"), field_names.index("sec_pin_to_drive"))
-		self.assertLess(field_names.index("sec_bay"), field_names.index("sec_pin_to_drive"))
-		self.assertLess(field_names.index("sec_pin_to_drive"), field_names.index("sec_schedule_allocations"))
-		self.assertLess(field_names.index("sec_pin_to_drive"), field_names.index("tab_billing"))
-		# Preserve P2 sec_deposit_request
-		self.assertIn("sec_deposit_request", field_names)
+		self.assertLess(field_names.index("tab_workshop"), field_names.index("sec_vehicle_access"))
+		self.assertLess(field_names.index("sec_bay"), field_names.index("sec_vehicle_access"))
+		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("sec_schedule_allocations"))
+		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("tab_billing"))
+		# Phase 3 slimmed deposit_request_* off Repair Order onto ISM Payment Transaction
+		self.assertNotIn("sec_deposit_request", field_names)
+		self.assertNotIn("deposit_request_status", field_names)
 
 		expected = {
-			"sec_pin_to_drive": "Section Break",
-			"pin_to_drive_status": "Select",
-			"pin_to_drive_encrypted": "Password",
-			"pin_to_drive_submitted_at": "Datetime",
-			"pin_to_drive_updated_at": "Datetime",
-			"cb_pin_to_drive": "Column Break",
-			"pin_to_drive_opted_out_at": "Datetime",
-			"pin_to_drive_purged_at": "Datetime",
-			"pin_to_drive_last_viewed_by": "Link",
-			"pin_to_drive_last_viewed_at": "Datetime",
-			"pin_to_drive_view_count": "Int",
+			"sec_vehicle_access": "Section Break",
+			"pin_status": "Select",
+			"phone_key_status": "Select",
+			"vehicle_access_json": "JSON",
 		}
 		for fieldname, fieldtype in expected.items():
 			df = meta.get_field(fieldname)
 			self.assertIsNotNone(df, f"Repair Order missing field {fieldname}")
 			self.assertEqual(df.fieldtype, fieldtype)
 
-		status_df = meta.get_field("pin_to_drive_status")
+		status_df = meta.get_field("pin_status")
 		self.assertEqual(status_df.default, PIN_STATUS_NOT_PROMPTED)
 		self.assertEqual(tuple((status_df.options or "").split("\n")), PIN_VALID_STATUSES)
 		self.assertEqual(int(status_df.read_only or 0), 1)
 		self.assertEqual(int(status_df.allow_on_submit or 0), 1)
 		self.assertEqual(int(status_df.in_standard_filter or 0), 1)
+		self.assertEqual(int(status_df.search_index or 0), 1)
 
-		enc_df = meta.get_field("pin_to_drive_encrypted")
-		self.assertEqual(enc_df.fieldtype, "Password")
-		self.assertEqual(int(enc_df.hidden or 0), 1)
-		self.assertEqual(int(enc_df.read_only or 0), 1)
-		self.assertEqual(int(enc_df.no_copy or 0), 1)
-		self.assertEqual(int(enc_df.print_hide or 0), 1)
-		self.assertEqual(int(enc_df.report_hide or 0), 1)
-		self.assertEqual(int(enc_df.allow_on_submit or 0), 1)
+		access_json_df = meta.get_field("vehicle_access_json")
+		self.assertEqual(int(access_json_df.hidden or 0), 1)
+		self.assertEqual(int(access_json_df.read_only or 0), 1)
+		self.assertEqual(int(access_json_df.no_copy or 0), 1)
+		self.assertEqual(int(access_json_df.allow_on_submit or 0), 1)
 
-		viewed_by_df = meta.get_field("pin_to_drive_last_viewed_by")
-		self.assertEqual(viewed_by_df.options, "User")
+		# Legacy bloated PIN/Phone Key columns are removed (encrypted secrets live strictly in __Auth)
+		self.assertIsNone(meta.get_field("pin_to_drive_encrypted"))
+		self.assertIsNone(meta.get_field("tesla_phone_key_encrypted"))
 
 	def test_schedule_entry_portal_link_schema(self):
 		meta = frappe.get_meta("Schedule Entry")
@@ -310,22 +303,15 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		self.assertEqual(int(exp_df.read_only or 0), 1)
 		self.assertEqual(int(exp_df.no_copy or 0), 1)
 
-		self.assertLess(field_names.index("section_break_portal_link"), field_names.index("sec_pin_to_drive"))
-		self.assertLess(field_names.index("sec_pin_to_drive"), field_names.index("section_break_notes"))
-		se_pin_expected = {
-			"sec_pin_to_drive": "Section Break",
-			"pin_to_drive_status": "Select",
-			"pin_to_drive_encrypted": "Password",
-			"pin_to_drive_submitted_at": "Datetime",
-			"pin_to_drive_updated_at": "Datetime",
-			"cb_pin_to_drive": "Column Break",
-			"pin_to_drive_opted_out_at": "Datetime",
-			"pin_to_drive_purged_at": "Datetime",
-			"pin_to_drive_last_viewed_by": "Link",
-			"pin_to_drive_last_viewed_at": "Datetime",
-			"pin_to_drive_view_count": "Int",
+		self.assertLess(field_names.index("section_break_portal_link"), field_names.index("sec_vehicle_access"))
+		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("section_break_notes"))
+		se_access_expected = {
+			"sec_vehicle_access": "Section Break",
+			"pin_status": "Select",
+			"phone_key_status": "Select",
+			"vehicle_access_json": "JSON",
 		}
-		for fieldname, fieldtype in se_pin_expected.items():
+		for fieldname, fieldtype in se_access_expected.items():
 			df = meta.get_field(fieldname)
 			self.assertIsNotNone(df, f"Schedule Entry missing field {fieldname}")
 			self.assertEqual(df.fieldtype, fieldtype)

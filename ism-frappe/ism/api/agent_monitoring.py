@@ -438,12 +438,7 @@ def get_cockpit_snapshot(
 			"customer",
 			"provisional_customer_name",
 			"repair_vehicle",
-			"provisional_vehicle_info",
-			"provisional_vehicle_year",
-			"provisional_vehicle_model",
-			"provisional_vin_or_plate",
-			*(["provisional_vehicle_color"] if frappe.db.has_column("Schedule Entry", "provisional_vehicle_color") else []),
-			*(["provisional_license_plate"] if frappe.db.has_column("Schedule Entry", "provisional_license_plate") else []),
+			"provisional_vehicle_json",
 			"service_bay",
 			"assigned_technician",
 			*(["assignment_mode"] if frappe.db.has_column("Schedule Entry", "assignment_mode") else []),
@@ -537,11 +532,9 @@ def get_cockpit_snapshot(
 			"vehicle_location",
 			"picked_up_at",
 			"parked_at",
-			"authorized_at",
 			"grand_total",
 			"outstanding_amount",
 			"payment_status",
-			"vehicle_released",
 			"manual_parts_hold",
 			"progress_percent",
 			"creation",
@@ -554,6 +547,17 @@ def get_cockpit_snapshot(
 	from ism.utils.vehicle_display import get_vehicle_display_map
 
 	active_ro_names = [r["name"] for r in active_ros_raw]
+	ro_authorized_at_map: dict[str, Any] = {}
+	if active_ro_names:
+		for log_row in frappe.get_all(
+			"Repair Order Approval Log",
+			filters={"parent": ["in", active_ro_names], "parenttype": "Repair Order"},
+			fields=["parent", "approval_datetime"],
+			order_by="idx asc",
+			limit_page_length=0,
+		):
+			if log_row.get("approval_datetime"):
+				ro_authorized_at_map[log_row["parent"]] = log_row["approval_datetime"]
 	vehicle_display_map = get_vehicle_display_map(
 		[r.get("vehicle") for r in active_ros_raw if r.get("vehicle")]
 		+ [e.get("repair_vehicle") for e in raw_entries if e.get("repair_vehicle")]
@@ -691,12 +695,12 @@ def get_cockpit_snapshot(
 			"vehicle_location": ro.get("vehicle_location"),
 			"picked_up_at": _fmt_dt(ro.get("picked_up_at")),
 			"parked_at": _fmt_dt(ro.get("parked_at")),
-			"authorized_at": _fmt_dt(ro.get("authorized_at")),
+			"authorized_at": _fmt_dt(ro_authorized_at_map.get(ro_id)),
 			"approval_sent_at": _fmt_dt(sent_at),
 			"grand_total": flt(ro.get("grand_total"), 2),
 			"outstanding_amount": flt(ro.get("outstanding_amount"), 2),
 			"payment_status": ro.get("payment_status"),
-			"vehicle_released": cint(ro.get("vehicle_released")),
+			"vehicle_released": 1 if ro.get("status") == "Closed / Released" else 0,
 			"manual_parts_hold": cint(ro.get("manual_parts_hold")),
 			"progress_percent": flt(ro.get("progress_percent"), 1),
 			"creation": _fmt_dt(ro.get("creation")),
@@ -711,11 +715,14 @@ def get_cockpit_snapshot(
 			"desk_url": urls["desk"],
 		})
 
-	schedule_entries: List[Dict[str, Any]] = []
+	from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+	schedule_entries: list[dict[str, Any]] = []
 	for entry in raw_entries:
 		ro_id = entry.get("repair_order")
 		se_veh = entry.get("repair_vehicle")
 		se_v_info = vehicle_display_map.get(se_veh) if se_veh else None
+		pv = parse_provisional_vehicle(entry)
 		schedule_entries.append({
 			"name": entry["name"],
 			"entry_type": entry.get("entry_type"),
@@ -727,15 +734,15 @@ def get_cockpit_snapshot(
 			"completion_time": _fmt_time(entry.get("completion_time")),
 			"repair_order": ro_id,
 			"customer": entry.get("customer") or entry.get("provisional_customer_name"),
-			"vehicle": se_veh or entry.get("provisional_vehicle_info"),
-			"vehicle_display": (se_v_info or {}).get("display") or entry.get("provisional_vehicle_info") or se_veh or "",
+			"vehicle": se_veh or pv.get("info"),
+			"vehicle_display": (se_v_info or {}).get("display") or pv.get("info") or se_veh or "",
 			"vehicle_compact_display": (se_v_info or {}).get("compact_display") or "",
-			"provisional_vehicle_year": entry.get("provisional_vehicle_year"),
-			"provisional_vehicle_model": entry.get("provisional_vehicle_model"),
-			"provisional_vehicle_color": entry.get("provisional_vehicle_color"),
-			"provisional_license_plate": entry.get("provisional_license_plate"),
-			"provisional_vin_or_plate": entry.get("provisional_vin_or_plate"),
-			"provisional_vehicle_info": entry.get("provisional_vehicle_info"),
+			"provisional_vehicle_year": pv.get("year"),
+			"provisional_vehicle_model": pv.get("model"),
+			"provisional_vehicle_color": pv.get("color"),
+			"provisional_license_plate": pv.get("license_plate"),
+			"provisional_vin_or_plate": pv.get("vin_or_plate"),
+			"provisional_vehicle_info": pv.get("info"),
 			"service_bay": entry.get("service_bay"),
 			"assigned_technician": entry.get("assigned_technician"),
 			"assignment_mode": entry.get("assignment_mode") or "Auto",

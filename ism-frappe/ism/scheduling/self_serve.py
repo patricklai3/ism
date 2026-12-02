@@ -157,7 +157,7 @@ def evaluate_reschedule_eligibility(
 		if use_current_read:
 			ro_rows = frappe.db.sql(
 				"""
-				SELECT `status`, `picked_up_at`, `vehicle_released`
+				SELECT `status`, `picked_up_at`
 				FROM `tabRepair Order`
 				WHERE `name` = %s
 				LOCK IN SHARE MODE
@@ -170,7 +170,7 @@ def evaluate_reschedule_eligibility(
 			ro_meta = frappe.db.get_value(
 				"Repair Order",
 				repair_order,
-				["status", "picked_up_at", "vehicle_released"],
+				["status", "picked_up_at"],
 				as_dict=True,
 			)
 		if ro_meta:
@@ -179,7 +179,6 @@ def evaluate_reschedule_eligibility(
 				ro_status in LOCKED_RO_STATUSES
 				or ro_status not in ALLOWED_RESCHEDULE_RO_STATUSES
 				or bool(ro_meta.get("picked_up_at"))
-				or cint(ro_meta.get("vehicle_released") or 0) == 1
 			)
 			if ro_locked:
 				allowed = False
@@ -1085,6 +1084,17 @@ def create_provisional_booking(
 				waiter_preference=intake["waiter_preference"],
 				holiday_fn=holiday_fn,
 			)
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
+		provisional_veh_json = build_provisional_vehicle_json(
+			model=intake["vehicle_model"],
+			year=intake["vehicle_year"],
+			color=intake["vehicle_color"],
+			license_plate=intake["license_plate"],
+			generation=intake["vehicle_generation"],
+			vin_or_plate=intake["vin_or_plate"],
+			info=intake["provisional_vehicle_info"],
+		)
 		_check_vehicle_availability_under_lock(
 			{
 				"customer": customer,
@@ -1092,12 +1102,7 @@ def create_provisional_booking(
 				"provisional_customer_name": intake["customer_name"],
 				"provisional_phone": intake["phone"],
 				"provisional_email": intake["email"],
-				"provisional_vehicle_model": intake["vehicle_model"],
-				"provisional_vehicle_year": intake["vehicle_year"],
-				"provisional_vehicle_color": intake["vehicle_color"],
-				"provisional_license_plate": intake["license_plate"],
-				"provisional_vin_or_plate": intake["vin_or_plate"],
-				"provisional_vehicle_info": intake["provisional_vehicle_info"],
+				"provisional_vehicle_json": provisional_veh_json,
 			},
 			iso_date,
 			internal_start_time,
@@ -1105,7 +1110,7 @@ def create_provisional_booking(
 			holiday_fn=holiday_fn,
 		)
 
-		se_payload: Dict[str, Any] = {
+		se_payload: dict[str, Any] = {
 			"doctype": "Schedule Entry",
 			"entry_type": entry_type,
 			"status": "Scheduled",
@@ -1124,13 +1129,7 @@ def create_provisional_booking(
 			"provisional_customer_name": intake["customer_name"],
 			"provisional_phone": intake["phone"],
 			"provisional_email": intake["email"],
-			"provisional_vehicle_model": intake["vehicle_model"],
-			"provisional_vehicle_year": intake["vehicle_year"],
-			"provisional_vehicle_color": intake["vehicle_color"],
-			"provisional_license_plate": intake["license_plate"],
-			"provisional_vehicle_generation": intake["vehicle_generation"],
-			"provisional_vin_or_plate": intake["vin_or_plate"],
-			"provisional_vehicle_info": intake["provisional_vehicle_info"],
+			"provisional_vehicle_json": provisional_veh_json,
 			"items_summary": reqs["items_summary"],
 			"booked_packages_json": json.dumps(reqs["booked_packages_snapshot"]),
 			"notes": intake["notes"],

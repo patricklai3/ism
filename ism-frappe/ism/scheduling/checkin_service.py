@@ -219,23 +219,27 @@ def _create_repair_order_from_schedule_entry(
 			)
 		frappe.throw(_("Schedule Entry must have a Customer to create a Repair Order."), frappe.ValidationError)
 
+	from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+	pv = parse_provisional_vehicle(se)
+
 	if not se.repair_vehicle:
 		resolved_vehicle = _resolve_provisional_vehicle_for_entry(
 			se.customer,
-			getattr(se, "provisional_vehicle_info", None),
-			provisional_plate=getattr(se, "provisional_license_plate", None),
-			provisional_color=getattr(se, "provisional_vehicle_color", None),
+			pv.get("info"),
+			provisional_plate=pv.get("license_plate"),
+			provisional_color=pv.get("color"),
 		)
 		if resolved_vehicle:
 			se.repair_vehicle = resolved_vehicle
 			resolved_updates["repair_vehicle"] = resolved_vehicle
 	if not se.repair_vehicle:
-		if getattr(se, "provisional_vehicle_info", None):
+		if pv.get("info"):
 			frappe.throw(
 				_(
 					"Schedule Entry must have a Vehicle to create a Repair Order. "
 					"No Repair Vehicle for Customer '{0}' matched '{1}'."
-				).format(se.customer, se.provisional_vehicle_info),
+				).format(se.customer, pv.get("info")),
 				frappe.ValidationError,
 			)
 		frappe.throw(_("Schedule Entry must have a Vehicle to create a Repair Order."), frappe.ValidationError)
@@ -257,8 +261,8 @@ def _create_repair_order_from_schedule_entry(
 		) or {}
 		existing_color = normalize_vehicle_color(veh_row.get("color"))
 		existing_plate = normalize_license_plate(veh_row.get("license_plate"))
-		fallback_color = normalize_vehicle_color(getattr(se, "provisional_vehicle_color", None))
-		fallback_plate = normalize_license_plate(getattr(se, "provisional_license_plate", None))
+		fallback_color = normalize_vehicle_color(pv.get("color"))
+		fallback_plate = normalize_license_plate(pv.get("license_plate"))
 
 		target_color = clean_color or (fallback_color if not existing_color else None)
 		target_plate = clean_plate or (fallback_plate if not existing_plate else None)

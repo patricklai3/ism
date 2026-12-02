@@ -256,7 +256,7 @@ class TestApprovalAndInspection(ISMTestCase):
 		log = ro.approval_logs[0]
 		self.assertEqual(log.ip_address, "203.0.113.42")
 		self.assertEqual(log.user_agent, "ISMTestAgent/1.0")
-		self.assertEqual(log.audit_hash, ro.audit_hash)
+		self.assertEqual(log.audit_hash, res["audit_hash"])
 
 		# Replay on fully decided RO fails cleanly
 		with self.assertRaises(frappe.ValidationError):
@@ -551,11 +551,12 @@ class TestApprovalAndInspection(ISMTestCase):
 		self.assertTrue(partial_res["success"])
 
 		ro.reload()
-		self.assertTrue(ro.signature_image)
-		self.assertTrue(ro.signature_image.startswith("/private/files/"))
+		sig_url = ro.approval_logs[-1].signature_image if ro.approval_logs else ""
+		self.assertTrue(sig_url)
+		self.assertTrue(sig_url.startswith("/private/files/"))
 		file_meta = frappe.db.get_value(
 			"File",
-			{"file_url": ro.signature_image},
+			{"file_url": sig_url},
 			["name", "is_private", "attached_to_doctype", "attached_to_name"],
 			as_dict=True,
 		)
@@ -581,7 +582,7 @@ class TestApprovalAndInspection(ISMTestCase):
 			partial_html = get_response_content("quote_approval")
 		self.assertIn(ro.name, partial_html)
 		self.assertNotIn("signature_image", partial_html)
-		self.assertNotIn(ro.signature_image, partial_html)
+		self.assertNotIn(sig_url, partial_html)
 		self.assertNotIn("/private/files/", partial_html)
 
 		# Final approval marks already_submitted=True and keeps signature_image omitted in confirmation view
@@ -606,7 +607,7 @@ class TestApprovalAndInspection(ISMTestCase):
 			final_html = get_response_content("quote_approval")
 		self.assertIn(ro.name, final_html)
 		self.assertNotIn("signature_image", final_html)
-		self.assertNotIn(ro.signature_image, final_html)
+		self.assertNotIn(sig_url, final_html)
 		self.assertNotIn("/private/files/", final_html)
 
 		template_path = frappe.get_app_path("ism", "templates", "pages", "quote_approval.html")

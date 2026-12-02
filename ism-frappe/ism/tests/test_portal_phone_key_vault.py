@@ -147,7 +147,9 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		if vehicle:
 			se_dict["repair_vehicle"] = vehicle
 		if provisional_model:
-			se_dict["provisional_vehicle_model"] = provisional_model
+			from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
+			se_dict["provisional_vehicle_json"] = build_provisional_vehicle_json(model=provisional_model)
 		se = frappe.get_doc(se_dict).insert(ignore_permissions=True)
 		self.track(se)
 		return se
@@ -295,9 +297,14 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		self.assertEqual(find_forbidden_portal_keys(customer_state), [])
 		self.assertEqual(self._count_auth_rows("Repair Order", ro.name), 1)
 
-		raw_col = frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_encrypted")
-		self.assertNotEqual(raw_col, invite_url)
-		self.assertNotIn("secret-token-98765", str(raw_col or ""))
+		raw_sql_row = frappe.db.sql(
+			"SELECT * FROM `tabRepair Order` WHERE name = %s",
+			(ro.name,),
+			as_dict=True,
+		)[0]
+		self.assertNotIn("secret-token-98765", str(raw_sql_row))
+		self.assertEqual(raw_sql_row.get("phone_key_status"), PHONE_KEY_STATUS_PROVIDED)
+		self.assertNotIn("secret-token-98765", str(raw_sql_row.get("vehicle_access_json") or ""))
 
 		stored_ct = get_decrypted_password(
 			"Repair Order", ro.name, fieldname="tesla_phone_key_encrypted", raise_exception=True
@@ -316,7 +323,7 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 			"Repair Order", ro_other.name, stored_ct, fieldname="tesla_phone_key_encrypted"
 		)
 		frappe.db.set_value(
-			"Repair Order", ro_other.name, "tesla_phone_key_status", PHONE_KEY_STATUS_PROVIDED
+			"Repair Order", ro_other.name, "phone_key_status", PHONE_KEY_STATUS_PROVIDED
 		)
 		with self.assertRaises(frappe.ValidationError):
 			phone_key_vault.get_ro_phone_key_for_staff(ro_other.name)
@@ -457,11 +464,13 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		se.repair_order = ro.name
 		se.save(ignore_permissions=True)
 
+		from ism.utils.vehicle_access import get_phone_key_meta
+
 		self.assertEqual(self._count_auth_rows("Schedule Entry", se.name), 0)
 		self.assertEqual(self._count_auth_rows("Repair Order", ro.name), 1)
 		se.reload()
-		self.assertEqual(se.tesla_phone_key_status, PHONE_KEY_STATUS_PURGED)
-		self.assertTrue(se.tesla_phone_key_purged_at)
+		self.assertEqual(se.phone_key_status, PHONE_KEY_STATUS_PURGED)
+		self.assertTrue(get_phone_key_meta(se)["purged_at"])
 		ro_reveal = phone_key_vault.get_ro_phone_key_for_staff(ro.name)
 		self.assertEqual(ro_reveal["invite_url"], invite_url)
 		self._track_action_items("Repair Order", ro.name)
@@ -489,11 +498,13 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		se_cancel.status = "Cancelled"
 		se_cancel.save(ignore_permissions=True)
 		se_cancel.reload()
-		self.assertEqual(se_cancel.tesla_phone_key_status, PHONE_KEY_STATUS_PURGED)
+		self.assertEqual(se_cancel.phone_key_status, PHONE_KEY_STATUS_PURGED)
 		self.assertEqual(self._count_auth_rows("Schedule Entry", se_cancel.name), 0)
 
 	def test_checkout_gate_release_state_and_dynamic_sms_both_pin_and_phone_key(self):
 		"""Checkout requires phone_key_removed_confirmed when Phone Key is Provided; releases key & sends ONE combined SMS."""
+		from ism.utils.vehicle_access import get_phone_key_meta
+
 		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
 		pin_vault.submit_ro_pin(ro.name, "0427")
 		phone_key_vault.submit_ro_phone_key(ro.name, "https://ts.la/add-driver/checkout-both-999")
@@ -526,11 +537,12 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 			self.track("Payment Entry", pe_name)
 
 		ro.reload()
+		pk_meta = get_phone_key_meta(ro)
 		self.assertEqual(ro.status, "Closed / Released")
-		self.assertEqual(ro.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertEqual(ro.tesla_phone_key_status, PHONE_KEY_STATUS_RELEASED)
-		self.assertTrue(ro.tesla_phone_key_released_at)
-		self.assertEqual(ro.tesla_phone_key_released_by, "Administrator")
+		self.assertEqual(ro.pin_status, PIN_STATUS_PURGED)
+		self.assertEqual(ro.phone_key_status, PHONE_KEY_STATUS_RELEASED)
+		self.assertTrue(pk_meta["released_at"])
+		self.assertEqual(pk_meta["released_by"], "Administrator")
 		self.assertEqual(self._count_auth_rows("Repair Order", ro.name, "pin_to_drive_encrypted"), 0)
 		self.assertEqual(self._count_auth_rows("Repair Order", ro.name, "tesla_phone_key_encrypted"), 0)
 
@@ -618,7 +630,7 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		ro_cancel.status = "Cancelled"
 		ro_cancel.save(ignore_permissions=True)
 		ro_cancel.reload()
-		self.assertEqual(ro_cancel.tesla_phone_key_status, PHONE_KEY_STATUS_PURGED)
+		self.assertEqual(ro_cancel.phone_key_status, PHONE_KEY_STATUS_PURGED)
 		self.assertEqual(self._count_auth_rows("Repair Order", ro_cancel.name), 0)
 		self.assertEqual(len(get_mock_sms_outbox()), 0)
 
@@ -633,7 +645,7 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		self.assertGreaterEqual(swept, 1)
 		self.assertEqual(self._count_auth_rows("Repair Order", ro_stale.name), 0)
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro_stale.name, "tesla_phone_key_status"),
+			frappe.db.get_value("Repair Order", ro_stale.name, "phone_key_status"),
 			PHONE_KEY_STATUS_RELEASED,
 		)
 

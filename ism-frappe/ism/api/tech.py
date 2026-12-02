@@ -75,8 +75,11 @@ def _format_vehicle_from_row(veh: dict[str, Any] | None) -> dict[str, Any]:
 			"vehicle_info": empty_info,
 		}
 	v_info = build_vehicle_display_dict(veh)
+	from ism.ism.doctype.repair_vehicle.vehicle_queries import _compute_vin_decoded_fields
+
+	vin_decoded = _compute_vin_decoded_fields(veh.get("vin"), veh.get("manufactured_month"))
 	vehicle_gen = str(veh.get("vehicle_generation") or "").strip()
-	manual_url = str(veh.get("recommended_manual_url") or "").strip()
+	manual_url = str(vin_decoded.get("recommended_manual_url") or "").strip()
 	if (not vehicle_gen or not manual_url) and (veh.get("model") or vehicle_gen):
 		details = get_tesla_manual_details_for_vehicle(veh)
 		vehicle_gen = vehicle_gen or str(details.get("vehicle_generation") or "").strip()
@@ -90,8 +93,8 @@ def _format_vehicle_from_row(veh: dict[str, Any] | None) -> dict[str, Any]:
 		"model_year": str(v_info.get("model_year") or ""),
 		"manufacturer": str(v_info.get("manufacturer") or ""),
 		"model": str(v_info.get("model") or ""),
-		"trim": str(veh.get("trim") or "").strip(),
-		"drivetrain": str(veh.get("drivetrain") or "").strip(),
+		"trim": str(vin_decoded.get("trim") or "").strip(),
+		"drivetrain": str(vin_decoded.get("drivetrain") or "").strip(),
 		"vehicle_generation": vehicle_gen,
 		"recommended_manual_url": manual_url,
 		"vehicle_info": v_info,
@@ -406,12 +409,9 @@ def _fetch_vehicle_map(vehicle_names: list[str]) -> dict[str, dict[str, Any]]:
 			"model",
 			"license_plate",
 			"vin",
-			"trim",
-			"drivetrain",
 			"drive_unit",
 			"manufactured_month",
 			"vehicle_generation",
-			"recommended_manual_url",
 		],
 	)
 	return {str(r["name"]): _format_vehicle_from_row(r) for r in rows if r.get("name")}
@@ -508,7 +508,7 @@ def list_my_jobs(
 				f"""
 				SELECT name, status, vehicle_location, vehicle, customer,
 				       odometer_in, odometer_out, progress_percent,
-				       picked_up_at, parked_at, pin_to_drive_status, modified
+				       picked_up_at, parked_at, pin_status, modified
 				FROM `tabRepair Order`
 				WHERE {ro_base_where} AND status IN %s
 				ORDER BY {ro_order_by}
@@ -576,7 +576,7 @@ def list_my_jobs(
 			"progress_percent": flt(ro.get("progress_percent"), 1),
 			"picked_up_at": str(ro["picked_up_at"]) if ro.get("picked_up_at") else None,
 			"parked_at": str(ro["parked_at"]) if ro.get("parked_at") else None,
-			"has_pin": bool(ro.get("pin_to_drive_status") == "Provided"),
+			"has_pin": bool(ro.get("pin_status") == "Provided"),
 			"thread_key": t_key,
 			"board_status": t_row.get("board_status") or "ACTIVE",
 			"open_exception_count": cint(t_row.get("open_action_count") or 0),
@@ -640,12 +640,9 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 					"model",
 					"license_plate",
 					"vin",
-					"trim",
-					"drivetrain",
 					"drive_unit",
 					"manufactured_month",
 					"vehicle_generation",
-					"recommended_manual_url",
 				],
 				as_dict=True,
 			)
@@ -774,7 +771,6 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 				"idx": cint(item.idx),
 				"inspection_description": item.inspection_description or "",
 				"status": item.status or "Pending",
-				"condition": getattr(item, "condition", None) or "",
 				"notes": getattr(item, "notes", None) or "",
 				"inspected_by": getattr(item, "inspected_by", None) or None,
 				"inspected_at": str(item.inspected_at) if getattr(item, "inspected_at", None) else None,

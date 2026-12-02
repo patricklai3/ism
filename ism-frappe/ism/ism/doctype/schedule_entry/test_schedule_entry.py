@@ -7,6 +7,7 @@ from unittest.mock import patch
 import frappe
 from ism.ism.doctype.repair_order.repair_order import RepairOrder
 from ism.tests.base import ISMTestCase
+from ism.utils.provisional_vehicle import build_provisional_vehicle_json
 
 
 class TestScheduleEntry(ISMTestCase):
@@ -100,6 +101,8 @@ class TestScheduleEntry(ISMTestCase):
 		self.assertEqual(se_empty.get_display_customer(), "Guest")
 		self.assertEqual(se_empty.get_display_vehicle(), "")
 
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
 		se_prov = self._insert_entry({
 			"doctype": "Schedule Entry",
 			"entry_type": "Diagnostic",
@@ -108,7 +111,7 @@ class TestScheduleEntry(ISMTestCase):
 			"provisional_customer_name": "Alice Walker",
 			"provisional_phone": "555-123-4567",
 			"provisional_email": "alice@example.com",
-			"provisional_vehicle_info": "2024 Model Y Red",
+			"provisional_vehicle_json": build_provisional_vehicle_json(info="2024 Model Y Red"),
 		})
 
 		self.assertEqual(se_prov.get_display_customer(), "Alice Walker")
@@ -257,20 +260,25 @@ class TestScheduleEntry(ISMTestCase):
 		})
 		self.assertEqual(se_linked.get_display_vehicle(), "2023 Pearl White Model Y (SE 123)")
 
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json, parse_provisional_vehicle
+
 		se_prov = self._insert_entry({
 			"doctype": "Schedule Entry",
 			"entry_type": "Diagnostic",
 			"provisional_customer_name": "Provisional Driver",
-			"provisional_vehicle_year": 2024,
-			"provisional_vehicle_color": "  Stealth Grey ",
-			"provisional_vehicle_model": "Model 3",
-			"provisional_license_plate": "  prv 888 ",
+			"provisional_vehicle_json": build_provisional_vehicle_json(
+				year=2024,
+				color="  Stealth Grey ",
+				model="Model 3",
+				license_plate="  prv 888 ",
+			),
 			"scheduled_date": frappe.utils.today(),
 			"scheduled_time": "11:00:00",
 			"estimated_duration": 60,
 		})
-		self.assertEqual(se_prov.provisional_vehicle_color, "Stealth Grey")
-		self.assertEqual(se_prov.provisional_license_plate, "PRV 888")
+		pv = parse_provisional_vehicle(se_prov)
+		self.assertEqual(pv["color"], "Stealth Grey")
+		self.assertEqual(pv["license_plate"], "PRV 888")
 		self.assertEqual(se_prov.get_display_vehicle(), "2024 Stealth Grey Model 3 (PRV 888)")
 
 	def test_create_ro_from_schedule_entry_color_plate_enforcement_and_persistence(self):
@@ -480,7 +488,7 @@ class TestScheduleEntry(ISMTestCase):
 				"entry_type": "Diagnostic",
 				"provisional_customer_name": "Spouse Driver",
 				"provisional_phone": "+16045559991",
-				"provisional_license_plate": "ev-7788",
+				"provisional_vehicle_json": build_provisional_vehicle_json(license_plate="ev-7788"),
 				"scheduled_date": target_date,
 				"scheduled_time": "08:30:00",
 				"estimated_duration": 45,
@@ -496,7 +504,7 @@ class TestScheduleEntry(ISMTestCase):
 				"entry_type": "Diagnostic",
 				"provisional_customer_name": "Another Driver",
 				"provisional_phone": "+16045559992",
-				"provisional_vin_or_plate": veh.vin.lower(),
+				"provisional_vehicle_json": build_provisional_vehicle_json(vin_or_plate=veh.vin.lower()),
 				"scheduled_date": target_date,
 				"scheduled_time": "08:15:00",
 				"estimated_duration": 30,
@@ -513,10 +521,12 @@ class TestScheduleEntry(ISMTestCase):
 			"booking_source": "Website Self-Serve",
 			"provisional_customer_name": "test",
 			"provisional_phone": "+15552311564",
-			"provisional_vehicle_year": 2023,
-			"provisional_vehicle_model": "Model 3",
-			"provisional_vehicle_color": "Pearl White",
-			"provisional_vehicle_info": "2023 Pearl White Model 3",
+			"provisional_vehicle_json": build_provisional_vehicle_json(
+				year=2023,
+				model="Model 3",
+				color="Pearl White",
+				info="2023 Pearl White Model 3",
+			),
 			"scheduled_date": slot5_date,
 			"scheduled_time": "08:00:00",
 			"estimated_duration": 60,
@@ -532,10 +542,12 @@ class TestScheduleEntry(ISMTestCase):
 				"booking_source": "Website Self-Serve",
 				"provisional_customer_name": "Test User",
 				"provisional_phone": "555-231-1564",
-				"provisional_vehicle_year": 0,
-				"provisional_vehicle_model": "Model 3",
-				"provisional_vehicle_color": "Pearl White",
-				"provisional_vehicle_info": "Pearl White Model 3",
+				"provisional_vehicle_json": build_provisional_vehicle_json(
+					year=0,
+					model="Model 3",
+					color="Pearl White",
+					info="Pearl White Model 3",
+				),
 				"scheduled_date": slot5_date,
 				"scheduled_time": "08:30:00",
 				"estimated_duration": 45,
@@ -560,8 +572,10 @@ class TestScheduleEntry(ISMTestCase):
 				"doctype": "Schedule Entry",
 				"entry_type": "Diagnostic",
 				"provisional_phone": "+15552311564",
-				"provisional_vehicle_model": "Model Y",
-				"provisional_vehicle_color": "Deep Blue",
+				"provisional_vehicle_json": build_provisional_vehicle_json(
+					model="Model Y",
+					color="Deep Blue",
+				),
 				"scheduled_date": slot5_date,
 				"scheduled_time": "08:30:00",
 				"estimated_duration": 30,
@@ -576,8 +590,10 @@ class TestScheduleEntry(ISMTestCase):
 					"doctype": "Schedule Entry",
 					"entry_type": "Diagnostic",
 					"provisional_phone": "+15552311564",
-					"provisional_vehicle_model": "Model S",
-					"provisional_vehicle_color": "Ultra Red",
+					"provisional_vehicle_json": build_provisional_vehicle_json(
+						model="Model S",
+						color="Ultra Red",
+					),
 					"scheduled_date": slot5_date,
 					"scheduled_time": "08:30:00",
 					"estimated_duration": 30,
@@ -616,10 +632,12 @@ class TestScheduleEntry(ISMTestCase):
 			"entry_type": "Diagnostic",
 			"provisional_customer_name": "Other Customer",
 			"provisional_phone": "+15559998888",
-			"provisional_vehicle_year": 2023,
-			"provisional_vehicle_model": "Model 3",
-			"provisional_vehicle_color": "Pearl White",
-			"provisional_vehicle_info": "2023 Pearl White Model 3",
+			"provisional_vehicle_json": build_provisional_vehicle_json(
+				year=2023,
+				model="Model 3",
+				color="Pearl White",
+				info="2023 Pearl White Model 3",
+			),
 			"scheduled_date": slot5_date,
 			"scheduled_time": "08:30:00",
 			"estimated_duration": 45,

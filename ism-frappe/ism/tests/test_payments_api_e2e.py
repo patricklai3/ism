@@ -459,7 +459,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 
 		ro_dep.reload()
 		self.assertEqual(flt(ro_dep.deposit_amount, 2), 150.0)
-		self.assertEqual(ro_dep.deposit_request_status, DEPOSIT_REQ_PAID)
+		self.assertEqual(payments_pkg.get_ro_payment_state(ro_dep.name)["deposit_request"]["status"], DEPOSIT_REQ_PAID)
 
 		# --- B. Invoice Balance E2E ---
 		ro_inv = self._create_ro(status="Work Completed", labor_hours=1.0)
@@ -729,7 +729,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 			any(
 				r.get("event_type") == "payment.erpnext_posting_failed"
 				and r.get("status_after") == TX_STATUS_RECONCILIATION_ERROR
-				for r in json.loads(tx_cfg.webhook_audit_trace or "[]")
+				for r in (tx_cfg.get_gateway_metadata().get("webhook_audit_trace") or [])
 			)
 		)
 		alerts_cfg = frappe.get_all(
@@ -762,8 +762,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 		self.track("Payment Entry", recovered["payment_entry"])
 		self.assertEqual(recovered["status"], TX_STATUS_POSTED)
 		self.assertEqual(recovered["erpnext_sync_status"], "Posted")
-		ro_cfg.reload()
-		self.assertEqual(ro_cfg.deposit_request_status, DEPOSIT_REQ_PAID)
+		self.assertEqual(payments_pkg.get_ro_payment_state(ro_cfg.name)["deposit_request"]["status"], DEPOSIT_REQ_PAID)
 
 		# Case B: PaymentEntry.submit fails mid-posting — savepoint rolls back draft PE only
 		ro_sub = self._create_ro(status="Authorized - In Progress", labor_hours=2.0)
@@ -876,7 +875,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 		self.assertTrue(
 			any(
 				entry.get("event_type") == "payment.amount_mismatch"
-				for entry in json.loads(tx.webhook_audit_trace or "[]")
+				for entry in (tx.get_gateway_metadata().get("webhook_audit_trace") or [])
 			)
 		)
 
@@ -928,7 +927,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 						{
 							"status": TX_STATUS_RECONCILIATION_ERROR,
 							"square_payment_id": sq_id,
-							"square_status": "COMPLETED",
+							"gateway_metadata": json.dumps({"square_status": "COMPLETED"}),
 							"erpnext_sync_status": "Manual Review Required",
 						},
 					)
@@ -948,7 +947,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 			self.assertEqual(res["status"], TX_STATUS_RECONCILIATION_ERROR)
 			self.assertEqual(tx.status, TX_STATUS_RECONCILIATION_ERROR)
 			self.assertEqual(tx.square_payment_id, sq_id)
-			self.assertEqual(tx.square_status, "COMPLETED")
+			self.assertEqual(tx.get_gateway_metadata().get("square_status"), "COMPLETED")
 			return tx
 
 		# 1. RequestException after webhook settled tx to Reconciliation Error
@@ -973,7 +972,7 @@ class TestPaymentsApiE2E(ISMTestCase):
 			self.assertTrue(stale_res["idempotent_replay"])
 			tx_timeout.reload()
 			self.assertEqual(tx_timeout.status, TX_STATUS_RECONCILIATION_ERROR)
-			self.assertEqual(tx_timeout.square_status, "COMPLETED")
+			self.assertEqual(tx_timeout.get_gateway_metadata().get("square_status"), "COMPLETED")
 
 	def test_12_exact_cent_deposit_balance_and_one_cent_overpayment_review(self):
 		"""CH-474: Exact integer-cent checks reject $0.01 over-deposit/paid-RO deposit and flag $0.01 overpayment."""

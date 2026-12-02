@@ -20,7 +20,6 @@
   "odometer_out",
   "status",
   "sec_check_in",
-  "check_in_date",
   "checkout_date",
   "col_check_in",
   "inspection_template",
@@ -35,18 +34,12 @@
   "shop_supplies_amount",
   "environmental_fee_amount",
   "col_totals",
-  "net_total",
   "grand_total",
   "sec_auth",
   "approval_status",
   "approval_token",
   "approval_token_expiry",
-  "authorized_by",
-  "authorized_at",
   "col_auth",
-  "signature_image",
-  "verbal_notes",
-  "audit_hash",
   "approval_logs",
   "tab_workshop",
   "sec_bay",
@@ -58,32 +51,12 @@
   "col_bay",
   "progress_percent",
   "total_bay_hours",
-  "vehicle_released",
   "required_capabilities_json",
   "manual_parts_hold",
-  "sec_pin_to_drive",
-  "pin_to_drive_status",
-  "pin_to_drive_encrypted",
-  "pin_to_drive_submitted_at",
-  "pin_to_drive_updated_at",
-  "cb_pin_to_drive",
-  "pin_to_drive_opted_out_at",
-  "pin_to_drive_purged_at",
-  "pin_to_drive_last_viewed_by",
-  "pin_to_drive_last_viewed_at",
-  "pin_to_drive_view_count",
-  "sec_tesla_phone_key",
-  "tesla_phone_key_status",
-  "tesla_phone_key_encrypted",
-  "tesla_phone_key_submitted_at",
-  "tesla_phone_key_updated_at",
-  "cb_tesla_phone_key",
-  "tesla_phone_key_released_at",
-  "tesla_phone_key_released_by",
-  "tesla_phone_key_purged_at",
-  "tesla_phone_key_last_viewed_by",
-  "tesla_phone_key_last_viewed_at",
-  "tesla_phone_key_view_count",
+  "sec_vehicle_access",
+  "pin_status",
+  "phone_key_status",
+  "vehicle_access_json",
   "sec_time",
   "time_logs",
   "tab_billing",
@@ -93,16 +66,7 @@
   "col_payment",
   "deposit_amount",
   "paid_amount",
-  "outstanding_amount",
-  "sec_deposit_request",
-  "deposit_request_status",
-  "deposit_request_amount",
-  "deposit_request_note",
-  "cb_deposit_request",
-  "deposit_request_requested_by",
-  "deposit_request_requested_at",
-  "deposit_request_paid_at",
-  "deposit_request_transaction"
+  "outstanding_amount"
  ],
  "fields": [
   {
@@ -215,13 +179,6 @@
   },
   {
    "allow_on_submit": 1,
-   "default": "Now",
-   "fieldname": "check_in_date",
-   "fieldtype": "Datetime",
-   "label": "Check-in Date"
-  },
-  {
-   "allow_on_submit": 1,
    "fieldname": "checkout_date",
    "fieldtype": "Datetime",
    "label": "Checkout Date",
@@ -308,14 +265,6 @@
   },
   {
    "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "net_total",
-   "fieldtype": "Currency",
-   "label": "Net Total",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
    "columns": 2,
    "default": "0",
    "fieldname": "grand_total",
@@ -356,43 +305,8 @@
    "read_only": 1
   },
   {
-   "allow_on_submit": 1,
-   "fieldname": "authorized_by",
-   "fieldtype": "Data",
-   "label": "Authorized By",
-   "permlevel": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "authorized_at",
-   "fieldtype": "Datetime",
-   "label": "Authorized At",
-   "permlevel": 1
-  },
-  {
    "fieldname": "col_auth",
    "fieldtype": "Column Break"
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "signature_image",
-   "fieldtype": "Attach Image",
-   "label": "Customer Signature",
-   "permlevel": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "verbal_notes",
-   "fieldtype": "Small Text",
-   "label": "Verbal Authorization Notes",
-   "permlevel": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "audit_hash",
-   "fieldtype": "Data",
-   "label": "Audit Hash",
-   "read_only": 1
   },
   {
    "allow_on_submit": 1,
@@ -474,14 +388,6 @@
   },
   {
    "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "vehicle_released",
-   "fieldtype": "Check",
-   "label": "Vehicle Released",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
    "fieldname": "required_capabilities_json",
    "fieldtype": "JSON",
    "label": "Required Capabilities (JSON)",
@@ -498,184 +404,45 @@
   },
   {
    "collapsible": 1,
-   "fieldname": "sec_pin_to_drive",
+   "fieldname": "sec_vehicle_access",
    "fieldtype": "Section Break",
-   "label": "Vehicle PIN-to-Drive (Ephemeral)"
+   "label": "Vehicle Access Credentials (Ephemeral)"
   },
   {
    "allow_on_submit": 1,
    "default": "Not Prompted",
-   "fieldname": "pin_to_drive_status",
+   "fieldname": "pin_status",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "PIN-to-Drive Status",
-   "options": "Not Prompted\nProvided\nOpted Out\nPurged",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_encrypted",
-   "fieldtype": "Password",
-   "hidden": 1,
-   "label": "PIN-to-Drive (Encrypted)",
    "no_copy": 1,
-   "print_hide": 1,
+   "options": "Not Prompted\nProvided\nOpted Out\nPurged",
    "read_only": 1,
-   "report_hide": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_submitted_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Submitted At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_updated_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Updated At",
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_pin_to_drive",
-   "fieldtype": "Column Break"
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_opted_out_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Opted Out At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_purged_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Purged At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_last_viewed_by",
-   "fieldtype": "Link",
-   "label": "PIN Last Viewed By",
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "pin_to_drive_last_viewed_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Last Viewed At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "pin_to_drive_view_count",
-   "fieldtype": "Int",
-   "label": "PIN View Count",
-   "read_only": 1
-  },
-  {
-   "collapsible": 1,
-   "fieldname": "sec_tesla_phone_key",
-   "fieldtype": "Section Break",
-   "label": "Tesla Phone Key (Optional Ephemeral)"
+   "search_index": 1
   },
   {
    "allow_on_submit": 1,
    "default": "Not Provided",
-   "fieldname": "tesla_phone_key_status",
+   "fieldname": "phone_key_status",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Tesla Phone Key Status",
    "no_copy": 1,
    "options": "Not Provided\nProvided\nReleased\nPurged",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_encrypted",
-   "fieldtype": "Password",
+   "default": "{}",
+   "fieldname": "vehicle_access_json",
+   "fieldtype": "JSON",
    "hidden": 1,
-   "label": "Tesla Phone Key Invite (Encrypted)",
+   "label": "Vehicle Access Metadata (JSON)",
    "no_copy": 1,
    "print_hide": 1,
    "read_only": 1,
    "report_hide": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_submitted_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Submitted At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_updated_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Updated At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_tesla_phone_key",
-   "fieldtype": "Column Break"
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_released_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Released At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_released_by",
-   "fieldtype": "Link",
-   "label": "Phone Key Released By",
-   "no_copy": 1,
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_purged_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Purged At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_last_viewed_by",
-   "fieldtype": "Link",
-   "label": "Phone Key Last Viewed By",
-   "no_copy": 1,
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "tesla_phone_key_last_viewed_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Last Viewed At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "tesla_phone_key_view_count",
-   "fieldtype": "Int",
-   "label": "Phone Key View Count",
-   "no_copy": 1,
-   "read_only": 1
   },
   {
    "fieldname": "sec_time",
@@ -690,7 +457,7 @@
    "options": "Repair Order Time Log"
   },
   {
-   "depends_on": "eval:in_list(['Work Completed', 'Billed / Paid', 'Closed / Released', 'Cancelled'], doc.status) || doc.vehicle_location == 'Completed / Parked in Lot' || doc.vehicle_released || (doc.deposit_request_status && doc.deposit_request_status !== 'None') || flt(doc.deposit_amount) > 0",
+   "depends_on": "eval:in_list(['Work Completed', 'Billed / Paid', 'Closed / Released', 'Cancelled'], doc.status) || doc.vehicle_location == 'Completed / Parked in Lot' || flt(doc.deposit_amount) > 0 || flt(doc.paid_amount) > 0",
    "fieldname": "tab_billing",
    "fieldtype": "Tab Break",
    "label": "Billing & Release"
@@ -745,75 +512,11 @@
    "fieldtype": "Currency",
    "label": "Outstanding Amount",
    "read_only": 1
-  },
-  {
-   "fieldname": "sec_deposit_request",
-   "fieldtype": "Section Break",
-   "label": "Online Deposit Request"
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "None",
-   "fieldname": "deposit_request_status",
-   "fieldtype": "Select",
-   "label": "Deposit Request Status",
-   "options": "None\nRequested\nPaid\nCancelled",
-   "read_only": 1,
-   "search_index": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "deposit_request_amount",
-   "fieldtype": "Currency",
-   "label": "Deposit Request Amount",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "deposit_request_note",
-   "fieldtype": "Small Text",
-   "label": "Deposit Request Note",
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_deposit_request",
-   "fieldtype": "Column Break"
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "deposit_request_requested_by",
-   "fieldtype": "Link",
-   "label": "Deposit Requested By",
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "deposit_request_requested_at",
-   "fieldtype": "Datetime",
-   "label": "Deposit Requested At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "deposit_request_paid_at",
-   "fieldtype": "Datetime",
-   "label": "Deposit Paid At",
-   "read_only": 1
-  },
-  {
-   "allow_on_submit": 1,
-   "fieldname": "deposit_request_transaction",
-   "fieldtype": "Link",
-   "label": "Deposit Payment Transaction",
-   "options": "ISM Payment Transaction",
-   "read_only": 1
   }
  ],
  "is_submittable": 0,
  "links": [],
- "modified": "2026-11-26 06:05:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "Repair Order",

@@ -1678,10 +1678,8 @@ class TestPartsManagement(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Vehicle",
 			veh.name,
-			{
-				"vehicle_generation": None,
-				"recommended_manual_url": "https://service.tesla.com/docs/ModelX/Palladium/ServiceManual/en-us/",
-			},
+			"vehicle_generation",
+			None,
 			update_modified=False,
 		)
 		backfill_service_package_models()
@@ -1689,8 +1687,10 @@ class TestPartsManagement(ISMTestCase):
 		self.assertGreaterEqual(v_updated, 1)
 		veh.reload()
 		self.assertEqual(veh.vehicle_generation, "Model X Mar 2021 - May 2025")
+		from ism.utils.tesla.catalog import get_tesla_manual_url_for_vehicle
+
 		self.assertEqual(
-			veh.recommended_manual_url,
+			get_tesla_manual_url_for_vehicle(veh),
 			"https://service.tesla.com/docs/ModelX/ServiceManual/Palladium/en-us/",
 		)
 

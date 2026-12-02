@@ -36,6 +36,8 @@
   "required_capabilities_json",
   "is_comeback",
   "original_technician",
+  "safety_hazard",
+  "deferred_status",
   "tesla_manual_url",
   "advisor_notes"
  ],
@@ -285,11 +287,26 @@
    "fieldtype": "Link",
    "label": "Original Technician",
    "options": "Employee"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "safety_hazard",
+   "fieldtype": "Check",
+   "label": "Safety Hazard"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "deferred_status",
+   "fieldtype": "Select",
+   "label": "Deferred Status",
+   "options": "\nOpen\nScheduled\nCompleted\nDismissed",
+   "search_index": 1
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-11-25 00:00:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "Repair Order Service",

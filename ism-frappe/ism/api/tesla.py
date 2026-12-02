@@ -474,14 +474,20 @@ def link_vehicle_customer(
 	vehicle: str,
 	customer: str,
 	is_primary: Any = False,
-	relationship: Optional[str] = None,
+	relationship: str | None = None,
+	contact_name: str | None = None,
+	contact_phone: str | None = None,
+	contact_email: str | None = None,
 ) -> dict[str, Any]:
-	"""Link or update a secondary or primary customer owner on a Repair Vehicle."""
+	"""Assign primary customer on a Repair Vehicle and optionally link/create a secondary driver Contact."""
 	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "write", throw=True)
 	vehicle = _require_non_empty_str(vehicle, "Vehicle")
 	customer = _require_non_empty_str(customer, "Customer")
 	relationship = _optional_str(relationship, "Relationship")
+	contact_name = _optional_str(contact_name, "Contact Name")
+	contact_phone = _optional_str(contact_phone, "Contact Phone")
+	contact_email = _optional_str(contact_email, "Contact Email")
 
 	if not frappe.db.exists("Customer", customer):
 		frappe.throw(frappe._("Customer {0} does not exist.").format(customer), frappe.DoesNotExistError)
@@ -490,25 +496,49 @@ def link_vehicle_customer(
 	vehicle_name = resolve_vehicle_identifier(vehicle)
 	vdoc = frappe.get_doc("Repair Vehicle", vehicle_name)
 	vdoc.check_permission("write")
-	vdoc.add_customer(
-		customer=customer,
-		is_primary=_coerce_bool(is_primary),
-		relationship=relationship,
-	)
-	vdoc.reload()
-	return {
+
+	has_secondary_contact = bool(contact_name or contact_phone or contact_email)
+	primary_flag = _coerce_bool(is_primary)
+	if primary_flag or not vdoc.customer or not has_secondary_contact:
+		vdoc.add_customer(
+			customer=customer,
+			is_primary=True,
+			relationship=relationship,
+		)
+		vdoc.reload()
+
+	linked_contact_name: str | None = None
+	if has_secondary_contact:
+		frappe.has_permission("Contact", "create", throw=True)
+		display_name = contact_name or relationship or customer
+		name_parts = display_name.split(None, 1)
+		first_name = name_parts[0]
+		last_name = name_parts[1] if len(name_parts) > 1 else ""
+		contact_payload: dict[str, Any] = {
+			"doctype": "Contact",
+			"first_name": first_name,
+			"last_name": last_name,
+			"designation": relationship or "Secondary Driver",
+			"links": [{"link_doctype": "Customer", "link_name": vdoc.customer or customer}],
+		}
+		if contact_email:
+			contact_payload["email_ids"] = [{"email_id": contact_email, "is_primary": 1}]
+		if contact_phone:
+			contact_payload["phone_nos"] = [{"phone": contact_phone, "is_primary_mobile_no": 1}]
+		contact_doc = frappe.get_doc(contact_payload)
+		contact_doc.insert()
+		linked_contact_name = contact_doc.name
+
+	from ism.ism.doctype.repair_vehicle.vehicle_queries import _collect_vehicle_owners
+
+	result: dict[str, Any] = {
 		"vehicle": vdoc.name,
 		"primary_customer": vdoc.customer,
-		"owners": [
-			{
-				"customer": row.customer,
-				"customer_name": row.customer_name,
-				"is_primary": cint(row.is_primary),
-				"relationship": row.relationship or "",
-			}
-			for row in (vdoc.customers or [])
-		],
+		"owners": _collect_vehicle_owners(vdoc),
 	}
+	if linked_contact_name:
+		result["contact"] = linked_contact_name
+	return result
 
 
 def _require_non_empty_str(value: Any, label: str) -> str:
@@ -651,7 +681,7 @@ def _parse_raw_procedure_data(data: Optional[Union[dict[str, Any], str]]) -> dic
 
 def _ro_has_prior_authorization(ro) -> bool:
 	return bool(
-		ro.authorized_at
+		getattr(ro, "approval_logs", None)
 		or any(s.status == "Approved" for s in (ro.services or []))
 		or ro.approval_status in ("Approved", "Partially Approved")
 		or ro.status in ("Authorized - In Progress", "Waiting on Parts", "Work Completed", "Billed / Paid")

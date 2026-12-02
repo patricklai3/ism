@@ -1741,14 +1741,18 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertIsNone(confirm_res["vehicle_info"]["license_plate"])
 
 		frappe.set_user("Administrator")
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
 		se = frappe.get_doc("Schedule Entry", confirm_res["booking_reference"])
-		self.assertFalse(se.provisional_license_plate)
-		self.assertEqual(se.provisional_vehicle_color, "Stealth Grey")
-		self.assertEqual(se.provisional_vehicle_info, "2023 Stealth Grey Model 3")
+		pv = parse_provisional_vehicle(se)
+		self.assertFalse(pv["license_plate"])
+		self.assertEqual(pv["color"], "Stealth Grey")
+		self.assertEqual(pv["info"], "2023 Stealth Grey Model 3")
 
 	def test_guest_booking_rejects_overlapping_same_vehicle_with_sanitized_409(self) -> None:
 		"""Guest /book rejects overlapping booking for an already-booked plate with sanitized 409 VEHICLE_CONFLICT."""
 		from ism.booking.contracts import ERR_VEHICLE_CONFLICT
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
 
 		target_date = str(add_days(self.base_date, 5))
 		phone_first = "+14165550141"
@@ -1767,9 +1771,11 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 				"service_bay": self.bay1,
 				"provisional_customer_name": "First Owner",
 				"provisional_phone": phone_first,
-				"provisional_vehicle_model": "Model 3",
-				"provisional_vehicle_color": "Pearl White",
-				"provisional_license_plate": "OVL 409",
+				"provisional_vehicle_json": build_provisional_vehicle_json(
+					model="Model 3",
+					color="Pearl White",
+					license_plate="OVL 409",
+				),
 			}
 		).insert(ignore_permissions=True)
 		self.track(existing_se)
@@ -1822,7 +1828,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 				"service_bay": self.bay1,
 				"provisional_customer_name": "First Owner",
 				"provisional_phone": phone_first,
-				"provisional_license_plate": "OVL 409",
+				"provisional_vehicle_json": build_provisional_vehicle_json(license_plate="OVL 409"),
 			}
 		).insert(ignore_permissions=True)
 		self.track(race_se)

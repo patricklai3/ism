@@ -171,25 +171,26 @@ class TestSimulationFoundation(ISMTestCase):
 		manifest = self.get_manifest()
 		ctx = self.sim_context()
 
-		# Multi-owner household & commercial fleet checks
+		# Household primary owner & commercial fleet checks (VIN decoded on read)
+		from ism.ism.doctype.repair_order.fulfillment import query_deferred_services_for_vehicle
+		from ism.ism.doctype.repair_vehicle.vin_decoder import decode_tesla_vin
+
 		hh_veh = frappe.get_doc("Repair Vehicle", manifest.resolve("vehicles.veh_modelx_household"))
-		self.assertEqual(int(hh_veh.is_valid_vin), 1)
-		self.assertEqual(len(hh_veh.customers), 2)
-		self.assertEqual(
-			{r.customer for r in hh_veh.customers},
-			{manifest.resolve("customers.household_primary"), manifest.resolve("customers.household_secondary")},
-		)
+		self.assertTrue(decode_tesla_vin(hh_veh.vin).get("is_valid_vin"))
+		self.assertEqual(hh_veh.customer, manifest.resolve("customers.household_primary"))
 
 		fleet_vehs = frappe.get_all(
 			"Repair Vehicle",
 			filters={"customer": manifest.resolve("customers.fleet_1")},
-			fields=["name", "is_valid_vin", "model"],
+			fields=["name", "vin", "model"],
 		)
 		self.assertEqual(len(fleet_vehs), 5)
-		self.assertTrue(all(int(v.is_valid_vin) == 1 for v in fleet_vehs))
+		self.assertTrue(all(decode_tesla_vin(v.vin).get("is_valid_vin") for v in fleet_vehs))
 
-		liam_veh = frappe.get_doc("Repair Vehicle", manifest.resolve("vehicles.veh_model3_liam"))
-		self.assertTrue(any(int(d.safety_hazard) == 1 and d.status == "Open Recommendation" for d in liam_veh.deferred_services))
+		liam_deferred = query_deferred_services_for_vehicle(manifest.resolve("vehicles.veh_model3_liam"))
+		self.assertTrue(
+			any(int(d.safety_hazard) == 1 and d.status == "Open" for d in liam_deferred)
+		)
 
 		# Symmetrical package single-side + opposite-side duplication + side='both'
 		ro_sym = ctx.ro("sym_single").for_customer("retail_1", "veh_model3_liam").with_package("symmetrical_fore_link").build("draft_estimate")
@@ -317,8 +318,10 @@ class TestSimulationFoundation(ISMTestCase):
 			.build("partially_approved_with_deferred")
 		)
 		self.assertEqual(ro_part.approval_status, "Partially Approved")
-		veh_sophia = frappe.get_doc("Repair Vehicle", ctx.manifest.resolve("vehicles.veh_modely_sophia"))
-		deferred_row = next((d for d in veh_sophia.deferred_services if d.repair_order == ro_part.name), None)
+		from ism.ism.doctype.repair_order.fulfillment import query_deferred_services_for_vehicle
+
+		sophia_deferred = query_deferred_services_for_vehicle(ctx.manifest.resolve("vehicles.veh_modely_sophia"))
+		deferred_row = next((d for d in sophia_deferred if d.repair_order == ro_part.name), None)
 		self.assertIsNotNone(deferred_row)
 		self.assertEqual(int(deferred_row.safety_hazard), 1)
 
@@ -352,7 +355,7 @@ class TestSimulationFoundation(ISMTestCase):
 		)
 		self.assertEqual(ro_closed.status, "Closed / Released")
 		self.assertEqual(ro_closed.payment_status, "Paid")
-		self.assertEqual(int(ro_closed.vehicle_released), 1)
+		self.assertEqual(ro_closed.vehicle_location, "Released to Customer")
 		self.assertEqual(int(ro_closed.odometer_out), 64325)
 		si = frappe.get_doc("Sales Invoice", ctx.manifest.resolve("sis.closed_si"))
 		self.assertEqual(si.docstatus, 1)

@@ -22,29 +22,19 @@
   "square_environment",
   "idempotency_key",
   "square_payment_id",
-  "square_order_id",
-  "square_location_id",
-  "square_status",
   "cb_square",
   "square_receipt_url",
-  "square_receipt_number",
   "card_brand",
   "card_last4",
   "sec_erpnext",
   "payment_entry",
-  "paid_to_account",
   "posted_at",
   "erpnext_sync_status",
   "cb_erpnext",
   "initiated_by",
   "client_ip",
   "error_message",
-  "sec_webhooks",
-  "last_webhook_event_id",
-  "last_webhook_event_type",
-  "processed_webhook_event_ids",
-  "refund_ids_json",
-  "webhook_audit_trace"
+  "gateway_metadata"
  ],
  "fields": [
   {
@@ -111,7 +101,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Initiated\nPending\nCompleted\nPosted\nFailed\nVoided\nPartially Refunded\nRefunded\nReconciliation Error",
+   "options": "Requested\nInitiated\nPending\nCompleted\nPosted\nFailed\nVoided\nPartially Refunded\nRefunded\nReconciliation Error",
    "reqd": 1,
    "search_index": 1
   },
@@ -154,9 +144,8 @@
    "fieldname": "square_environment",
    "fieldtype": "Select",
    "label": "Square Environment",
-   "options": "Sandbox\nProduction\nMock (Deterministic Test)",
-   "read_only": 1,
-   "reqd": 1
+   "options": "Disabled\nSandbox\nProduction\nMock (Deterministic Test)",
+   "read_only": 1
   },
   {
    "fieldname": "idempotency_key",
@@ -174,24 +163,6 @@
    "unique": 1
   },
   {
-   "fieldname": "square_order_id",
-   "fieldtype": "Data",
-   "label": "Square Order ID",
-   "read_only": 1
-  },
-  {
-   "fieldname": "square_location_id",
-   "fieldtype": "Data",
-   "label": "Square Location ID",
-   "read_only": 1
-  },
-  {
-   "fieldname": "square_status",
-   "fieldtype": "Data",
-   "label": "Square Raw Status",
-   "read_only": 1
-  },
-  {
    "fieldname": "cb_square",
    "fieldtype": "Column Break"
   },
@@ -199,12 +170,6 @@
    "fieldname": "square_receipt_url",
    "fieldtype": "Data",
    "label": "Square Receipt URL",
-   "read_only": 1
-  },
-  {
-   "fieldname": "square_receipt_number",
-   "fieldtype": "Data",
-   "label": "Square Receipt Number",
    "read_only": 1
   },
   {
@@ -231,13 +196,6 @@
    "options": "Payment Entry",
    "read_only": 1,
    "search_index": 1
-  },
-  {
-   "fieldname": "paid_to_account",
-   "fieldtype": "Link",
-   "label": "Paid To Account",
-   "options": "Account",
-   "read_only": 1
   },
   {
    "fieldname": "posted_at",
@@ -276,48 +234,16 @@
    "read_only": 1
   },
   {
-   "fieldname": "sec_webhooks",
-   "fieldtype": "Section Break",
-   "label": "Webhook Deduplication & Audit Trace"
-  },
-  {
-   "fieldname": "last_webhook_event_id",
-   "fieldtype": "Data",
-   "label": "Last Webhook Event ID",
-   "read_only": 1,
-   "search_index": 1
-  },
-  {
-   "fieldname": "last_webhook_event_type",
-   "fieldtype": "Data",
-   "label": "Last Webhook Event Type",
-   "read_only": 1
-  },
-  {
-   "default": "[]",
-   "fieldname": "processed_webhook_event_ids",
-   "fieldtype": "Long Text",
-   "label": "Processed Webhook Event IDs",
-   "read_only": 1
-  },
-  {
-   "default": "[]",
-   "fieldname": "refund_ids_json",
-   "fieldtype": "Long Text",
-   "label": "Refund IDs JSON",
-   "read_only": 1
-  },
-  {
-   "default": "[]",
-   "fieldname": "webhook_audit_trace",
-   "fieldtype": "Long Text",
-   "label": "Webhook Audit Trace",
+   "default": "{}",
+   "fieldname": "gateway_metadata",
+   "fieldtype": "JSON",
+   "label": "Gateway Metadata (JSON)",
    "read_only": 1
   }
  ],
  "is_submittable": 0,
  "links": [],
- "modified": "2026-11-21 00:00:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "ISM Payment Transaction",

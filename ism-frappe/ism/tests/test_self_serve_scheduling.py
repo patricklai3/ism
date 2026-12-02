@@ -204,6 +204,8 @@ class TestSelfServeScheduling(ISMTestCase):
 	# 1. Schedule Entry schema, normalization, display vehicle & exclude_entry
 	# -------------------------------------------------------------------------
 	def test_schedule_entry_self_serve_fields_trim_display_and_reschedule_count(self):
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json, parse_provisional_vehicle
+
 		meta = frappe.get_meta("Schedule Entry")
 		for fname in (
 			"section_break_self_serve",
@@ -211,9 +213,7 @@ class TestSelfServeScheduling(ISMTestCase):
 			"waiter_preference",
 			"reschedule_count",
 			"cb_self_serve_meta",
-			"provisional_vehicle_model",
-			"provisional_vehicle_year",
-			"provisional_vin_or_plate",
+			"provisional_vehicle_json",
 			"booked_packages_json",
 		):
 			self.assertTrue(meta.has_field(fname), f"Missing Schedule Entry field: {fname}")
@@ -224,16 +224,19 @@ class TestSelfServeScheduling(ISMTestCase):
 			provisional_customer_name="   Taylor Chen   ",
 			provisional_phone="  604-555-0199  ",
 			provisional_email="  taylor@example.com  ",
-			provisional_vehicle_info="",
-			provisional_vehicle_model="  Model Y  ",
-			provisional_vehicle_year=2024,
-			provisional_vin_or_plate="  EV2024  ",
+			provisional_vehicle_json=build_provisional_vehicle_json(
+				info="",
+				model="  Model Y  ",
+				year=2024,
+				vin_or_plate="  EV2024  ",
+			),
 		)
 		self.assertEqual(se.provisional_customer_name, "Taylor Chen")
 		self.assertEqual(se.provisional_phone, "604-555-0199")
 		self.assertEqual(se.provisional_email, "taylor@example.com")
-		self.assertEqual(se.provisional_vehicle_model, "Model Y")
-		self.assertEqual(se.provisional_vin_or_plate, "EV2024")
+		pv = parse_provisional_vehicle(se)
+		self.assertEqual(pv["model"], "Model Y")
+		self.assertEqual(pv["vin_or_plate"], "EV2024")
 		self.assertEqual(se.reschedule_count, 0)
 		self.assertEqual(se.get_display_vehicle(), "2024 Model Y (EV2024)")
 		self.assertIn("2024 Model Y (EV2024)", se.title)
@@ -636,9 +639,9 @@ class TestSelfServeScheduling(ISMTestCase):
 		self.assertFalse(res_pickup["allowed"])
 		self.assertEqual(res_pickup["reason_code"], "locked_repair_order_status")
 
-		# vehicle_released = 1 -> locked
+		# Closed / Released status -> locked
 		ro.db_set("picked_up_at", None)
-		ro.db_set("vehicle_released", 1)
+		ro.db_set("status", "Closed / Released")
 		res_rel = evaluate_reschedule_eligibility(se, now_dt=self.now_anchor)
 		self.assertFalse(res_rel["allowed"])
 		self.assertEqual(res_rel["reason_code"], "locked_repair_order_status")
@@ -1052,10 +1055,13 @@ class TestSelfServeScheduling(ISMTestCase):
 		self.assertIn(veh.license_plate or "TST 999", booking["vehicle_display"])
 		self.assertEqual(booking["vehicle_info"]["color"], veh.color or "Pearl White")
 		self.assertEqual(booking["vehicle_info"]["license_plate"], (veh.license_plate or "TST 999").upper())
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
 		se = frappe.get_doc("Schedule Entry", booking["booking_reference"])
 		self.track(se)
-		self.assertEqual(se.provisional_vehicle_color, veh.color or "Pearl White")
-		self.assertEqual(se.provisional_license_plate, (veh.license_plate or "TST 999").upper())
+		pv = parse_provisional_vehicle(se)
+		self.assertEqual(pv["color"], veh.color or "Pearl White")
+		self.assertEqual(pv["license_plate"], (veh.license_plate or "TST 999").upper())
 
 		self.assertEqual(se.booking_source, "Website Self-Serve")
 		self.assertEqual(se.waiter_preference, "Drop-Off")
@@ -1667,6 +1673,13 @@ class TestSelfServeScheduling(ISMTestCase):
 		day2 = str(add_days(self.base_date, 1))
 		shared_phone = "+16045550166"
 
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
+		pv_json = build_provisional_vehicle_json(
+			model="Model 3",
+			color="Pearl White",
+			license_plate="DBL 101",
+		)
 		# Entry 1 on day1 08:00-09:00 in Bay 1
 		se1 = self._create_scheduled_entry(
 			day1,
@@ -1674,9 +1687,7 @@ class TestSelfServeScheduling(ISMTestCase):
 			duration=60,
 			bay=self.bay1,
 			provisional_phone=shared_phone,
-			provisional_vehicle_model="Model 3",
-			provisional_vehicle_color="Pearl White",
-			provisional_license_plate="DBL 101",
+			provisional_vehicle_json=pv_json,
 		)
 		# Entry 2 on day2 10:00-11:00 in Bay 2 for the same phone & plate
 		se2 = self._create_scheduled_entry(
@@ -1685,9 +1696,7 @@ class TestSelfServeScheduling(ISMTestCase):
 			duration=60,
 			bay=self.bay2,
 			provisional_phone=shared_phone,
-			provisional_vehicle_model="Model 3",
-			provisional_vehicle_color="Pearl White",
-			provisional_license_plate="DBL 101",
+			provisional_vehicle_json=pv_json,
 		)
 
 		# Slot discovery for rescheduling se2 must exclude day1 07:45 (internal 08:00) & 08:15 (internal 08:30)

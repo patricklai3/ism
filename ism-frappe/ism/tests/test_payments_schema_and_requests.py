@@ -327,11 +327,11 @@ class TestPaymentsSchemaAndRequests(ISMTestCase):
 				status_before=TX_STATUS_INITIATED,
 				status_after=TX_STATUS_INITIATED,
 			)
-		entries = json.loads(tx1.webhook_audit_trace)
+		entries = tx1.get_gateway_metadata().get("webhook_audit_trace") or []
 		self.assertEqual(len(entries), 50)
 		self.assertEqual(entries[0]["event_id"], "ev_5")
 		self.assertEqual(entries[-1]["event_id"], "ev_54")
-		serialized = tx1.webhook_audit_trace
+		serialized = tx1.gateway_metadata or ""
 		self.assertNotIn("sq0atp-supersecret123456", serialized)
 		self.assertNotIn("cnon:secret", serialized)
 		self.assertNotIn("cvv=999", serialized)
@@ -424,13 +424,16 @@ class TestPaymentsSchemaAndRequests(ISMTestCase):
 			frappe.flags.force_delete = prev_force_delete
 
 	def test_repair_order_deposit_request_defaults_and_billing_tab_depends_on(self):
+		from ism.payments.deposit_requests import get_ro_payment_state
+
 		_customer, _vehicle, ro = self._create_base_ro()
-		self.assertEqual(ro.deposit_request_status, DEPOSIT_REQ_NONE)
-		self.assertEqual(float(ro.deposit_request_amount or 0), 0.0)
-		self.assertFalse(ro.deposit_request_transaction)
+		state = get_ro_payment_state(ro.name)
+		self.assertEqual(state["deposit_request"]["status"], DEPOSIT_REQ_NONE)
+		self.assertEqual(float(state["deposit_request"]["amount"] or 0), 0.0)
+		self.assertFalse(state["deposit_request"]["transaction"])
 
 		ro_meta = frappe.get_meta("Repair Order")
 		tab_billing = ro_meta.get_field("tab_billing")
 		self.assertIsNotNone(tab_billing)
-		self.assertIn("deposit_request_status", tab_billing.depends_on or "")
 		self.assertIn("deposit_amount", tab_billing.depends_on or "")
+		self.assertIsNone(ro_meta.get_field("deposit_request_status"))

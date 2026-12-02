@@ -12,7 +12,6 @@ from ism.ism.doctype.repair_vehicle.vehicle_queries import (
 	_summarize_deferred_services,
 	build_vehicle_intelligence,
 	build_vehicle_search_results,
-	on_customer_trash,
 	resolve_vehicle_identifier,
 )
 from ism.ism.doctype.repair_vehicle.vin_decoder import (
@@ -61,7 +60,6 @@ __all__ = [
 	"get_derived_specs",
 	"get_hardware_generation",
 	"normalize_vin_string",
-	"on_customer_trash",
 	"resolve_vehicle_identifier",
 ]
 
@@ -90,7 +88,8 @@ class RepairVehicle(Document):
 				context="Repair Vehicle intake",
 			)
 		self.display_title = format_vehicle_display(self)[:140]
-		self.sync_customers()
+		if self.customer and not frappe.db.exists("Customer", self.customer):
+			self.customer = None
 
 	def on_update(self):
 		if self.flags.in_insert or not self.get_doc_before_save():
@@ -182,7 +181,6 @@ class RepairVehicle(Document):
 		decoded = decode_tesla_vin(self.vin, manufactured_month=self.manufactured_month)
 		if not decoded["is_tesla_wmi"]:
 			self.clear_vin_fields()
-			self.is_valid_vin = 0
 			frappe.throw(
 				frappe._(
 					'"{0}" is not a recognized Tesla manufacturer code. Only Tesla VINs are supported.'
@@ -190,83 +188,21 @@ class RepairVehicle(Document):
 			)
 
 		for field in (
-			"is_valid_vin", "manufacturer", "model", "model_year", "body_type",
-			"trim", "drivetrain", "battery_type", "drive_unit",
-			"assembly_plant", "production_sequence", "autopilot_hardware",
-			"vehicle_generation", "recommended_manual_url",
+			"manufacturer",
+			"model",
+			"model_year",
+			"drive_unit",
+			"vehicle_generation",
 		):
 			setattr(self, field, decoded.get(field))
 
-	def sync_customers(self):
-		"""Sync top-level primary customer with child customers table."""
-		candidate_customers = {row.customer for row in (self.customers or []) if row.customer}
-		if self.customer:
-			candidate_customers.add(self.customer)
-
-		existing_customers = set()
-		if candidate_customers:
-			existing_customers = set(
-				frappe.get_all(
-					"Customer",
-					filters={"name": ["in", list(candidate_customers)]},
-					pluck="name",
-				)
-			)
-
-		if self.customers:
-			self.customers = [
-				row for row in self.customers if row.customer and row.customer in existing_customers
-			]
-
-		if self.customer and self.customer not in existing_customers:
-			self.customer = None
-
-		if not self.is_new() and not self.has_value_changed("customer"):
-			primary_child = next((row.customer for row in (self.customers or []) if row.is_primary), None)
-			if primary_child and primary_child != self.customer:
-				self.customer = primary_child
-
-		if self.customer:
-			existing = {row.customer for row in (self.customers or [])}
-			if self.customer not in existing:
-				self.append("customers", {
-					"customer": self.customer,
-					"is_primary": 1 if not self.customers else 0,
-				})
-
-		if self.customers:
-			if not self.customer:
-				primary = next((row.customer for row in self.customers if row.is_primary), None)
-				self.customer = primary or self.customers[0].customer
-			for row in self.customers:
-				row.is_primary = 1 if row.customer == self.customer else 0
-
-	def add_customer(self, customer: str, is_primary: bool = False, relationship: Optional[str] = None):
-		"""Link or update a customer on this vehicle."""
+	def add_customer(self, customer: str, is_primary: bool = True, relationship: str | None = None):
+		"""Assign the primary customer on this vehicle."""
 		if not customer or not frappe.db.exists("Customer", customer):
 			frappe.throw(frappe._("Customer '{0}' does not exist.").format(customer))
 
-		existing = {row.customer: row for row in (self.customers or [])}
-		changed = False
-		if customer not in existing:
-			self.append("customers", {
-				"customer": customer,
-				"is_primary": 1 if (is_primary or not self.customers) else 0,
-				"relationship": relationship,
-			})
-			if is_primary or not self.customer:
-				self.customer = customer
-			changed = True
-		else:
-			row = existing[customer]
-			if relationship is not None and row.relationship != relationship:
-				row.relationship = relationship
-				changed = True
-			if is_primary and self.customer != customer:
-				self.customer = customer
-				changed = True
-
-		if changed:
+		if self.customer != customer and (is_primary or not self.customer):
+			self.customer = customer
 			self.check_permission("write")
 			if not self.is_new() and (not self.color or not self.license_plate):
 				self.flags.allow_legacy_missing_intake_fields = True
@@ -274,11 +210,11 @@ class RepairVehicle(Document):
 			self.save()
 
 	def clear_vin_fields(self):
-		fields = [
-			"is_valid_vin", "manufacturer", "model", "model_year", "body_type",
-			"trim", "drivetrain", "battery_type", "drive_unit",
-			"assembly_plant", "production_sequence", "autopilot_hardware",
-			"vehicle_generation", "recommended_manual_url",
-		]
-		for f in fields:
+		for f in (
+			"manufacturer",
+			"model",
+			"model_year",
+			"drive_unit",
+			"vehicle_generation",
+		):
 			setattr(self, f, None)

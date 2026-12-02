@@ -2047,24 +2047,6 @@ def seed_customers_and_vehicles(manifest: SimManifest, rng: random.Random) -> Si
 		if frappe.db.exists("Repair Vehicle", vin):
 			veh = frappe.get_doc("Repair Vehicle", vin)
 		else:
-			customer_rows = [{"customer": primary_cust, "is_primary": 1, "relationship": "Owner"}]
-			for co_handle, rel in vspec.get("co_owners", ()):
-				customer_rows.append({
-					"customer": manifest.customers[co_handle],
-					"is_primary": 0,
-					"relationship": rel,
-				})
-			deferred_rows = [
-				{
-					"job_title": d["job_title"],
-					"decline_date": "2026-10-15",
-					"estimated_amount": d["estimated_amount"],
-					"status": "Open Recommendation",
-					"safety_hazard": d["safety_hazard"],
-					"decline_reason": d["decline_reason"],
-				}
-				for d in vspec.get("deferred", ())
-			]
 			veh = frappe.get_doc({
 				"doctype": "Repair Vehicle",
 				"vin": vin,
@@ -2072,8 +2054,6 @@ def seed_customers_and_vehicles(manifest: SimManifest, rng: random.Random) -> Si
 				"color": vspec["color"],
 				"customer": primary_cust,
 				"last_odometer": vspec["odometer"],
-				"customers": customer_rows,
-				"deferred_services": deferred_rows,
 			})
 			veh.insert(ignore_permissions=True)
 

@@ -372,7 +372,7 @@ class TestUnifiedSignals(ISMTestCase):
 
 		# 3. Portal quote decision (task) & PIN/Phone Key (quiet parent_comment)
 		ro.approval_status = "Approved"
-		ro.authorized_by = "Portal Signer"
+		ro.append("approval_logs", {"approval_datetime": now_datetime(), "signer_name": "Portal Signer", "channel": "Remote Web Link"})
 		with patch("frappe.publish_realtime"):
 			emit_portal_quote_approved_event(ro, {"row1": "Approved"}, "Portal Signer")
 			emit_portal_pin_submitted_event(ro.name, "Provided")
@@ -669,9 +669,9 @@ class TestUnifiedSignals(ISMTestCase):
 			"modified": ref_now,
 		}
 		active_ros = [
-			{**base_ro, "name": "RO-UNINVOICED-REL", "outstanding_amount": None, "vehicle_released": 1},
-			{**base_ro, "name": "RO-PAID-REL", "outstanding_amount": 0.0, "vehicle_released": 1},
-			{**base_ro, "name": "RO-PAID-UNREL", "outstanding_amount": 0.0, "vehicle_released": 0},
+			{**base_ro, "name": "RO-UNINVOICED-REL", "outstanding_amount": None},
+			{**base_ro, "name": "RO-PAID-REL", "status": "Closed / Released", "outstanding_amount": 0.0},
+			{**base_ro, "name": "RO-PAID-UNREL", "outstanding_amount": 0.0},
 		]
 
 		signals = _evaluate_ro_derived_signals(active_ros, [], today(), ref_now)

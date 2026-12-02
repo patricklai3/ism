@@ -130,7 +130,7 @@ def serialize_repair_order_compact(
 		"vehicle_compact_display": v_info.get("compact_display") or v_info.get("display") or "",
 		"vehicle_location": getattr(ro, "vehicle_location", None),
 		"total_bay_hours": flt(getattr(ro, "total_bay_hours", 0.0), 2),
-		"net_total": flt(getattr(ro, "net_total", 0.0), 2),
+		"net_total": flt(getattr(ro, "grand_total", 0.0), 2),
 		"grand_total": flt(getattr(ro, "grand_total", 0.0), 2),
 		"total_services": len(services),
 		"progress_percent": flt(getattr(ro, "progress_percent", 0.0), 1),
@@ -224,7 +224,7 @@ def build_quote_summary(
 		)
 	lines.extend([
 		"",
-		f"**Estimated Total (Pre-Tax)**: `${flt(ro.net_total):,.2f}` *(plus applicable taxes on final invoice)*",
+		f"**Estimated Total (Pre-Tax)**: `${flt(ro.grand_total):,.2f}` *(plus applicable taxes on final invoice)*",
 	])
 	if deferred_services:
 		lines.extend(["", f"**Open Deferred Services on Vehicle ({len(deferred_services)})**:"])

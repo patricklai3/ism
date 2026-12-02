@@ -313,26 +313,20 @@ def build_cockpit_view(
 		ro_id = str(raw_entry.get("repair_order") or "").strip()
 		if ro_id and ro_id in ro_vehicle_info_map:
 			return ro_vehicle_info_map[ro_id]
-		if any(
-			raw_entry.get(k)
-			for k in (
-				"provisional_vehicle_year",
-				"provisional_vehicle_model",
-				"provisional_vehicle_color",
-				"provisional_license_plate",
-				"provisional_vehicle_info",
-			)
-		):
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+		pv = parse_provisional_vehicle(raw_entry)
+		if any(pv.get(k) for k in ("year", "model", "color", "license_plate", "vin_or_plate", "info")):
 			return build_vehicle_display_dict(
 				{
-					"model_year": raw_entry.get("provisional_vehicle_year"),
-					"model": raw_entry.get("provisional_vehicle_model"),
-					"color": raw_entry.get("provisional_vehicle_color"),
-					"license_plate": raw_entry.get("provisional_license_plate"),
-					"vin": raw_entry.get("provisional_vin_or_plate"),
-					"display_title": raw_entry.get("provisional_vehicle_info"),
+					"model_year": pv.get("year"),
+					"model": pv.get("model"),
+					"color": pv.get("color"),
+					"license_plate": pv.get("license_plate"),
+					"vin": pv.get("vin_or_plate"),
+					"display_title": pv.get("info"),
 				},
-				fallback=raw_entry.get("provisional_vehicle_info") or v_name or raw_entry.get("customer") or "",
+				fallback=pv.get("info") or v_name or raw_entry.get("customer") or "",
 			)
 		return build_vehicle_display_dict(
 			{"name": v_name, "vin": v_name} if v_name else None,
@@ -388,7 +382,7 @@ def build_cockpit_view(
 		if ro_status == "Work Completed":
 			raw_out = ro.get("outstanding_amount")
 			balance = float(raw_out) if raw_out is not None else float(ro.get("grand_total") or 0.0)
-			released = int(ro.get("vehicle_released") or 0)
+			released = 1 if ro_status == "Closed / Released" else 0
 			if balance > 0.01 or not released:
 				unbilled_wip_ros.append(ro)
 

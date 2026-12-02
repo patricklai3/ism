@@ -75,8 +75,6 @@ class RepairOrder(Document):
 				frappe.defaults.get_user_default("Company")
 				or frappe.db.get_single_value("Global Defaults", "default_company")
 			)
-		if not self.check_in_date:
-			self.check_in_date = now_datetime()
 		if not self.approval_status or self.approval_status == "Draft":
 			self.approval_status = "Estimating"
 
@@ -136,10 +134,11 @@ class RepairOrder(Document):
 		self._sync_completed_deferred_services()
 
 	def _validate_check_in(self):
-		if not self.check_in_date:
-			self.check_in_date = self.creation or now_datetime()
-		if self.vehicle_released and not self.checkout_date:
+		if self.status == "Closed / Released" and not self.checkout_date:
 			self.checkout_date = now_datetime()
+		for s in getattr(self, "services", None) or []:
+			if getattr(s, "status", None) == "Declined" and not getattr(s, "deferred_status", None):
+				s.deferred_status = "Open"
 
 	def link_vehicle_to_customer(self):
 		"""Link repair order customer to vehicle if not already associated."""

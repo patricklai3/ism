@@ -79,9 +79,37 @@ class ISMPaymentTransaction(Document):
 		if isinstance(self.card_last4, str):
 			self.card_last4 = self.card_last4.strip() or None
 
-		for json_field in ("processed_webhook_event_ids", "refund_ids_json", "webhook_audit_trace"):
-			if not self.get(json_field):
-				self.set(json_field, "[]")
+		if not self.get("gateway_metadata"):
+			self.gateway_metadata = "{}"
+		elif isinstance(self.gateway_metadata, dict):
+			self.gateway_metadata = json.dumps(self.gateway_metadata)
+
+	def get_gateway_metadata(self) -> dict[str, Any]:
+		"""Parse gateway_metadata JSON safely into a dict."""
+		raw = getattr(self, "gateway_metadata", None)
+		if isinstance(raw, dict):
+			return dict(raw)
+		if isinstance(raw, str) and raw.strip():
+			try:
+				parsed = json.loads(raw)
+				if isinstance(parsed, dict):
+					return parsed
+			except (ValueError, TypeError):
+				pass
+		return {}
+
+	def set_gateway_metadata(self, meta: dict[str, Any]) -> dict[str, Any]:
+		"""Serialize gateway_metadata dict back onto the document."""
+		clean = dict(meta) if isinstance(meta, dict) else {}
+		self.gateway_metadata = json.dumps(clean)
+		return clean
+
+	def update_gateway_metadata(self, updates: dict[str, Any]) -> dict[str, Any]:
+		"""Merge key-value updates into gateway_metadata JSON."""
+		meta = self.get_gateway_metadata()
+		for k, v in (updates or {}).items():
+			meta[k] = v
+		return self.set_gateway_metadata(meta)
 
 	def validate(self):
 		assert_cad_currency(self.currency, context="ISM Payment Transaction")
@@ -142,12 +170,10 @@ class ISMPaymentTransaction(Document):
 		status_before: str | None = None,
 		status_after: str | None = None,
 	) -> dict[str, Any]:
-		"""Append a secret-scrubbed audit entry to webhook_audit_trace, capped at 50 entries."""
-		try:
-			entries = json.loads(self.webhook_audit_trace or "[]")
-			if not isinstance(entries, list):
-				entries = []
-		except (ValueError, TypeError):
+		"""Append a secret-scrubbed audit entry into gateway_metadata['webhook_audit_trace'], capped at 50 entries."""
+		meta = self.get_gateway_metadata()
+		entries = meta.get("webhook_audit_trace")
+		if not isinstance(entries, list):
 			entries = []
 
 		entry: dict[str, Any] = {
@@ -163,5 +189,6 @@ class ISMPaymentTransaction(Document):
 		if len(entries) > MAX_AUDIT_TRACE_ENTRIES:
 			entries = entries[-MAX_AUDIT_TRACE_ENTRIES:]
 
-		self.webhook_audit_trace = json.dumps(entries)
+		meta["webhook_audit_trace"] = entries
+		self.set_gateway_metadata(meta)
 		return entry

@@ -300,7 +300,7 @@ class TestBillingAndDeposits(ISMTestCase):
 		ro.reload()
 		self.assertIsNone(ro.sales_invoice)
 		self.assertEqual(ro.status, "Work Completed")
-		self.assertEqual(ro.vehicle_released, 0)
+		self.assertNotEqual(ro.status, "Closed / Released")
 		self.assertEqual(flt(ro.paid_amount, 2), 30.0)
 		self.assertEqual(flt(ro.outstanding_amount, 2), 70.0)
 		self.assertEqual(ro.payment_status, "Partially Paid")

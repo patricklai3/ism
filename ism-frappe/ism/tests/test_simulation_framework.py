@@ -418,7 +418,6 @@ class TestSimulationFramework(ISMTestCase):
 			"status": "Pending",
 			"provider": "Square",
 		}).insert(ignore_permissions=True)
-		frappe.db.set_value("Repair Order", ro_name, "deposit_request_transaction", pay_tx.name)
 
 		frappe.get_doc({
 			"doctype": "Customer Portal Session",

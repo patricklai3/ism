@@ -462,15 +462,13 @@ def _is_ro_terminal_for_tech_write(ro_name: str) -> bool:
 	ro_row = frappe.db.get_value(
 		"Repair Order",
 		ro_name,
-		["status", "vehicle_released", "sales_invoice"],
+		["status", "sales_invoice"],
 		as_dict=True,
 	)
 	if not ro_row:
 		return False
 	status = (ro_row.get("status") or "").strip()
 	if status in TECH_WRITE_BLOCKED_RO_STATUSES:
-		return True
-	if cint(ro_row.get("vehicle_released") or 0) == 1:
 		return True
 	si_name = (ro_row.get("sales_invoice") or "").strip()
 	if si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1:

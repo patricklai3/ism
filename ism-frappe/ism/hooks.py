@@ -154,9 +154,6 @@ website_route_rules = [
 ]
 
 doc_events = {
-	"Customer": {
-		"on_trash": "ism.ism.doctype.repair_vehicle.repair_vehicle.on_customer_trash",
-	},
 	"ISM Settings": {
 		"on_update": "ism.scheduling.time_utils.invalidate_shop_settings_cache",
 	},

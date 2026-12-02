@@ -405,8 +405,10 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		self.assertEqual(ro_cards[0]["vehicle_display"], expected_display)
 		self.assertEqual(ro_cards[0]["vehicle_compact_display"], f"{veh.color} {veh.model}")
 		self.assertEqual(ro_cards[0]["vehicle_info"]["display"], expected_display)
+		from ism.utils.tesla.catalog import get_tesla_manual_url_for_vehicle
+
 		self.assertEqual(ro_cards[0]["vehicle_generation"], veh.vehicle_generation or "")
-		self.assertEqual(ro_cards[0]["recommended_manual_url"], veh.recommended_manual_url or "")
+		self.assertEqual(ro_cards[0]["recommended_manual_url"], get_tesla_manual_url_for_vehicle(veh) or "")
 
 		detail_1 = tech_api.get_tech_repair_order(ro.name)
 		self.assertEqual(_find_keys_recursive(detail_1, FORBIDDEN_PRICING_KEYS), [])
@@ -1053,19 +1055,19 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 					tech_api.update_inspection_item(ro.name, insp_id, "Pass")
 
 			frappe.db.set_value(
-				"Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 1}, update_modified=False
+				"Repair Order", ro.name, "status", "Closed / Released", update_modified=False
 			)
 			self.assertFalse(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
-			frappe.db.set_value("Repair Order", ro.name, {"status": "Cancelled", "vehicle_released": 0}, update_modified=False)
+			frappe.db.set_value("Repair Order", ro.name, "status", "Cancelled", update_modified=False)
 			self.assertFalse(repair_order_has_permission(ro.name, ptype="write", user=tech_user))
 		finally:
 			frappe.set_user("Administrator")
 			frappe.db.set_value(
-				"Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 0}, update_modified=False
+				"Repair Order", ro.name, "status", "Authorized - In Progress", update_modified=False
 			)
 
 	def test_ch907_update_inspection_item_blocks_released_and_invoiced_ros(self):
-		"""CH-907: tech.update_inspection_item rejects vehicle_released=1 and active submitted Sales Invoice ROs."""
+		"""CH-907: tech.update_inspection_item rejects Closed / Released and active submitted Sales Invoice ROs."""
 		from unittest.mock import patch
 
 		tech_user, tech_emp = self._create_user_with_roles("ch907_tech", ["ISM Technician"], link_employee=True)
@@ -1095,7 +1097,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		)
 
 		try:
-			frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 1, update_modified=False)
+			frappe.db.set_value("Repair Order", ro.name, "status", "Closed / Released", update_modified=False)
 			frappe.set_user(tech_user)
 			with self.assertRaises(frappe.PermissionError):
 				tech_api.update_inspection_item(ro.name, insp_id, "Pass")
@@ -1106,7 +1108,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro.name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH907-TECH"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH907-TECH"},
 				update_modified=False,
 			)
 			with (
@@ -1132,7 +1134,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro.name,
-				{"status": "Authorized - In Progress", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Authorized - In Progress", "sales_invoice": None},
 				update_modified=False,
 			)
 

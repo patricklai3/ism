@@ -1211,15 +1211,21 @@ def link_vehicle_customer(
 	vehicle: str,
 	customer: str,
 	is_primary: Any = False,
-	relationship: Optional[str] = None,
+	relationship: str | None = None,
+	contact_name: str | None = None,
+	contact_phone: str | None = None,
+	contact_email: str | None = None,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
-	"""Link or update a primary or secondary customer owner on a Repair Vehicle."""
+) -> dict[str, Any]:
+	"""Assign primary customer on a Repair Vehicle and optionally link a secondary driver Contact."""
 	return _link_vehicle_customer_impl(
 		vehicle=vehicle,
 		customer=customer,
 		is_primary=is_primary,
 		relationship=relationship,
+		contact_name=contact_name,
+		contact_phone=contact_phone,
+		contact_email=contact_email,
 		include_summary=include_summary,
 	)
 

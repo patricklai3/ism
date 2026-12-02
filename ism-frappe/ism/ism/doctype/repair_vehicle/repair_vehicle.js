@@ -5,20 +5,12 @@ const VIN_TEXT_FIELDS = [
 	"manufacturer",
 	"model",
 	"model_year",
-	"body_type",
-	"trim",
-	"drivetrain",
-	"battery_type",
 	"drive_unit",
-	"assembly_plant",
-	"production_sequence",
-	"autopilot_hardware",
 	"vehicle_generation",
-	"recommended_manual_url",
 ];
 
 function clear_decoded_vin_fields(frm) {
-	frm.set_value("is_valid_vin", 0);
+	frm._decoded_vin_meta = null;
 	frm.dashboard?.clear_headline();
 	VIN_TEXT_FIELDS.forEach((field) => {
 		if (frm.doc[field]) {
@@ -104,7 +96,7 @@ function decode_vehicle_form(frm) {
 				return;
 			}
 
-			frm.set_value("is_valid_vin", decoded.is_valid_vin ? 1 : 0);
+			frm._decoded_vin_meta = decoded;
 			VIN_TEXT_FIELDS.forEach((field) => {
 				if (decoded[field] !== undefined) {
 					frm.set_value(field, decoded[field] || "");
@@ -118,9 +110,27 @@ function decode_vehicle_form(frm) {
 
 frappe.ui.form.on("Repair Vehicle", {
 	refresh(frm) {
-		if (frm.doc.recommended_manual_url) {
+		const render_manual_button = (manual_url) => {
+			if (!manual_url) return;
 			frm.add_custom_button(__("Tesla Service Manual"), () => {
-				window.open(frm.doc.recommended_manual_url, "_blank", "noopener");
+				window.open(manual_url, "_blank", "noopener");
+			});
+		};
+		if (frm._decoded_vin_meta?.recommended_manual_url) {
+			render_manual_button(frm._decoded_vin_meta.recommended_manual_url);
+		} else if ((frm.doc.vin || "").length === 17) {
+			frappe.call({
+				method: "ism.api.tesla.decode_vehicle_vin",
+				args: {
+					vin: frm.doc.vin,
+					manufactured_month: frm.doc.manufactured_month || "",
+				},
+				callback: (r) => {
+					const decoded = r?.message;
+					if (!decoded?.is_tesla_wmi) return;
+					frm._decoded_vin_meta = decoded;
+					render_manual_button(decoded.recommended_manual_url);
+				},
 			});
 		}
 	},

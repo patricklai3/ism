@@ -175,15 +175,6 @@ def _cleanup_payment_transactions(test_customers, test_ros, log, errors):
 		fields=["name", "customer", "repair_order"],
 	):
 		if _is_test_customer_party(tx.customer, test_customers) or (tx.repair_order and tx.repair_order in test_ros):
-			if tx.repair_order and frappe.db.exists("Repair Order", tx.repair_order):
-				if frappe.db.has_column("Repair Order", "deposit_request_transaction"):
-					frappe.db.set_value(
-						"Repair Order",
-						tx.repair_order,
-						"deposit_request_transaction",
-						None,
-						update_modified=False,
-					)
 			prev_force_delete = getattr(frappe.flags, "force_delete", False)
 			frappe.flags.force_delete = True
 			try:
@@ -337,7 +328,7 @@ def _cleanup_schedule_entries(test_customers, test_ros, log, errors):
 		"entry_type",
 		"assigned_technician",
 		"provisional_customer_name",
-		"provisional_vehicle_info",
+		"provisional_vehicle_json",
 		"title",
 	]
 	for se in frappe.get_all("Schedule Entry", fields=fields):
@@ -349,7 +340,7 @@ def _cleanup_schedule_entries(test_customers, test_ros, log, errors):
 			or _has_test_prefix(se.entry_type)
 			or _has_test_prefix(se.assigned_technician)
 			or _has_test_prefix(se.provisional_customer_name)
-			or _has_test_prefix(se.provisional_vehicle_info)
+			or _has_test_prefix(se.provisional_vehicle_json)
 			or _has_test_prefix(se.title)
 		)
 		if is_test:
@@ -554,23 +545,11 @@ def _cleanup_customers(test_customers, stub_customers_created, log, errors):
 			if frappe.db.exists("DocType", "Schedule Entry"):
 				for se_name in frappe.get_all("Schedule Entry", filters={"customer": cust}, pluck="name"):
 					_delete_doc_safe("Schedule Entry", se_name, log, errors)
-			if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-				frappe.db.delete("Repair Vehicle Customer", {"customer": cust})
 			_delete_doc_safe("Customer", cust, log, errors)
 		except Exception as e:
 			msg = f"Customer {cust}: {e}"
 			errors.append(msg)
 			log(f"Failed deleting test {msg}")
-
-	if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-		existing_customers = set(frappe.get_all("Customer", pluck="name"))
-		orphan_rvc_names = [
-			row.name
-			for row in frappe.get_all("Repair Vehicle Customer", fields=["name", "customer"])
-			if not row.customer or (_has_test_prefix(row.customer) and row.customer not in existing_customers)
-		]
-		if orphan_rvc_names:
-			frappe.db.delete("Repair Vehicle Customer", {"name": ["in", orphan_rvc_names]})
 
 
 def _cleanup_suppliers(test_suppliers, log, errors):

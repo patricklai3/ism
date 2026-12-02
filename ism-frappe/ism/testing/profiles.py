@@ -128,37 +128,12 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 	target_ros = frappe.get_all("Repair Order", filters=ro_filters, pluck="name")
 
 	for ro_name in target_ros:
-		ro_links = (
-			frappe.db.get_value(
-				"Repair Order",
-				ro_name,
-				["sales_invoice", "deposit_request_transaction"],
-				as_dict=True,
-			)
-			or {}
-		)
-		updates: dict[str, Any] = {}
-		if ro_links.get("sales_invoice"):
-			updates["sales_invoice"] = None
-		if ro_links.get("deposit_request_transaction"):
-			updates["deposit_request_transaction"] = None
-		if updates:
-			frappe.db.set_value("Repair Order", ro_name, updates, update_modified=False)
+		si_link = frappe.db.get_value("Repair Order", ro_name, "sales_invoice")
+		if si_link:
+			frappe.db.set_value("Repair Order", ro_name, "sales_invoice", None, update_modified=False)
 
 	if frappe.db.exists("DocType", "Shop Action Item") and frappe.db.has_column("Shop Action Item", "board_event"):
 		frappe.db.sql("UPDATE `tabShop Action Item` SET board_event = NULL WHERE COALESCE(board_event, '') != ''")
-
-	if frappe.db.exists("DocType", "Vehicle Deferred Service"):
-		if preserved_ros:
-			frappe.db.sql(
-				"DELETE FROM `tabVehicle Deferred Service` "
-				"WHERE COALESCE(repair_order, '') != '' AND repair_order NOT IN %s",
-				(tuple(preserved_ros),),
-			)
-		else:
-			frappe.db.sql(
-				"DELETE FROM `tabVehicle Deferred Service` WHERE COALESCE(repair_order, '') != ''"
-			)
 
 	for doctype in (
 		"Schedule Entry",

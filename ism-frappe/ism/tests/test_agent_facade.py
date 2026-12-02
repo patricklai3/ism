@@ -114,7 +114,6 @@ class TestAgentFacade(ISMTestCase):
 
 		# Verify deterministic pre-tax financial calculations:
 		# Labor: (1.5 * 140) + (0.5 * 140) = 210 + 70 = 280.00 (taxes deferred to ERPNext Sales Invoice)
-		self.assertAlmostEqual(ro.net_total, 280.0, places=2)
 		self.assertAlmostEqual(ro.grand_total, 280.0, places=2)
 		self.assertNotIn("total_taxes_and_charges", res["data"])
 
@@ -2395,54 +2394,37 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(frappe.db.get_value("Repair Order", hh_ro["data"]["repair_order"], "vehicle"), hannah_modelx)
 
 	def test_add_deferred_services_resolves_row_id_and_title(self):
-		"""Verify add_deferred_services resolves Vehicle Deferred Service and Declined ROS row IDs as well as job_title."""
+		"""Verify add_deferred_services resolves Declined ROS row IDs as well as job_title."""
 		hannah_cust = self.manifest.resolve("customers.household_primary")
 		hannah_veh = self.manifest.resolve("vehicles.veh_modelx_household")
 
-		veh_doc = frappe.get_doc("Repair Vehicle", hannah_veh)
-		vds_row = veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)",
-				"estimated_amount": 325.0,
-				"status": "Open Recommendation",
-				"safety_hazard": 1,
-				"decline_reason": "Deferred for next visit",
-			},
-		)
-		veh_doc.save(ignore_permissions=True)
-		vds_row_id = vds_row.name
-
-		# Also create a prior RO with a Declined Repair Order Service row
+		# Create a prior RO with Declined Repair Order Service rows (including safety_hazard)
 		prior_ro = create_quote(
 			customer_name=hannah_cust,
 			vehicle_identifier=hannah_veh,
 			odometer_in=52300,
 			services=[
 				{"service_title": f"{TEST_PREFIX}Approved Inspection", "labor_hours": 0.5, "labor_rate": 140.0},
+				{"service_title": f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)", "labor_hours": 2.0, "labor_rate": 162.5},
 				{"service_title": f"{TEST_PREFIX}Declined Coolant Flush", "labor_hours": 1.0, "labor_rate": 155.0},
+				{"service_title": f"{TEST_PREFIX}Cabin Air Filter Deferred", "labor_hours": 0.5, "labor_rate": 170.0},
 			],
 		)
 		prior_ro_name = self._track_quote_ro(prior_ro)
 		prior_ro_doc = frappe.get_doc("Repair Order", prior_ro_name)
 		prior_ro_doc.services[0].status = "Approved"
 		prior_ro_doc.services[1].status = "Declined"
+		prior_ro_doc.services[1].safety_hazard = 1
+		prior_ro_doc.services[1].deferred_status = "Open"
+		prior_ro_doc.services[2].status = "Declined"
+		prior_ro_doc.services[2].deferred_status = "Open"
+		prior_ro_doc.services[3].status = "Declined"
+		prior_ro_doc.services[3].deferred_status = "Open"
 		prior_ro_doc.approval_status = "Partially Approved"
 		prior_ro_doc.status = "Authorized - In Progress"
 		prior_ro_doc.save(ignore_permissions=True)
-		declined_ros_row_id = prior_ro_doc.services[1].name
-
-		# Also add a title-matched deferred recommendation
-		veh_doc.reload()
-		veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": f"{TEST_PREFIX}Cabin Air Filter Deferred",
-				"estimated_amount": 85.0,
-				"status": "Open Recommendation",
-			},
-		)
-		veh_doc.save(ignore_permissions=True)
+		hazard_ros_row_id = prior_ro_doc.services[1].name
+		declined_ros_row_id = prior_ro_doc.services[2].name
 
 		target_q = create_quote(
 			customer_name=hannah_cust,
@@ -2452,13 +2434,13 @@ class TestAgentFacade(ISMTestCase):
 		)
 		target_ro_name = self._track_quote_ro(target_q)
 
-		# 1. Add by Vehicle Deferred Service row ID
-		res1 = add_deferred_services(repair_order=target_ro_name, deferred_items=[vds_row_id])
+		# 1. Add by safety-hazard Declined ROS row ID
+		res1 = add_deferred_services(repair_order=target_ro_name, deferred_items=[hazard_ros_row_id])
 		self.assertTrue(res1["success"])
 		self.assertEqual(res1["data"]["added_count"], 1)
 		self.assertEqual(res1["data"]["added_services"], [f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)"])
 		titles1 = [s["service_title"] for s in res1["data"]["services"]]
-		self.assertNotIn(vds_row_id, titles1)
+		self.assertNotIn(hazard_ros_row_id, titles1)
 		self.assertIn(f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)", titles1)
 
 		# 2. Add by Declined Repair Order Service row ID
@@ -3054,22 +3036,16 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(ro.parked_by)
 		self.assertFalse(any(r.session_status == "Open" for r in (ro.time_logs or [])))
 
-		# Terminal statuses and vehicle_released block all update_job_status actions
+		# Terminal statuses block all update_job_status actions
 		try:
 			for status in ("Billed / Paid", "Closed / Released", "Cancelled"):
 				frappe.db.set_value("Repair Order", ro_name, "status", status, update_modified=False)
 				for act in ("start", "hold", "park", "complete"):
 					with self.assertRaises(frappe.ValidationError):
 						update_job_status(repair_order=ro_name, action=act, odometer_out=46020)
-
-			frappe.db.set_value(
-				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 1}, update_modified=False
-			)
-			with self.assertRaises(frappe.ValidationError):
-				update_job_status(repair_order=ro_name, action="start")
 		finally:
 			frappe.db.set_value(
-				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 0}, update_modified=False
+				"Repair Order", ro_name, "status", "Work Completed", update_modified=False
 			)
 
 	def test_ch905_parts_validation_and_catalog_hydration(self):
@@ -3151,8 +3127,8 @@ class TestAgentFacade(ISMTestCase):
 			return _get_value
 
 		try:
-			# 1. amend_quote blocked when vehicle_released=1 even if status is Draft Estimate
-			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			# 1. amend_quote blocked when Closed / Released
+			frappe.db.set_value("Repair Order", ro_name, "status", "Closed / Released", update_modified=False)
 			with self.assertRaises(frappe.ValidationError):
 				amend_quote(repair_order=ro_name, notes="Should fail when released")
 
@@ -3160,7 +3136,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				{"status": "Draft Estimate", "sales_invoice": "SINV-CH992-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
@@ -3173,7 +3149,7 @@ class TestAgentFacade(ISMTestCase):
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(2)):
 				assert_ro_not_terminal(frappe.get_doc("Repair Order", ro_name), "amend quote")
 
-			# 3. toggle_service_completion blocked when vehicle_released=1 or active submitted Sales Invoice
+			# 3. toggle_service_completion blocked when Closed / Released or active submitted Sales Invoice
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
@@ -3183,14 +3159,14 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value("Repair Order Service", row_id, "status", "Approved", update_modified=False)
 			update_job_status(repair_order=ro_name, action="start")
 
-			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			frappe.db.set_value("Repair Order", ro_name, "status", "Closed / Released", update_modified=False)
 			with self.assertRaises(frappe.ValidationError):
 				toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
 
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH992-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
@@ -3200,7 +3176,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3245,32 +3221,11 @@ class TestAgentFacade(ISMTestCase):
 						start_time="11:00",
 					)
 
-			# vehicle_released=1 blocks both booking and rescheduling
-			frappe.db.set_value(
-				"Repair Order",
-				ro_name,
-				{"status": "Authorized - In Progress", "vehicle_released": 1},
-				update_modified=False,
-			)
-			with self.assertRaises(frappe.ValidationError):
-				book_appointment(
-					repair_order=ro_name,
-					scheduled_date=reschedule_date,
-					start_time="11:00",
-					estimated_duration=60,
-				)
-			with self.assertRaises(frappe.ValidationError):
-				reschedule_appointment(
-					schedule_entry=se_name,
-					scheduled_date=reschedule_date,
-					start_time="11:00",
-				)
-
 			# Active submitted Sales Invoice blocks both booking and rescheduling
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH993-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH993-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
@@ -3291,7 +3246,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3317,18 +3272,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Authorized - In Progress", "vehicle_released": 1},
-				update_modified=False,
-			)
-			with self.assertRaises(frappe.ValidationError):
-				apply_inspection_template(repair_order=ro_name)
-			with self.assertRaises(frappe.ValidationError):
-				record_check_in_inspection(repair_order=ro_name, odometer_in=46305)
-
-			frappe.db.set_value(
-				"Repair Order",
-				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH907-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH907-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
@@ -3340,7 +3284,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3583,7 +3527,7 @@ class TestAgentFacade(ISMTestCase):
 		)
 		ro_rel = q_rel["data"]["name"]
 		self.track("Repair Order", ro_rel)
-		frappe.db.set_value("Repair Order", ro_rel, "vehicle_released", 1, update_modified=False)
+		frappe.db.set_value("Repair Order", ro_rel, "status", "Closed / Released", update_modified=False)
 
 		with self.assertRaises(frappe.ValidationError):
 			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_rel)

@@ -916,6 +916,8 @@ def initiate_booking_otp(
 				http_status=phone_guard.http_status,
 			)
 
+	from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
 	shop_settings = get_shop_settings()
 	holiday_fn = build_holiday_checker(shop_settings.get("holiday_list"), iso_date)
 	veh_conflicts = find_conflicting_vehicle_entries(
@@ -923,12 +925,14 @@ def initiate_booking_otp(
 			"provisional_customer_name": normalized["customer_name"],
 			"provisional_phone": normalized["phone"],
 			"provisional_email": normalized["email"],
-			"provisional_vehicle_model": normalized["vehicle_model"],
-			"provisional_vehicle_year": normalized["vehicle_year"],
-			"provisional_vehicle_color": normalized["vehicle_color"],
-			"provisional_license_plate": normalized["license_plate"],
-			"provisional_vin_or_plate": normalized["vin_or_plate"],
-			"provisional_vehicle_info": normalized["provisional_vehicle_info"],
+			"provisional_vehicle_json": build_provisional_vehicle_json(
+				model=normalized["vehicle_model"],
+				year=normalized["vehicle_year"],
+				color=normalized["vehicle_color"],
+				license_plate=normalized["license_plate"],
+				vin_or_plate=normalized["vin_or_plate"],
+				info=normalized["provisional_vehicle_info"],
+			),
 		},
 		scheduled_date=iso_date,
 		scheduled_time=internal_start_time,

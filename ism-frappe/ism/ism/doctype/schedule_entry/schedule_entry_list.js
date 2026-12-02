@@ -13,7 +13,7 @@ frappe.listview_settings["Schedule Entry"] = {
 		"assigned_technician",
 		"customer",
 		"repair_vehicle",
-		"provisional_vehicle_info",
+		"provisional_vehicle_json",
 		"repair_order",
 		"status",
 	],
@@ -57,7 +57,16 @@ frappe.listview_settings["Schedule Entry"] = {
 			if (doc && doc.title && doc.title.includes(" | ")) {
 				label = doc.title.split(" | ").slice(1).join(" | ").trim();
 			}
-			label = label || (doc && doc.provisional_vehicle_info) || val || "";
+			let prov_info = "";
+			if (!label && doc && doc.provisional_vehicle_json) {
+				try {
+					const pv = JSON.parse(doc.provisional_vehicle_json) || {};
+					prov_info = pv.info || [pv.year, pv.color, pv.model].filter(Boolean).join(" ");
+				} catch (_err) {
+					prov_info = "";
+				}
+			}
+			label = label || prov_info || val || "";
 			if (!label) return "";
 			const safe_label = frappe.utils.escape_html(label);
 			if (val && val !== label) {

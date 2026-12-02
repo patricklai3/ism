@@ -53,17 +53,14 @@ TERMINAL_RO_STATUSES = ("Cancelled", "Billed / Paid", "Closed / Released")
 
 
 def assert_ro_not_terminal(ro, action_label: str | None = None) -> None:
-	"""Reject mutations on Cancelled, Billed/Paid, Closed/Released, released, or actively invoiced ROs."""
+	"""Reject mutations on Cancelled, Billed/Paid, Closed/Released, or actively invoiced ROs."""
 	status = (getattr(ro, "status", None) or "").strip()
-	is_released = cint(getattr(ro, "vehicle_released", 0)) == 1
 	si_name = getattr(ro, "sales_invoice", None)
 	has_active_invoice = bool(
 		si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1
 	)
-	if status in TERMINAL_RO_STATUSES or is_released or has_active_invoice:
-		reason = status or (
-			_("Released") if is_released else _("Invoiced ({0})").format(si_name)
-		)
+	if status in TERMINAL_RO_STATUSES or has_active_invoice:
+		reason = status or _("Invoiced ({0})").format(si_name)
 		if action_label:
 			msg = _("Cannot {0} on Repair Order {1} in terminal state '{2}'.").format(
 				action_label, ro.name or _("(new)"), reason
@@ -421,7 +418,6 @@ def calculate_totals(ro) -> None:
 		frappe.throw(_("Order discount amount cannot be negative."), frappe.ValidationError)
 
 	net = max(0.0, flt(services_subtotal + shop_supplies + env_fee - order_discount, 2))
-	ro.net_total = net
 	ro.grand_total = net
 
 	target_total = net
@@ -451,7 +447,7 @@ def calculate_totals(ro) -> None:
 def _has_prior_authorization(ro) -> bool:
 	"""Return True if the Repair Order already has customer authorization in place."""
 	return bool(
-		ro.authorized_at
+		getattr(ro, "approval_logs", None)
 		or any(s.status == "Approved" for s in ro.services)
 		or ro.approval_status in ["Approved", "Partially Approved"]
 		or ro.status in ["Authorized - In Progress", "Waiting on Parts", "Work Completed", "Billed / Paid"]
@@ -802,23 +798,10 @@ def add_supplement_to_ro(
 	return {"status": "success", "service_title": title}
 
 
-def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[tuple[str, float, Optional[str]]]:
-	"""Resolve a Vehicle Deferred Service or Declined Repair Order Service row name for a vehicle."""
+def _lookup_deferred_row_by_id(vehicle: str | None, row_id: str) -> tuple[str, float, str | None, str] | None:
+	"""Resolve a Declined Repair Order Service row name for a vehicle."""
 	if not vehicle or not row_id:
 		return None
-
-	vds_row = frappe.db.get_value(
-		"Vehicle Deferred Service",
-		{"name": row_id, "parent": vehicle, "parenttype": "Repair Vehicle"},
-		["job_title", "estimated_amount", "status"],
-		as_dict=True,
-	)
-	if vds_row and (vds_row.get("job_title") or "").strip():
-		return (
-			vds_row["job_title"].strip(),
-			flt(vds_row.get("estimated_amount")),
-			None,
-		)
 
 	ros = frappe.qb.DocType("Repair Order Service")
 	parent_ro = frappe.qb.DocType("Repair Order")
@@ -826,7 +809,7 @@ def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[
 		frappe.qb.from_(ros)
 		.inner_join(parent_ro)
 		.on((parent_ro.name == ros.parent) & (ros.parenttype == "Repair Order"))
-		.select(ros.service_title, ros.total_amount, ros.service_package)
+		.select(ros.name, ros.service_title, ros.total_amount, ros.service_package)
 		.where(ros.name == row_id)
 		.where(ros.status == "Declined")
 		.where(parent_ro.vehicle == vehicle)
@@ -839,11 +822,12 @@ def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[
 			row["service_title"].strip(),
 			flt(row.get("total_amount")),
 			row.get("service_package") or None,
+			row["name"],
 		)
 	return None
 
 
-def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, Any]:
+def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> dict[str, Any]:
 	"""Add one or more previously deferred services to this Repair Order."""
 	ro.check_permission("write")
 	assert_ro_not_terminal(ro, _("add deferred services"))
@@ -868,15 +852,17 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 	default_rate = _get_default_labor_rate()
 	existing_titles = {s.service_title.strip().lower() for s in ro.services if s.service_title}
 
-	parsed_requests: List[tuple[str, float, Optional[str]]] = []
-	candidate_titles: List[str] = []
+	parsed_requests: list[tuple[str, float, str | None]] = []
+	candidate_titles: list[str] = []
+	source_row_ids: set[str] = set()
 	for item in deferred_items:
-		pkg_override: Optional[str] = None
+		pkg_override: str | None = None
 		if isinstance(item, str):
 			raw_str = item.strip()
 			resolved = _lookup_deferred_row_by_id(ro.vehicle, raw_str) if raw_str else None
 			if resolved:
-				title, est_amount, pkg_override = resolved
+				title, est_amount, pkg_override, source_id = resolved
+				source_row_ids.add(source_id)
 			else:
 				title = raw_str
 				est_amount = 0.0
@@ -885,12 +871,17 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 			raw_est = item.get("estimated_amount")
 			est_amount = flt(raw_est if raw_est is not None else item.get("estimated_cost", 0.0))
 			pkg_override = item.get("service_package") or None
-			if not title and item.get("name"):
+			if item.get("name"):
 				resolved = _lookup_deferred_row_by_id(ro.vehicle, str(item["name"]).strip())
 				if resolved:
-					title, resolved_est, pkg_override = resolved
+					resolved_title, resolved_est, resolved_pkg, source_id = resolved
+					source_row_ids.add(source_id)
+					if not title:
+						title = resolved_title
 					if not est_amount:
 						est_amount = resolved_est
+					if not pkg_override:
+						pkg_override = resolved_pkg
 		else:
 			continue
 		if not title or title.lower() in existing_titles:
@@ -899,7 +890,7 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 		parsed_requests.append((title, est_amount, pkg_override))
 		candidate_titles.append(title)
 
-	pkg_by_title: Dict[str, str] = {}
+	pkg_by_title: dict[str, str] = {}
 	if candidate_titles:
 		for pkg_row in frappe.get_all(
 			"Service Package",
@@ -916,7 +907,7 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 			):
 				pkg_by_title[pkg_name] = pkg_name
 
-	added_services: List[str] = []
+	added_services: list[str] = []
 	for title, est_amount, pkg_override in parsed_requests:
 		pkg_name = pkg_override or pkg_by_title.get(title)
 		if pkg_name:
@@ -960,6 +951,38 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 		_update_supplement_approval_status(ro)
 
 	ro.save()
+
+	# Mark source declined Repair Order Service rows as Scheduled so they leave the open deferred queue
+	if ro.vehicle:
+		ros = frappe.qb.DocType("Repair Order Service")
+		if source_row_ids:
+			(
+				frappe.qb.update(ros)
+				.set(ros.deferred_status, "Scheduled")
+				.where(
+					(ros.name.isin(sorted(source_row_ids)))
+					& (ros.status == "Declined")
+					& ((ros.deferred_status == "Open") | (ros.deferred_status == "") | (ros.deferred_status.isnull()))
+				)
+			).run()
+		matching_ro_names = frappe.get_all(
+			"Repair Order",
+			filters={"vehicle": ro.vehicle, "status": ["!=", "Cancelled"]},
+			pluck="name",
+		)
+		if matching_ro_names:
+			(
+				frappe.qb.update(ros)
+				.set(ros.deferred_status, "Scheduled")
+				.where(
+					(ros.parenttype == "Repair Order")
+					& (ros.parent.isin(matching_ro_names))
+					& (ros.status == "Declined")
+					& (ros.service_title.isin(added_services))
+					& ((ros.deferred_status == "Open") | (ros.deferred_status == "") | (ros.deferred_status.isnull()))
+				)
+			).run()
+
 	return {"status": "success", "added_count": len(added_services), "added_services": added_services}
 
 

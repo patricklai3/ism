@@ -256,12 +256,7 @@ class ShopCapacityWindow:
 					se.provisional_customer_name,
 					se.provisional_phone,
 					se.provisional_email,
-					se.provisional_vehicle_info,
-					se.provisional_vehicle_model,
-					se.provisional_vehicle_year,
-					se.provisional_vehicle_color,
-					se.provisional_license_plate,
-					se.provisional_vin_or_plate,
+					se.provisional_vehicle_json,
 				])
 
 		query = (

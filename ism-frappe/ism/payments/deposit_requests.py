@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import uuid
 from typing import Any
 
 import frappe
@@ -22,6 +24,11 @@ from ism.payments.contracts import (
 	SQUARE_DEFAULT_MOP,
 	SQUARE_ENV_DISABLED,
 	STAFF_PAYMENT_ROLES,
+	TX_STATUS_PARTIALLY_REFUNDED,
+	TX_STATUS_POSTED,
+	TX_STATUS_REFUNDED,
+	TX_STATUS_REQUESTED,
+	TX_STATUS_VOIDED,
 	PaymentStateSummary,
 	assert_cad_currency,
 	cad_to_cents,
@@ -29,6 +36,140 @@ from ism.payments.contracts import (
 )
 
 _CLOSED_RO_STATUSES = frozenset({"Billed / Paid", "Closed / Released", "Cancelled"})
+_PAID_DEPOSIT_TX_STATUSES = frozenset({
+	TX_STATUS_POSTED,
+	TX_STATUS_PARTIALLY_REFUNDED,
+	TX_STATUS_REFUNDED,
+})
+
+
+def parse_gateway_metadata(raw: Any) -> dict[str, Any]:
+	"""Parse ISM Payment Transaction.gateway_metadata JSON safely into a dict."""
+	if isinstance(raw, dict):
+		return dict(raw)
+	if isinstance(raw, str) and raw.strip():
+		try:
+			parsed = json.loads(raw)
+			if isinstance(parsed, dict):
+				return parsed
+		except (ValueError, TypeError):
+			pass
+	return {}
+
+
+def is_deposit_request_placeholder(row: dict[str, Any]) -> bool:
+	"""Return True if an ISM Payment Transaction row is a synthetic deposit-request placeholder."""
+	if row.get("status") == TX_STATUS_REQUESTED:
+		return True
+	meta = parse_gateway_metadata(row.get("gateway_metadata"))
+	return bool(meta.get("is_deposit_request_placeholder"))
+
+
+def find_active_deposit_request_tx(
+	ro_name: str,
+	*,
+	for_update: bool = False,
+) -> dict[str, Any] | None:
+	"""Return the active Requested manual-deposit placeholder transaction for a Repair Order, if any."""
+	if not ro_name:
+		return None
+	if for_update:
+		rows = frappe.db.sql(
+			"""
+			SELECT name, status, amount, amount_cents, gateway_metadata, creation
+			FROM `tabISM Payment Transaction`
+			WHERE repair_order = %s
+				AND payment_intent = %s
+				AND status = %s
+			ORDER BY creation DESC
+			LIMIT 1
+			FOR UPDATE
+			""",
+			(ro_name, INTENT_MANUAL_DEPOSIT, TX_STATUS_REQUESTED),
+			as_dict=True,
+		)
+	else:
+		rows = frappe.get_all(
+			"ISM Payment Transaction",
+			filters={
+				"repair_order": ro_name,
+				"payment_intent": INTENT_MANUAL_DEPOSIT,
+				"status": TX_STATUS_REQUESTED,
+			},
+			fields=["name", "status", "amount", "amount_cents", "gateway_metadata", "creation"],
+			order_by="creation desc",
+			limit=1,
+			ignore_permissions=True,
+		)
+	return dict(rows[0]) if rows else None
+
+
+def _derive_deposit_request_projection(tx_rows: list[dict[str, Any]]) -> dict[str, Any]:
+	"""Derive canonical deposit_request summary dict from ISM Payment Transaction rows."""
+	manual_rows = [row for row in tx_rows if row.get("payment_intent") == INTENT_MANUAL_DEPOSIT]
+
+	# 1. Active pending deposit request takes highest priority
+	for row in manual_rows:
+		if row.get("status") == TX_STATUS_REQUESTED:
+			meta = parse_gateway_metadata(row.get("gateway_metadata"))
+			dep_meta = meta.get("deposit_request") if isinstance(meta.get("deposit_request"), dict) else {}
+			dep_amount = flt(row.get("amount"), 2)
+			dep_cents = cint(row.get("amount_cents")) or (cad_to_cents(dep_amount) if dep_amount > 0 else 0)
+			requested_at = dep_meta.get("requested_at") or (str(row["creation"]) if row.get("creation") else None)
+			return {
+				"status": DEPOSIT_REQ_REQUESTED,
+				"amount": dep_amount,
+				"amount_cents": dep_cents,
+				"note": dep_meta.get("note"),
+				"requested_at": str(requested_at) if requested_at else None,
+				"paid_at": None,
+				"transaction": None,
+			}
+
+	# 2. Latest posted/refunded manual deposit charge
+	for row in manual_rows:
+		if row.get("status") in _PAID_DEPOSIT_TX_STATUSES and not is_deposit_request_placeholder(row):
+			meta = parse_gateway_metadata(row.get("gateway_metadata"))
+			dep_meta = meta.get("deposit_request") if isinstance(meta.get("deposit_request"), dict) else {}
+			dep_amount = flt(row.get("amount"), 2)
+			dep_cents = cint(row.get("amount_cents")) or (cad_to_cents(dep_amount) if dep_amount > 0 else 0)
+			paid_at = dep_meta.get("paid_at") or (str(row["posted_at"]) if row.get("posted_at") else None)
+			requested_at = dep_meta.get("requested_at")
+			return {
+				"status": DEPOSIT_REQ_PAID,
+				"amount": dep_amount,
+				"amount_cents": dep_cents,
+				"note": dep_meta.get("note"),
+				"requested_at": str(requested_at) if requested_at else None,
+				"paid_at": str(paid_at) if paid_at else None,
+				"transaction": row.get("name"),
+			}
+
+	# 3. Latest cancelled deposit request placeholder
+	for row in manual_rows:
+		meta = parse_gateway_metadata(row.get("gateway_metadata"))
+		dep_meta = meta.get("deposit_request") if isinstance(meta.get("deposit_request"), dict) else {}
+		if meta.get("is_deposit_request_placeholder") and dep_meta.get("status") == DEPOSIT_REQ_CANCELLED:
+			requested_at = dep_meta.get("requested_at") or (str(row["creation"]) if row.get("creation") else None)
+			return {
+				"status": DEPOSIT_REQ_CANCELLED,
+				"amount": 0.0,
+				"amount_cents": 0,
+				"note": dep_meta.get("note"),
+				"requested_at": str(requested_at) if requested_at else None,
+				"paid_at": None,
+				"transaction": None,
+			}
+
+	return {
+		"status": DEPOSIT_REQ_NONE,
+		"amount": 0.0,
+		"amount_cents": 0,
+		"note": None,
+		"requested_at": None,
+		"paid_at": None,
+		"transaction": None,
+	}
 
 
 def _require_staff_payment_role() -> str:
@@ -56,10 +197,7 @@ def _lock_repair_order(ro_name: str) -> dict[str, Any]:
 		SELECT
 			name, status, customer, company, currency, sales_invoice,
 			grand_total, deposit_amount, paid_amount, outstanding_amount,
-			payment_status, deposit_request_status, deposit_request_amount,
-			deposit_request_note, deposit_request_requested_by,
-			deposit_request_requested_at, deposit_request_paid_at,
-			deposit_request_transaction
+			payment_status
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -140,7 +278,7 @@ def create_deposit_request(
 	amount: float | int | str,
 	note: str | None = None,
 ) -> dict[str, Any]:
-	"""Staff-only manual deposit request initiation on a Repair Order."""
+	"""Staff-only manual deposit request initiation backed by an ISM Payment Transaction (Requested)."""
 	user = _require_staff_payment_role()
 	ro = _lock_repair_order(ro_name)
 
@@ -183,21 +321,48 @@ def create_deposit_request(
 
 	clean_note = (str(note).strip()[:500] if note is not None else "") or None
 	requested_at = now_datetime()
+	env = frappe.db.get_single_value("ISM Settings", "square_environment") or SQUARE_ENV_DISABLED
 
-	frappe.db.set_value(
-		"Repair Order",
-		ro_name,
-		{
-			"deposit_request_status": DEPOSIT_REQ_REQUESTED,
-			"deposit_request_amount": clean_amount,
-			"deposit_request_note": clean_note,
-			"deposit_request_requested_by": user,
-			"deposit_request_requested_at": requested_at,
-			"deposit_request_paid_at": None,
-			"deposit_request_transaction": None,
-		},
-		update_modified=True,
-	)
+	dep_meta = {
+		"status": DEPOSIT_REQ_REQUESTED,
+		"note": clean_note,
+		"requested_by": user,
+		"requested_at": str(requested_at),
+		"paid_at": None,
+	}
+
+	existing_req = find_active_deposit_request_tx(ro_name, for_update=True)
+	if existing_req:
+		tx_doc = frappe.get_doc("ISM Payment Transaction", existing_req["name"])
+		tx_doc.amount = clean_amount
+		tx_doc.amount_cents = amount_cents
+		tx_doc.square_environment = env
+		tx_doc.initiated_by = user
+		tx_doc.update_gateway_metadata({
+			"is_deposit_request_placeholder": True,
+			"deposit_request": dep_meta,
+		})
+		tx_doc.save(ignore_permissions=True)
+	else:
+		tx_doc = frappe.get_doc({
+			"doctype": "ISM Payment Transaction",
+			"repair_order": ro_name,
+			"customer": ro.get("customer"),
+			"company": ro.get("company"),
+			"payment_intent": INTENT_MANUAL_DEPOSIT,
+			"status": TX_STATUS_REQUESTED,
+			"currency": SQUARE_CURRENCY,
+			"amount": clean_amount,
+			"amount_cents": amount_cents,
+			"square_environment": env,
+			"idempotency_key": f"depreq-{uuid.uuid4().hex}",
+			"initiated_by": user,
+			"gateway_metadata": json.dumps({
+				"is_deposit_request_placeholder": True,
+				"deposit_request": dep_meta,
+			}),
+		})
+		tx_doc.insert(ignore_permissions=True)
 
 	frappe.publish_realtime(
 		"ism_payment_event",
@@ -221,9 +386,10 @@ def cancel_deposit_request(
 ) -> dict[str, Any]:
 	"""Staff-only cancellation of an active ('Requested') manual deposit request."""
 	user = _require_staff_payment_role()
-	ro = _lock_repair_order(ro_name)
+	_lock_repair_order(ro_name)
 
-	if ro.get("deposit_request_status") != DEPOSIT_REQ_REQUESTED:
+	existing_req = find_active_deposit_request_tx(ro_name, for_update=True)
+	if not existing_req:
 		frappe.throw(
 			_("No active deposit request to cancel on Repair Order {0}.").format(ro_name),
 			frappe.ValidationError,
@@ -235,17 +401,22 @@ def cancel_deposit_request(
 			frappe.ValidationError,
 		)
 
-	frappe.db.set_value(
-		"Repair Order",
-		ro_name,
-		{
-			"deposit_request_status": DEPOSIT_REQ_CANCELLED,
-			"deposit_request_amount": 0.0,
-		},
-		update_modified=True,
-	)
-
 	clean_reason = (str(reason).strip()[:500] if reason is not None else "") or ""
+
+	tx_doc = frappe.get_doc("ISM Payment Transaction", existing_req["name"])
+	meta = tx_doc.get_gateway_metadata()
+	dep_meta = meta.get("deposit_request") if isinstance(meta.get("deposit_request"), dict) else {}
+	dep_meta["status"] = DEPOSIT_REQ_CANCELLED
+	dep_meta["cancelled_by"] = user
+	dep_meta["cancelled_at"] = str(now_datetime())
+	if clean_reason:
+		dep_meta["cancel_reason"] = clean_reason
+	meta["is_deposit_request_placeholder"] = True
+	meta["deposit_request"] = dep_meta
+	tx_doc.status = TX_STATUS_VOIDED
+	tx_doc.set_gateway_metadata(meta)
+	tx_doc.save(ignore_permissions=True)
+
 	comment_text = _("Online deposit request cancelled by {0}.").format(user)
 	if clean_reason:
 		comment_text = f"{comment_text} Reason: {clean_reason}"
@@ -292,12 +463,6 @@ def get_ro_payment_state(ro_name: str) -> PaymentStateSummary:
 			"deposit_amount",
 			"paid_amount",
 			"outstanding_amount",
-			"deposit_request_status",
-			"deposit_request_amount",
-			"deposit_request_note",
-			"deposit_request_requested_at",
-			"deposit_request_paid_at",
-			"deposit_request_transaction",
 		],
 		as_dict=True,
 	)
@@ -321,21 +486,31 @@ def get_ro_payment_state(ro_name: str) -> PaymentStateSummary:
 			invoice_grand_total = flt(si.get("grand_total"), 2)
 			invoice_outstanding_amount = max(0.0, flt(si.get("outstanding_amount"), 2))
 
-	dep_status = ro.get("deposit_request_status") or DEPOSIT_REQ_NONE
-	dep_amount = flt(ro.get("deposit_request_amount"), 2)
-	dep_amount_cents = cad_to_cents(dep_amount) if dep_amount > 0 else 0
+	all_tx_rows = frappe.get_all(
+		"ISM Payment Transaction",
+		filters={"repair_order": ro_name},
+		fields=[
+			"name",
+			"payment_intent",
+			"status",
+			"amount",
+			"amount_cents",
+			"card_brand",
+			"card_last4",
+			"square_receipt_url",
+			"posted_at",
+			"gateway_metadata",
+			"creation",
+		],
+		order_by="creation desc",
+		limit=50,
+		ignore_permissions=True,
+	)
 
-	deposit_request = {
-		"status": dep_status,
-		"amount": dep_amount,
-		"amount_cents": dep_amount_cents,
-		"note": ro.get("deposit_request_note"),
-		"requested_at": str(ro.get("deposit_request_requested_at"))
-		if ro.get("deposit_request_requested_at")
-		else None,
-		"paid_at": str(ro.get("deposit_request_paid_at")) if ro.get("deposit_request_paid_at") else None,
-		"transaction": ro.get("deposit_request_transaction"),
-	}
+	deposit_request = _derive_deposit_request_projection(all_tx_rows)
+	dep_status = deposit_request["status"]
+	dep_amount = flt(deposit_request["amount"], 2)
+	dep_amount_cents = cint(deposit_request["amount_cents"])
 
 	ro_status = ro.get("status")
 	payable_intent: str | None = None
@@ -372,26 +547,9 @@ def get_ro_payment_state(ro_name: str) -> PaymentStateSummary:
 	else:
 		portal_payment_badge = "No Payment Due"
 
-	tx_rows = frappe.get_all(
-		"ISM Payment Transaction",
-		filters={"repair_order": ro_name},
-		fields=[
-			"name",
-			"payment_intent",
-			"status",
-			"amount",
-			"card_brand",
-			"card_last4",
-			"square_receipt_url",
-			"posted_at",
-		],
-		order_by="creation desc",
-		limit=20,
-		ignore_permissions=True,
-	)
-
 	has_in_flight_payment = _has_in_flight_tx(ro_name)
 
+	charge_rows = [tx for tx in all_tx_rows if not is_deposit_request_placeholder(tx)][:20]
 	transactions = [
 		{
 			"name": tx.get("name"),
@@ -403,7 +561,7 @@ def get_ro_payment_state(ro_name: str) -> PaymentStateSummary:
 			"receipt_url": tx.get("square_receipt_url"),
 			"posted_at": str(tx.get("posted_at")) if tx.get("posted_at") else None,
 		}
-		for tx in tx_rows
+		for tx in charge_rows
 	]
 
 	return PaymentStateSummary(
@@ -456,25 +614,34 @@ def list_ro_payment_transactions(ro_name: str) -> list[dict[str, Any]]:
 			"square_environment",
 			"idempotency_key",
 			"square_payment_id",
-			"square_order_id",
-			"square_location_id",
-			"square_status",
 			"square_receipt_url",
-			"square_receipt_number",
 			"card_brand",
 			"card_last4",
 			"payment_entry",
-			"paid_to_account",
 			"posted_at",
 			"erpnext_sync_status",
 			"initiated_by",
 			"error_message",
-			"last_webhook_event_id",
-			"last_webhook_event_type",
+			"gateway_metadata",
 			"creation",
 			"modified",
 		],
 		order_by="creation desc",
 		ignore_permissions=True,
 	)
-	return [dict(row) for row in rows]
+
+	results: list[dict[str, Any]] = []
+	for row in rows:
+		if is_deposit_request_placeholder(row):
+			continue
+		item = dict(row)
+		meta = parse_gateway_metadata(item.pop("gateway_metadata", None))
+		item["square_order_id"] = meta.get("square_order_id")
+		item["square_location_id"] = meta.get("square_location_id")
+		item["square_status"] = meta.get("square_status")
+		item["square_receipt_number"] = meta.get("square_receipt_number")
+		item["paid_to_account"] = meta.get("paid_to_account")
+		item["last_webhook_event_id"] = meta.get("last_webhook_event_id")
+		item["last_webhook_event_type"] = meta.get("last_webhook_event_type")
+		results.append(item)
+	return results

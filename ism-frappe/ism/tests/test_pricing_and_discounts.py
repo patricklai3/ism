@@ -312,7 +312,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 
 		self.assertEqual(flt(ro.services[0].total_amount), 150.0)
 		self.assertEqual(flt(ro.services[1].total_amount), 0.0)
-		self.assertEqual(flt(ro.net_total), 150.0)
+		self.assertEqual(flt(ro.grand_total), 150.0)
 
 		# Negative row discount should be rejected
 		ro.services[0].discount_amount = -10.0
@@ -349,7 +349,6 @@ class TestPricingAndDiscounts(ISMTestCase):
 			self.track(ro)
 
 			self.assertEqual(flt(ro.shop_supplies_amount), 20.0)
-			self.assertEqual(flt(ro.net_total), 210.0)
 			self.assertEqual(flt(ro.grand_total), 210.0)
 			self.assertEqual(flt(ro.outstanding_amount), 110.0)
 
@@ -366,12 +365,11 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro2.insert(ignore_permissions=True)
 			self.track(ro2)
 			self.assertEqual(flt(ro2.shop_supplies_amount), 30.0)
-			self.assertEqual(flt(ro2.net_total), 530.0)
+			self.assertEqual(flt(ro2.grand_total), 530.0)
 
-			# 3. Order discount exceeding subtotal + fees clamps net_total, grand_total, outstanding to 0
+			# 3. Order discount exceeding subtotal + fees clamps grand_total and outstanding to 0
 			ro2.discount_amount = 1000.0
 			ro2.validate()
-			self.assertEqual(flt(ro2.net_total), 0.0)
 			self.assertEqual(flt(ro2.grand_total), 0.0)
 			self.assertEqual(flt(ro2.outstanding_amount), 0.0)
 
@@ -384,7 +382,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro3.insert(ignore_permissions=True)
 			self.track(ro3)
 			self.assertEqual(flt(ro3.shop_supplies_amount), 50.0)
-			self.assertEqual(flt(ro3.net_total), 550.0)
+			self.assertEqual(flt(ro3.grand_total), 550.0)
 
 		# 5. Disabled shop_supplies_percentage preserves manual ro.shop_supplies_amount
 		disabled_settings = SimpleNamespace(shop_supplies_percentage=0.0, shop_supplies_cap=0.0)
@@ -396,7 +394,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro4.environmental_fee_amount = 7.0
 			ro4.validate()
 			self.assertEqual(flt(ro4.shop_supplies_amount), 18.0)
-			self.assertEqual(flt(ro4.net_total), 125.0)
+			self.assertEqual(flt(ro4.grand_total), 125.0)
 
 			# Negative fees / order discount rejected
 			ro4.environmental_fee_amount = -5.0

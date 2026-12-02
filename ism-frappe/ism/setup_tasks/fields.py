@@ -264,30 +264,24 @@ def backfill_service_package_models():
 
 
 def backfill_repair_vehicle_generations():
-	"""Backfill vehicle_generation and recommended_manual_url on existing Repair Vehicle records."""
+	"""Backfill vehicle_generation on existing Repair Vehicle records."""
 	from ism.utils.tesla_manual import get_tesla_manual_details_for_vehicle
 
 	if not frappe.db.has_column("Repair Vehicle", "vehicle_generation"):
 		return 0
 
-	has_url_col = frappe.db.has_column("Repair Vehicle", "recommended_manual_url")
 	fields = ["name", "model", "model_year", "manufactured_month", "drive_unit", "vehicle_generation"]
-	if has_url_col:
-		fields.append("recommended_manual_url")
-
-	legacy_broken_url = "https://service.tesla.com/docs/ModelX/Palladium/ServiceManual/en-us/"
 	count = 0
 	for veh in frappe.get_all("Repair Vehicle", fields=fields):
 		details = get_tesla_manual_details_for_vehicle(veh)
-		updates = {}
 		if not (veh.get("vehicle_generation") or "").strip() and details.get("vehicle_generation"):
-			updates["vehicle_generation"] = details["vehicle_generation"]
-		if has_url_col:
-			cur_url = (veh.get("recommended_manual_url") or "").strip()
-			if (not cur_url or cur_url == legacy_broken_url) and details.get("recommended_manual_url"):
-				updates["recommended_manual_url"] = details["recommended_manual_url"]
-		if updates:
-			frappe.db.set_value("Repair Vehicle", veh["name"], updates, update_modified=False)
+			frappe.db.set_value(
+				"Repair Vehicle",
+				veh["name"],
+				"vehicle_generation",
+				details["vehicle_generation"],
+				update_modified=False,
+			)
 			count += 1
 
 	return count

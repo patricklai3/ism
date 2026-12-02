@@ -120,19 +120,34 @@ def build_vehicle_display_dict(vehicle: Any = None, *, fallback: str | None = No
 		name_or_none = _clean_text(_get_field(source, "vehicle", "repair_vehicle")) or docname_hint
 	raw_vin = _clean_text(_get_field(source, "vin"))
 	vin_or_none = raw_vin.upper() if raw_vin else None
+	pv_raw = _get_field(source, "provisional_vehicle_json")
+	pv: dict[str, Any] = {}
+	if pv_raw:
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+		pv = parse_provisional_vehicle(pv_raw)
+
 	model_year = _clean_year(
 		_get_field(source, "model_year", "year", "vehicle_year", "provisional_vehicle_year")
+		or pv.get("year")
 	)
 	manufacturer = _clean_text(_get_field(source, "manufacturer"))
-	model = _clean_text(_get_field(source, "model", "vehicle_model", "provisional_vehicle_model"))
+	model = _clean_text(
+		_get_field(source, "model", "vehicle_model", "provisional_vehicle_model")
+		or pv.get("model")
+	)
 	color = normalize_vehicle_color(
 		_get_field(source, "color", "vehicle_color", "provisional_vehicle_color")
+		or pv.get("color")
 	)
 	license_plate = normalize_license_plate(
 		_get_field(source, "license_plate", "plate", "provisional_license_plate")
+		or pv.get("license_plate")
 	)
 
-	legacy_vin_or_plate = _clean_text(_get_field(source, "provisional_vin_or_plate"))
+	legacy_vin_or_plate = _clean_text(
+		_get_field(source, "provisional_vin_or_plate") or pv.get("vin_or_plate")
+	)
 	if legacy_vin_or_plate and not license_plate and not vin_or_none:
 		if _is_vin_like(legacy_vin_or_plate):
 			vin_or_none = legacy_vin_or_plate.upper()

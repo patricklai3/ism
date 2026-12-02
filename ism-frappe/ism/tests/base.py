@@ -187,8 +187,19 @@ class ISMTestCase(unittest.TestCase):
 		return retry_on_deadlock(_create)
 
 	def create_test_schedule_entry(self, **kwargs):
+		from ism.utils.provisional_vehicle import LEGACY_PROVISIONAL_KEYS, merge_provisional_vehicle_json
+
 		def _create():
 			params = kwargs.copy()
+			prov_updates = {}
+			for legacy_key, canon_key in LEGACY_PROVISIONAL_KEYS.items():
+				if legacy_key in params:
+					prov_updates[canon_key] = params.pop(legacy_key)
+			if prov_updates:
+				params["provisional_vehicle_json"] = merge_provisional_vehicle_json(
+					params.get("provisional_vehicle_json"),
+					prov_updates,
+				)
 			data = {
 				"doctype": "Schedule Entry",
 				"scheduled_date": params.pop("scheduled_date", frappe.utils.today()),
@@ -390,9 +401,6 @@ class ISMTestCase(unittest.TestCase):
 
 	def _teardown_repair_order(self, doc):
 		if frappe.db.exists("DocType", "ISM Payment Transaction"):
-			if getattr(doc, "deposit_request_transaction", None):
-				doc.db_set("deposit_request_transaction", None)
-				doc.reload()
 			for tx_name in frappe.get_all(
 				"ISM Payment Transaction",
 				filters={"repair_order": doc.name},
@@ -500,14 +508,10 @@ class ISMTestCase(unittest.TestCase):
 
 	def _teardown_repair_vehicle(self, doc):
 		self._delete_referencing_schedule_entries("repair_vehicle", doc.name)
-		if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-			frappe.db.delete("Repair Vehicle Customer", {"parent": doc.name})
 		_cancel_and_delete("Repair Vehicle", doc.name)
 
 	def _teardown_customer(self, doc):
 		self._delete_referencing_schedule_entries("customer", doc.name)
-		if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-			frappe.db.delete("Repair Vehicle Customer", {"customer": doc.name})
 		_cancel_and_delete("Customer", doc.name)
 
 	def _teardown_supplier(self, doc):

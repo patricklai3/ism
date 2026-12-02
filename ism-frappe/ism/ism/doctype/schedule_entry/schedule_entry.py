@@ -59,59 +59,58 @@ class ScheduleEntry(Document):
 
 	def get_display_vehicle(self) -> str:
 		"""Returns linked Repair Vehicle display (year, color, model, plate), or provisional vehicle info."""
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
 		from ism.utils.vehicle_display import format_vehicle_display
 
 		if self.repair_vehicle:
 			return format_vehicle_display(self.repair_vehicle, fallback=self.repair_vehicle)
 
+		pv = parse_provisional_vehicle(self)
 		has_structured = any(
 			[
-				cint(getattr(self, "provisional_vehicle_year", 0) or 0) > 0,
-				(getattr(self, "provisional_vehicle_model", None) or "").strip(),
-				(getattr(self, "provisional_vehicle_color", None) or "").strip(),
-				(getattr(self, "provisional_license_plate", None) or "").strip(),
-				(getattr(self, "provisional_vin_or_plate", None) or "").strip(),
+				cint(pv.get("year") or 0) > 0,
+				(pv.get("model") or "").strip(),
+				(pv.get("color") or "").strip(),
+				(pv.get("license_plate") or "").strip(),
+				(pv.get("vin_or_plate") or "").strip(),
 			]
 		)
 		if has_structured:
 			return format_vehicle_display(
 				{
-					"provisional_vehicle_year": getattr(self, "provisional_vehicle_year", None),
-					"provisional_vehicle_model": getattr(self, "provisional_vehicle_model", None),
-					"provisional_vehicle_color": getattr(self, "provisional_vehicle_color", None),
-					"provisional_license_plate": getattr(self, "provisional_license_plate", None),
-					"provisional_vin_or_plate": getattr(self, "provisional_vin_or_plate", None),
+					"model_year": pv.get("year"),
+					"model": pv.get("model"),
+					"color": pv.get("color"),
+					"license_plate": pv.get("license_plate"),
+					"provisional_vin_or_plate": pv.get("vin_or_plate"),
 				},
-				fallback=self.provisional_vehicle_info or "",
+				fallback=pv.get("info") or "",
 			)
-		if self.provisional_vehicle_info:
-			return self.provisional_vehicle_info
-		gen = (getattr(self, "provisional_vehicle_generation", None) or "").strip()
+		if pv.get("info"):
+			return pv["info"]
+		gen = (pv.get("generation") or "").strip()
 		if gen:
 			return gen
 		return ""
 
 	def _normalize_provisional_fields(self):
-		"""Trim leading/trailing whitespace on provisional intake text fields."""
-		from ism.utils.vehicle_display import normalize_license_plate, normalize_vehicle_color
+		"""Trim leading/trailing whitespace on provisional intake text fields and normalize provisional_vehicle_json."""
+		from ism.utils.provisional_vehicle import format_provisional_vehicle_json, parse_provisional_vehicle
 
 		for fieldname in (
 			"provisional_customer_name",
 			"provisional_phone",
 			"provisional_email",
-			"provisional_vehicle_info",
-			"provisional_vehicle_model",
-			"provisional_vehicle_generation",
-			"provisional_vin_or_plate",
 		):
 			val = getattr(self, fieldname, None)
 			if isinstance(val, str):
 				setattr(self, fieldname, val.strip())
 
-		if hasattr(self, "provisional_vehicle_color") and isinstance(self.provisional_vehicle_color, str):
-			self.provisional_vehicle_color = normalize_vehicle_color(self.provisional_vehicle_color) or ""
-		if hasattr(self, "provisional_license_plate") and isinstance(self.provisional_license_plate, str):
-			self.provisional_license_plate = normalize_license_plate(self.provisional_license_plate) or ""
+		raw_json = getattr(self, "provisional_vehicle_json", None)
+		if raw_json:
+			self.provisional_vehicle_json = format_provisional_vehicle_json(parse_provisional_vehicle(raw_json))
+		elif raw_json is not None:
+			self.provisional_vehicle_json = None
 
 	def _normalize_reschedule_count(self):
 		"""Default reschedule_count to 0 and reject negative values."""

@@ -26,7 +26,7 @@
   "provisional_email",
   "section_break_vehicle",
   "repair_vehicle",
-  "provisional_vehicle_info",
+  "provisional_vehicle_json",
   "column_break_assignment",
   "service_bay",
   "assigned_technician",
@@ -40,39 +40,14 @@
   "waiter_preference",
   "reschedule_count",
   "cb_self_serve_meta",
-  "provisional_vehicle_model",
-  "provisional_vehicle_year",
-  "provisional_vehicle_color",
-  "provisional_license_plate",
-  "provisional_vehicle_generation",
-  "provisional_vin_or_plate",
   "booked_packages_json",
   "section_break_portal_link",
   "portal_booking_token_hash",
   "portal_booking_token_expires_at",
-  "sec_pin_to_drive",
-  "pin_to_drive_status",
-  "pin_to_drive_encrypted",
-  "pin_to_drive_submitted_at",
-  "pin_to_drive_updated_at",
-  "cb_pin_to_drive",
-  "pin_to_drive_opted_out_at",
-  "pin_to_drive_purged_at",
-  "pin_to_drive_last_viewed_by",
-  "pin_to_drive_last_viewed_at",
-  "pin_to_drive_view_count",
-  "sec_tesla_phone_key",
-  "tesla_phone_key_status",
-  "tesla_phone_key_encrypted",
-  "tesla_phone_key_submitted_at",
-  "tesla_phone_key_updated_at",
-  "cb_tesla_phone_key",
-  "tesla_phone_key_released_at",
-  "tesla_phone_key_released_by",
-  "tesla_phone_key_purged_at",
-  "tesla_phone_key_last_viewed_by",
-  "tesla_phone_key_last_viewed_at",
-  "tesla_phone_key_view_count",
+  "sec_vehicle_access",
+  "pin_status",
+  "phone_key_status",
+  "vehicle_access_json",
   "section_break_notes",
   "items_summary",
   "notes"
@@ -227,9 +202,9 @@
   {
    "allow_in_quick_entry": 1,
    "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vehicle_info",
-   "fieldtype": "Data",
-   "label": "Provisional Vehicle Info"
+   "fieldname": "provisional_vehicle_json",
+   "fieldtype": "JSON",
+   "label": "Provisional Vehicle (JSON)"
   },
   {
    "fieldname": "column_break_assignment",
@@ -318,42 +293,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vehicle_model",
-   "fieldtype": "Data",
-   "label": "Provisional Vehicle Model"
-  },
-  {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vehicle_year",
-   "fieldtype": "Int",
-   "label": "Provisional Vehicle Year"
-  },
-  {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vehicle_color",
-   "fieldtype": "Data",
-   "label": "Provisional Vehicle Color"
-  },
-  {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_license_plate",
-   "fieldtype": "Data",
-   "label": "Provisional License Plate"
-  },
-  {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vehicle_generation",
-   "fieldtype": "Data",
-   "label": "Provisional Vehicle Generation"
-  },
-  {
-   "depends_on": "eval:!doc.repair_vehicle",
-   "fieldname": "provisional_vin_or_plate",
-   "fieldtype": "Data",
-   "label": "Provisional VIN / Plate"
-  },
-  {
    "fieldname": "booked_packages_json",
    "fieldtype": "Long Text",
    "label": "Booked Packages (JSON)",
@@ -384,165 +323,42 @@
   },
   {
    "collapsible": 1,
-   "fieldname": "sec_pin_to_drive",
+   "fieldname": "sec_vehicle_access",
    "fieldtype": "Section Break",
-   "label": "Vehicle PIN-to-Drive (Ephemeral)"
+   "label": "Vehicle Access Credentials (Ephemeral)"
   },
   {
    "default": "Not Prompted",
-   "fieldname": "pin_to_drive_status",
+   "fieldname": "pin_status",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "PIN-to-Drive Status",
-   "options": "Not Prompted\nProvided\nOpted Out\nPurged",
-   "read_only": 1
-  },
-  {
-   "fieldname": "pin_to_drive_encrypted",
-   "fieldtype": "Password",
-   "hidden": 1,
-   "label": "PIN-to-Drive (Encrypted)",
    "no_copy": 1,
-   "print_hide": 1,
+   "options": "Not Prompted\nProvided\nOpted Out\nPurged",
    "read_only": 1,
-   "report_hide": 1
-  },
-  {
-   "fieldname": "pin_to_drive_submitted_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Submitted At",
-   "read_only": 1
-  },
-  {
-   "fieldname": "pin_to_drive_updated_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Updated At",
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_pin_to_drive",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "pin_to_drive_opted_out_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Opted Out At",
-   "read_only": 1
-  },
-  {
-   "fieldname": "pin_to_drive_purged_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Purged At",
-   "read_only": 1
-  },
-  {
-   "fieldname": "pin_to_drive_last_viewed_by",
-   "fieldtype": "Link",
-   "label": "PIN Last Viewed By",
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "fieldname": "pin_to_drive_last_viewed_at",
-   "fieldtype": "Datetime",
-   "label": "PIN Last Viewed At",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "pin_to_drive_view_count",
-   "fieldtype": "Int",
-   "label": "PIN View Count",
-   "read_only": 1
-  },
-  {
-   "collapsible": 1,
-   "fieldname": "sec_tesla_phone_key",
-   "fieldtype": "Section Break",
-   "label": "Tesla Phone Key (Optional Ephemeral)"
+   "search_index": 1
   },
   {
    "default": "Not Provided",
-   "fieldname": "tesla_phone_key_status",
+   "fieldname": "phone_key_status",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Tesla Phone Key Status",
    "no_copy": 1,
    "options": "Not Provided\nProvided\nReleased\nPurged",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
-   "fieldname": "tesla_phone_key_encrypted",
-   "fieldtype": "Password",
+   "default": "{}",
+   "fieldname": "vehicle_access_json",
+   "fieldtype": "JSON",
    "hidden": 1,
-   "label": "Tesla Phone Key Invite (Encrypted)",
+   "label": "Vehicle Access Metadata (JSON)",
    "no_copy": 1,
    "print_hide": 1,
    "read_only": 1,
    "report_hide": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_submitted_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Submitted At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_updated_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Updated At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_tesla_phone_key",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "tesla_phone_key_released_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Released At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_released_by",
-   "fieldtype": "Link",
-   "label": "Phone Key Released By",
-   "no_copy": 1,
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_purged_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Purged At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_last_viewed_by",
-   "fieldtype": "Link",
-   "label": "Phone Key Last Viewed By",
-   "no_copy": 1,
-   "options": "User",
-   "read_only": 1
-  },
-  {
-   "fieldname": "tesla_phone_key_last_viewed_at",
-   "fieldtype": "Datetime",
-   "label": "Phone Key Last Viewed At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "tesla_phone_key_view_count",
-   "fieldtype": "Int",
-   "label": "Phone Key View Count",
-   "no_copy": 1,
-   "read_only": 1
   },
   {
    "fieldname": "section_break_notes",
@@ -565,7 +381,7 @@
  "index_web_pages_for_search": 1,
  "is_calendar_and_gantt": 1,
  "links": [],
- "modified": "2026-11-25 00:00:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "Schedule Entry",

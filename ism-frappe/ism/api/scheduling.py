@@ -1079,7 +1079,24 @@ def allocate_schedule_entry(
 				required_skills=resolved_skills,
 			)
 
-	target_vehicle_payload: Dict[str, Any] = {
+	from ism.utils.provisional_vehicle import (
+		build_provisional_vehicle_json,
+		merge_provisional_vehicle_json,
+	)
+
+	effective_prov_json = (
+		merge_provisional_vehicle_json(
+			getattr(doc, "provisional_vehicle_json", None),
+			{"info": provisional_vehicle_info},
+		)
+		if (is_update and provisional_vehicle_info is not None)
+		else (
+			getattr(doc, "provisional_vehicle_json", None)
+			if is_update
+			else build_provisional_vehicle_json(info=provisional_vehicle_info)
+		)
+	)
+	target_vehicle_payload: dict[str, Any] = {
 		"repair_order": effective_ro,
 		"customer": doc.customer if is_update else None,
 		"repair_vehicle": doc.repair_vehicle if is_update else None,
@@ -1090,16 +1107,7 @@ def allocate_schedule_entry(
 		),
 		"provisional_phone": getattr(doc, "provisional_phone", None) if is_update else None,
 		"provisional_email": getattr(doc, "provisional_email", None) if is_update else None,
-		"provisional_vehicle_info": (
-			provisional_vehicle_info
-			if provisional_vehicle_info is not None
-			else (doc.provisional_vehicle_info if is_update else None)
-		),
-		"provisional_vehicle_model": getattr(doc, "provisional_vehicle_model", None) if is_update else None,
-		"provisional_vehicle_year": getattr(doc, "provisional_vehicle_year", None) if is_update else None,
-		"provisional_vehicle_color": getattr(doc, "provisional_vehicle_color", None) if is_update else None,
-		"provisional_license_plate": getattr(doc, "provisional_license_plate", None) if is_update else None,
-		"provisional_vin_or_plate": getattr(doc, "provisional_vin_or_plate", None) if is_update else None,
+		"provisional_vehicle_json": effective_prov_json,
 	}
 	target_vehicle_identity = extract_vehicle_identity(target_vehicle_payload)
 
@@ -1253,7 +1261,7 @@ def allocate_schedule_entry(
 								"assignment_reason": grp_reason,
 								"required_capabilities_json": grp_caps_json,
 								"provisional_customer_name": provisional_customer_name or None,
-								"provisional_vehicle_info": provisional_vehicle_info or None,
+								"provisional_vehicle_json": build_provisional_vehicle_json(info=provisional_vehicle_info),
 								"notes": notes or None,
 								"items_summary": grp_summary,
 								"status": "Scheduled",
@@ -1384,7 +1392,10 @@ def allocate_schedule_entry(
 			if provisional_customer_name is not None:
 				doc.provisional_customer_name = provisional_customer_name
 			if provisional_vehicle_info is not None:
-				doc.provisional_vehicle_info = provisional_vehicle_info
+				doc.provisional_vehicle_json = merge_provisional_vehicle_json(
+					getattr(doc, "provisional_vehicle_json", None),
+					{"info": provisional_vehicle_info},
+				)
 			if items_summary:
 				doc.items_summary = items_summary
 			doc.save()
@@ -1403,7 +1414,7 @@ def allocate_schedule_entry(
 				"assignment_reason": assignment_reason,
 				"required_capabilities_json": caps_json,
 				"provisional_customer_name": provisional_customer_name or None,
-				"provisional_vehicle_info": provisional_vehicle_info or None,
+				"provisional_vehicle_json": build_provisional_vehicle_json(info=provisional_vehicle_info),
 				"notes": notes or None,
 				"items_summary": items_summary,
 				"status": "Scheduled",
