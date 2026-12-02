@@ -79,10 +79,15 @@ class TestPartsManagement(ISMTestCase):
 		self.assertEqual(item.warranty_period, "12 Months / 20,000 km")
 
 	def test_bulk_import_parts(self):
-		"""Verify bulk TSV import parses lines and creates multiple items."""
+		"""Verify bulk TSV import parses 8-column delimited lines including OEM part number."""
 		p1 = f"{TEST_PREFIX}BLK1"
 		p2 = f"{TEST_PREFIX}BLK2"
-		raw_tsv = f"{p1}\tBulk Part 1\tOEM\tNew\t150.0\t90.0\t1\n{p2}\tBulk Part 2\tAFT\tUsed\t75.0\t40.0\t2"
+		oem1 = "1044341-00-D"
+		oem2 = "1044342-00-C"
+		raw_tsv = (
+			f"{p1}\tBulk Part 1\tOEM\tNew\t150.0\t90.0\t1\t{oem1}\n"
+			f"{p2}\tBulk Part 2\tAFT\tUsed\t75.0\t40.0\t2\t{oem2}"
+		)
 
 		res = bulk_import_parts(raw_tsv)
 		self.assertEqual(res["total_created"], 2)
@@ -95,11 +100,13 @@ class TestPartsManagement(ISMTestCase):
 		it1 = frappe.get_doc("Item", code1)
 		self.assertEqual(it1.part_source, "OEM")
 		self.assertEqual(it1.part_condition, "New")
+		self.assertEqual(it1.oem_part_number, oem1)
 		self.assertEqual(flt(it1.standard_rate), 150.0)
 
 		it2 = frappe.get_doc("Item", code2)
 		self.assertEqual(it2.part_source, "Aftermarket")
 		self.assertEqual(it2.part_condition, "Used")
+		self.assertEqual(it2.oem_part_number, oem2)
 		self.assertEqual(flt(it2.standard_rate), 75.0)
 
 	def test_get_component_alternates(self):
@@ -815,7 +822,7 @@ class TestPartsManagement(ISMTestCase):
 		self.assertEqual(len(rfq.suppliers), 1)
 		self.assertEqual(rfq.suppliers[0].supplier, sup_b)
 		self.assertEqual(len(rfq.items), 1)
-		self.assertEqual(getattr(rfq, "repair_order", None), ro.name)
+		self.assertFalse(frappe.get_meta("Request for Quotation").has_field("repair_order"))
 
 		# Verify suppliers were linked into Item's supplier_items child table
 		p1_doc = frappe.get_doc("Item", p1["item_code"])

@@ -498,7 +498,7 @@ class TestAgentFacade(ISMTestCase):
 	def test_accelerations_and_live_bug_fixes(self):
 		"""Verify Reman normalization, deficit calculation, slot IDs, PO receiving, and checkout."""
 		cat = import_supplier_catalog(
-			raw_text="ACC-CAL-01 | Rear Reman Caliper | OEM | Reman | 320.00 | 210.00 | 0 | A | 1188611-00-R",
+			raw_text="ACC-CAL-01 | Rear Reman Caliper | OEM | Reman | 320.00 | 210.00 | 0 | 1188611-00-R",
 			supplier=f"{TEST_PREFIX}Parts Co",
 			default_source="OEM",
 			default_condition="Reman",

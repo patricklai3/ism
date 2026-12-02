@@ -752,7 +752,7 @@ def _parse_raw_import_lines(raw_text, default_source, default_condition):
 			"unit_rate": flt(parts[4]) if len(parts) > 4 and parts[4] else 0.0,
 			"valuation_rate": flt(parts[5]) if len(parts) > 5 and parts[5] else 0.0,
 			"qty": flt(parts[6]) if len(parts) > 6 and parts[6] else 1.0,
-			"oem_part_number": parts[8] if len(parts) > 8 and parts[8] else "",
+			"oem_part_number": parts[7] if len(parts) > 7 and parts[7] else "",
 		}
 
 
@@ -935,7 +935,7 @@ def bulk_import_parts(
 
 	Structured `items` accepts a list[dict], single dict, or JSON string.
 	Legacy delimited `raw_text` (or positional string passed as `items`) parses:
-	Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#
+	Part# | Description | Source | Condition | Rate | Cost | Qty | OEM#
 	"""
 	_reject_isolated_technician(_("Technicians cannot bulk import catalog parts."))
 	frappe.has_permission("Item", "create", throw=True)

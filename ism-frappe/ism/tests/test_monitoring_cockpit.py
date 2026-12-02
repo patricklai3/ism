@@ -192,7 +192,7 @@ class TestMonitoringCockpit(ISMTestCase):
 		"""Verify get_cockpit_snapshot batches RO states, FIFO deficits, and open PO coverage accurately."""
 		sup_name = f"{TEST_PREFIX}Cockpit Parts Sup"
 		cat = import_supplier_catalog(
-			raw_text="CKP-PAD-01 | Cockpit Brake Pad Set | OEM | New | 180.00 | 95.00 | 0 | A | 1044621-00-A",
+			raw_text="CKP-PAD-01 | Cockpit Brake Pad Set | OEM | New | 180.00 | 95.00 | 0 | 1044621-00-A",
 			supplier=sup_name,
 			default_source="OEM",
 			default_condition="New",
@@ -308,7 +308,7 @@ class TestMonitoringCockpit(ISMTestCase):
 
 		sup_name = f"{TEST_PREFIX}FIFO Billed Sup"
 		cat = import_supplier_catalog(
-			raw_text="CKP-FIFO-01 | Cockpit FIFO Rotor | OEM | New | 220.00 | 110.00 | 0 | A | 1044622-00-A",
+			raw_text="CKP-FIFO-01 | Cockpit FIFO Rotor | OEM | New | 220.00 | 110.00 | 0 | 1044622-00-A",
 			supplier=sup_name,
 			default_source="OEM",
 			default_condition="New",

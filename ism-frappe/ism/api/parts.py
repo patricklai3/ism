@@ -201,7 +201,7 @@ def bulk_import_parts(
 
 	Structured `items` accepts a list[dict], single dict, or JSON string.
 	Legacy delimited `raw_text` (or positional string passed as `items`) parses:
-	Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#
+	Part# | Description | Source | Condition | Rate | Cost | Qty | OEM#
 	"""
 	return _bulk_import_parts_impl(
 		items=items,

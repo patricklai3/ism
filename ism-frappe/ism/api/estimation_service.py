@@ -277,7 +277,7 @@ def _compute_empirical_percentile_minutes(
 		return None
 
 	matched_ro_names = list({row["ro_name"] for row in rows if row.get("ro_name")})
-	time_log_hours_by_ro: Dict[str, float] = {}
+	time_log_hours_by_ro: dict[str, float] = {}
 	if matched_ro_names and frappe.db.exists("DocType", "Repair Order Time Log"):
 		tl = frappe.qb.DocType("Repair Order Time Log")
 		tl_rows = (
@@ -293,7 +293,7 @@ def _compute_empirical_percentile_minutes(
 			if p:
 				time_log_hours_by_ro[p] = time_log_hours_by_ro.get(p, 0.0) + flt(tr.get("time_in_hours"))
 
-	ro_service_totals: Dict[str, tuple[int, float]] = {}
+	ro_service_totals: dict[str, tuple[int, float]] = {}
 	if matched_ro_names:
 		svc_rows = (
 			frappe.qb.from_(ros)
