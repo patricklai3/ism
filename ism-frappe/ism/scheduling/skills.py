@@ -628,6 +628,7 @@ def learn_capabilities_for_assignment(
 	*,
 	service_bay: str | None = None,
 	assigned_technician: str | None = None,
+	technician: str | None = None,
 	required_capabilities: Any = None,
 ) -> dict[str, list[str]]:
 	"""Opt-in capability learning hook: append required capabilities to assigned bay and/or technician."""
@@ -644,7 +645,7 @@ def learn_capabilities_for_assignment(
 			record_capability("bay", clean_bay, cap)
 			learned["bay"].append(cap)
 
-	clean_tech = str(assigned_technician or "").strip()
+	clean_tech = str(assigned_technician or technician or "").strip()
 	if clean_tech and tech_caps and frappe.db.exists("Employee", clean_tech):
 		for cap in tech_caps:
 			record_capability("technician", clean_tech, cap)

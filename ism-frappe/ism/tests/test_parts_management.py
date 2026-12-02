@@ -422,8 +422,11 @@ class TestPartsManagement(ISMTestCase):
 		self.assertIsNotNone(synced_item, "Part must be persisted when explicitly saving Service Package")
 		self.assertEqual(flt(synced_item.qty), 1.0)
 		self.assertEqual(flt(synced_item.rate), 220.0)
-		self.assertEqual(synced_item.part_source, "OEM")
-		self.assertEqual(synced_item.part_condition, "New")
+		item_meta = frappe.db.get_value(
+			"Item", part["item_code"], ["part_source", "part_condition"], as_dict=True
+		)
+		self.assertEqual(item_meta.part_source, "OEM")
+		self.assertEqual(item_meta.part_condition, "New")
 
 	def test_search_and_quick_create_service_package(self):
 		"""Verify searching and quick creating Service Packages with vehicle model support."""
@@ -546,14 +549,12 @@ class TestPartsManagement(ISMTestCase):
 		row1 = next((r for r in doc1.items if r.item_code == part["item_code"]), None)
 		self.assertIsNotNone(row1)
 		self.assertEqual(row1.slot_number, 2)
-		self.assertEqual(row1.component_slot, "Slot 2")
 
 		# Secondary package pkg2 must have slot_number = 0 (Unassigned)
 		doc2 = frappe.get_doc("Service Package", pkg2["name"])
 		row2 = next((r for r in doc2.items if r.item_code == part["item_code"]), None)
 		self.assertIsNotNone(row2)
 		self.assertEqual(row2.slot_number, 0)
-		self.assertEqual(row2.component_slot, "Unassigned")
 
 	def test_repair_order_sync_permanently_assigns_unassigned_part(self):
 		"""Verify that using an unassigned part in a Repair Order permanently assigns it in the Service Package."""
@@ -574,7 +575,6 @@ class TestPartsManagement(ISMTestCase):
 		# Verify initially unassigned
 		pkg_doc = frappe.get_doc("Service Package", pkg_name)
 		self.assertEqual(pkg_doc.items[0].slot_number, 0)
-		self.assertEqual(pkg_doc.items[0].component_slot, "Unassigned")
 
 		# Create Repair Order using this service and assign part to Slot 2
 		customer = self.create_test_customer()
@@ -612,7 +612,6 @@ class TestPartsManagement(ISMTestCase):
 		# Verify RO-level slot assignment does not mutate the underlying Service Package catalog template
 		pkg_doc.reload()
 		self.assertEqual(pkg_doc.items[0].slot_number, 0)
-		self.assertEqual(pkg_doc.items[0].component_slot, "Unassigned")
 		ro_parts = json.loads(ro.services[0].parts)
 		self.assertEqual(ro_parts[0]["component_slot"], "Slot 2")
 

@@ -155,13 +155,14 @@ def check_employee_leave(
 
 
 def _get_technician_pool_availability(
-	date: Union[str, date, datetime],
-	start_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-	required_skills: Optional[Any] = None,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
 	"""Internal unguarded helper for pool-level technician capacity gating."""
 	if exclude_entry is not None and not isinstance(exclude_entry, str):
 		frappe.throw(frappe._("Invalid exclude_entry identifier."), frappe.ValidationError)
@@ -177,7 +178,7 @@ def _get_technician_pool_availability(
 			"is_available": True,
 		}
 
-	req_skills = parse_capabilities(required_skills)
+	req_skills = sorted(set(parse_capabilities(required_skills)) | set(parse_capabilities(required_capabilities)))
 	target_date = normalize_date(date) or str(date)
 	norm_start = normalize_time(start_time) or start_time
 	technicians = _get_active_technicians(date=target_date)
@@ -340,18 +341,19 @@ def _get_technician_pool_availability(
 
 @frappe.whitelist(methods=["GET", "POST"])
 def get_technician_pool_availability(
-	date: Union[str, date, datetime],
-	start_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-	required_skills: Optional[Any] = None,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
 	"""
 	Pool-level capacity gating function.
 	Checks total, on-duty, occupied (assigned + unassigned), and available technicians
 	across all working segments, enforcing per-tech weekly shifts, AM/PM half-day leaves,
-	and optional skill+difficulty requirements.
+	and optional binary capability requirements.
 	"""
 	_ensure_non_technician_schedule_read()
 	return _get_technician_pool_availability(
@@ -360,6 +362,7 @@ def get_technician_pool_availability(
 		duration_minutes=duration_minutes,
 		exclude_entry=exclude_entry,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 		use_current_read=use_current_read,
 	)
 
@@ -371,6 +374,7 @@ def _check_technician_availability(
 	duration_minutes: int | float,
 	exclude_entry: str | None = None,
 	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
 	"""Internal unguarded helper checking availability of a specific technician."""
@@ -408,7 +412,7 @@ def _check_technician_availability(
 		}
 
 	profile = load_active_technician_profiles([employee]).get(employee)
-	req_skills = parse_capabilities(required_skills)
+	req_skills = sorted(set(parse_capabilities(required_skills)) | set(parse_capabilities(required_capabilities)))
 	if req_skills and (not profile or not is_technician_qualified(profile, req_skills)):
 		return {
 			"is_available": False,
@@ -570,10 +574,11 @@ def check_technician_availability(
 	duration_minutes: int | float,
 	exclude_entry: str | None = None,
 	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 ) -> dict[str, Any]:
 	"""
 	Checks availability of a specific technician for a given date/time window.
-	Enforces active profile, optional skill qualification, per-tech weekly shift,
+	Enforces active profile, optional binary capability qualification, per-tech weekly shift,
 	AM/PM half-day leave, and assigned entry overlaps across active working segments.
 	"""
 	_ensure_technician_self_or_staff_read(employee)
@@ -584,6 +589,7 @@ def check_technician_availability(
 		duration_minutes=duration_minutes,
 		exclude_entry=exclude_entry,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 	)
 
 
