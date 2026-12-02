@@ -11,7 +11,6 @@
       "paths": [
         "ism-frappe/ism/ism/doctype/repair_order",
         "ism-frappe/ism/ism/doctype/repair_order_approval_log",
-        "ism-frappe/ism/ism/doctype/repair_order_schedule_entry",
         "ism-frappe/ism/ism/doctype/repair_order_service",
         "ism-frappe/ism/ism/doctype/repair_order_time_log",
         "ism-frappe/ism/ism/doctype/repair_vehicle",

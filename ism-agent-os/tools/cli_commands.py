@@ -751,7 +751,6 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 
 	for entity_prefix, obj in containers:
 		_add("SE", obj.get("schedule_entry"))
-		_add("SE", obj.get("origin_schedule_entry"))
 		if isinstance(obj.get("repair_order"), str):
 			_add("RO", obj.get("repair_order"))
 		name_val = obj.get("name")
@@ -773,11 +772,6 @@ def _collect_job_keys(cmd: str, args: argparse.Namespace, res: Any) -> list[str]
 				"add-supplement",
 			):
 				_add("RO", cleaned_name)
-		se_rows = obj.get("schedule_entries")
-		if isinstance(se_rows, list):
-			for row in se_rows:
-				if isinstance(row, dict):
-					_add("SE", row.get("schedule_entry"))
 
 	return list(dict.fromkeys(keys))
 

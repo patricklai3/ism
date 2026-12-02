@@ -14649,10 +14649,10 @@
       "source": "llm-audit",
       "safe_for_auto_fix": false,
       "estimated_effort": "small",
-      "status": "open",
+      "status": "fixed",
       "discovered_at": "2026-11-24T12:27:56Z",
       "discovered_run": "run-001",
-      "resolved_run": null,
+      "resolved_run": "schema-phase-1",
       "commit": null,
       "branch": null,
       "evidence": "is_valid_sms_webhook_url() (contracts.py:233-261) only blocks metadata.google.internal, 169.254.169.254, and literal IP addresses matching is_link_local/is_unspecified/is_multicast. It allows RFC1918 private IPs (https://10.0.0.1, https://172.16.0.1, https://192.168.1.1), IPv6 ULA, loopback HTTP even in production, and any public hostname whose DNS resolves to 169.254.169.254 or internal cluster services. CustomWebhookSMSProvider.send() (providers.py:213-219) then POSTs SMS payloads and Bearer tokens directly to that URL.",
@@ -14662,9 +14662,13 @@
         {
           "at": "2026-11-25T17:48:07Z",
           "text": "Approved full removal of Custom HTTP Webhook / CustomWebhookSMSProvider (eliminates SSRF surface; manual PR required for ism_settings.json, sms_audit_log.json, 4 comms files, and 5 test files)"
+        },
+        {
+          "at": "2026-12-02T18:17:16Z",
+          "text": "Resolved in Phase 1 DB schema simplification: removed Custom HTTP Webhook / CustomWebhookSMSProvider, sms_gateway_endpoint, sms_gateway_api_key, sms_webhook_hmac_secret, and webhook_payload_sanitized."
         }
       ],
-      "updated_at": "2026-11-25T17:48:07Z"
+      "updated_at": "2026-12-02T18:17:16Z"
     },
     {
       "id": "CH-473",

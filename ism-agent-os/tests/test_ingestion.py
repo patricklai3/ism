@@ -20,7 +20,7 @@ class TestSupplierCatalogSanitizer(unittest.TestCase):
 		lines = normalized.splitlines()
 		self.assertEqual(len(lines), 3)
 		self.assertTrue(lines[0].startswith("Part# | Description"))
-		self.assertIn("1044341-00-D | Front Lower Lateral Link, LH | OEM | New | 185.00 | 125.00 | 10 |  | 1044341-00-D", lines[1])
+		self.assertIn("1044341-00-D | Front Lower Lateral Link, LH | OEM | New | 185.00 | 125.00 | 10 | 1044341-00-D", lines[1])
 
 	def test_ingest_batches_rows(self) -> None:
 		mock_client = MagicMock()
