@@ -635,9 +635,11 @@ def _process_outbound_status_event(
 	if not raw_status and event_type == "message.sent":
 		raw_status = "sent"
 
+	prev_status = audit_doc.status
 	mapped_status = _TELNYX_STATUS_MAP.get(raw_status)
-	next_status = _resolve_next_delivery_status(audit_doc.status, mapped_status)
+	next_status = _resolve_next_delivery_status(prev_status, mapped_status)
 	audit_doc.status = next_status
+	regression_rejected = bool(mapped_status and next_status != mapped_status)
 
 	now = now_datetime()
 	if next_status == "Sent" and not audit_doc.sent_at:
@@ -652,8 +654,9 @@ def _process_outbound_status_event(
 		audit_doc.error_message = err_detail[:_MAX_ERROR_MESSAGE_LEN]
 
 	opt_out_updated = False
+	target_phone = ""
 	if is_opt_out:
-		target_phone = audit_doc.phone_e164
+		target_phone = audit_doc.phone_e164 or ""
 		if not target_phone and isinstance(to_entries, list) and to_entries and isinstance(to_entries[0], dict):
 			target_phone = str(to_entries[0].get("phone_number") or "").strip()
 		if target_phone:
@@ -668,12 +671,13 @@ def _process_outbound_status_event(
 
 	if event_id:
 		audit_doc.last_webhook_event_id = event_id
-	should_redact = audit_doc.message_type == "OTP" or bool(cint(audit_doc.is_redacted))
-	audit_doc.webhook_payload_sanitized = _sanitize_webhook_payload(payload, redact_text=should_redact)
+	if not regression_rejected:
+		should_redact = audit_doc.message_type == "OTP" or bool(cint(audit_doc.is_redacted))
+		audit_doc.webhook_payload_sanitized = _sanitize_webhook_payload(payload, redact_text=should_redact)
 	audit_doc.save(ignore_permissions=True)
 
 	if is_opt_out:
-		opt_phone = audit_doc.phone_e164 or ""
+		opt_phone = target_phone or audit_doc.phone_e164 or ""
 		_emit_telnyx_signal(
 			"sms_opt_out",
 			title=f"SMS Carrier Opt-Out ({opt_phone or audit_doc.name})",
@@ -692,7 +696,7 @@ def _process_outbound_status_event(
 				"source": "Carrier Opt-Out Error",
 			},
 		)
-	elif next_status == "Failed":
+	elif mapped_status == "Failed" and prev_status != "Failed":
 		fail_phone = audit_doc.phone_e164 or ""
 		_emit_telnyx_signal(
 			"sms_delivery_failed",

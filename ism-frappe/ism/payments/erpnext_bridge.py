@@ -726,6 +726,19 @@ def execute_tokenized_payment(
 				frappe.ValidationError,
 			)
 		amount_cents = cad_to_cents(server_amount)
+		grand_total = flt(ro_row.get("grand_total"), 2)
+		if grand_total > 0:
+			grand_total_cents = cad_to_cents(grand_total)
+			paid_amount = flt(ro_row.get("paid_amount"), 2)
+			paid_cents = cad_to_cents(paid_amount) if paid_amount > 0 else 0
+			remaining_cents = max(0, grand_total_cents - paid_cents)
+			if remaining_cents == 0 or amount_cents > remaining_cents:
+				frappe.throw(
+					_(
+						"Deposit request amount ({0} CAD) exceeds remaining Repair Order balance ({1} CAD)."
+					).format(cents_to_cad(amount_cents), cents_to_cad(remaining_cents)),
+					frappe.ValidationError,
+				)
 	else:
 		if ro_row.get("status") == "Cancelled":
 			frappe.throw(
@@ -764,8 +777,8 @@ def execute_tokenized_payment(
 			frappe.ValidationError,
 		)
 
-	# Reject concurrent or unreconciled settled duplicate charge attempt for same (repair_order, payment_intent)
-	blocking_tx = _find_blocking_payment_tx(ro_name, intent, for_update=True)
+	# Reject concurrent or unreconciled settled duplicate charge attempt on this Repair Order (any payment_intent)
+	blocking_tx = _find_blocking_payment_tx(ro_name, None, for_update=True)
 	if blocking_tx:
 		frappe.throw(
 			_(
@@ -1301,6 +1314,21 @@ def reconcile_and_post_square_payment(
 
 		if tx.payment_intent == INTENT_MANUAL_DEPOSIT:
 			pe.remarks = build_square_deposit_remark(tx.repair_order, effective_sq_id)
+			ro_grand_total = flt(ro_row.get("grand_total"), 2)
+			if ro_grand_total > 0:
+				ro_paid_amount = flt(ro_row.get("paid_amount"), 2)
+				ro_paid_cents = cad_to_cents(ro_paid_amount) if ro_paid_amount > 0 else 0
+				remaining_cents = max(0, cad_to_cents(ro_grand_total) - ro_paid_cents)
+				if int(tx.amount_cents) > remaining_cents:
+					excess = cents_to_cad(int(tx.amount_cents) - remaining_cents)
+					remaining_cad = cents_to_cad(remaining_cents)
+					manual_review_needed = True
+					overpayment_msg = (
+						f"Concurrent counter payment or estimate reduction on {tx.repair_order}: "
+						f"Square deposit collected {amount:.2f} {SQUARE_CURRENCY}, exceeding remaining "
+						f"Repair Order balance of {remaining_cad:.2f} {SQUARE_CURRENCY} by "
+						f"{excess:.2f} {SQUARE_CURRENCY}. Manager refund review required."
+					)
 		else:
 			si_outstanding = flt(si_row["outstanding_amount"], 2)
 			si_grand_total = flt(si_row["grand_total"], 2)
