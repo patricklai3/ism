@@ -406,24 +406,23 @@ class TestRepairOrder(ISMTestCase):
 		self.assertRaises(frappe.ValidationError, ro.insert)
 
 	def test_get_vehicle_customers(self):
-		"""Verify get_vehicle_customers returns primary and linked customers for a vehicle."""
+		"""Verify get_vehicle_customers returns the primary customer and reflects primary reassignment."""
+		customers = get_vehicle_customers(self.vehicle.name)
+		self.assertEqual(len(customers), 1)
+		self.assertEqual(customers[0]["customer"], self.customer.name)
+		self.assertEqual(customers[0]["is_primary"], 1)
+
 		cust2 = self.create_test_customer(customer_name=f"{TEST_PREFIX}Secondary_Cust")
 		veh = frappe.get_doc("Repair Vehicle", self.vehicle.name)
-		veh.append("customers", {
-			"customer": cust2.name,
-			"relationship": "Authorized Driver",
-			"is_primary": 0,
-		})
-		veh.save()
-
-		customers = get_vehicle_customers(self.vehicle.name)
-		self.assertTrue(len(customers) >= 2)
-		cust_ids = [c["customer"] for c in customers]
-		self.assertIn(self.customer.name, cust_ids)
-		self.assertIn(cust2.name, cust_ids)
-
-		primary_entry = next(c for c in customers if c["customer"] == self.customer.name)
-		self.assertEqual(primary_entry["is_primary"], 1)
+		try:
+			veh.add_customer(cust2.name, is_primary=True)
+			reassigned = get_vehicle_customers(self.vehicle.name)
+			self.assertEqual(len(reassigned), 1)
+			self.assertEqual(reassigned[0]["customer"], cust2.name)
+			self.assertEqual(reassigned[0]["is_primary"], 1)
+		finally:
+			veh.reload()
+			veh.add_customer(self.customer.name, is_primary=True)
 
 	def test_submitted_repair_order_dynamic_lifecycle_and_supplements(self):
 		part1 = self.create_test_item("TEST-BRAKE-PAD-X", is_stock_item=0, standard_rate=150)
