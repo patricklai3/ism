@@ -7,6 +7,7 @@ from ism.setup_tasks.fields import (
 	backfill_repair_vehicle_generations,
 	backfill_service_package_models,
 	cleanup_legacy_custom_fields,
+	setup_employee_technician_custom_fields,
 	setup_item_custom_fields,
 	setup_leave_custom_fields,
 	setup_procurement_custom_fields,
@@ -18,27 +19,23 @@ from ism.setup_tasks.inventory_dimensions import (
 	SLE_BIN_INDEX_NAME,
 	setup_inventory_dimensions,
 )
+from ism.setup_tasks.payments import setup_default_modes_of_payment
 from ism.setup_tasks.seed import (
-	DEFAULT_EQUIPMENT_TAGS,
-	DEFAULT_TECHNICIAN_SKILLS,
+	DEFAULT_SHOP_CAPABILITIES,
 	STANDARD_INSPECTION_ITEMS,
 	STANDARD_SCHEDULE_ENTRY_TYPES,
 	create_standard_inspection_template,
 	ensure_ism_roles,
-	seed_equipment_tags,
-	seed_schedule_entry_types,
-	seed_technician_skills,
+	seed_shop_capabilities,
 	setup_default_ism_settings,
 	setup_parts_item_group,
 )
-from ism.setup_tasks.payments import setup_default_modes_of_payment
 
 __all__ = [
 	"BIN_DIMENSION_NAME",
 	"BIN_REFERENCE_DOCTYPE",
 	"DEFAULT_BIN_FIELDNAME",
-	"DEFAULT_EQUIPMENT_TAGS",
-	"DEFAULT_TECHNICIAN_SKILLS",
+	"DEFAULT_SHOP_CAPABILITIES",
 	"LEGACY_FIELDS_TO_REMOVE",
 	"SLE_BIN_INDEX_NAME",
 	"STANDARD_INSPECTION_ITEMS",
@@ -49,11 +46,10 @@ __all__ = [
 	"cleanup_legacy_custom_fields",
 	"create_standard_inspection_template",
 	"ensure_ism_roles",
-	"seed_equipment_tags",
-	"seed_schedule_entry_types",
-	"seed_technician_skills",
+	"seed_shop_capabilities",
 	"setup_default_ism_settings",
 	"setup_default_modes_of_payment",
+	"setup_employee_technician_custom_fields",
 	"setup_inventory_dimensions",
 	"setup_item_custom_fields",
 	"setup_leave_custom_fields",

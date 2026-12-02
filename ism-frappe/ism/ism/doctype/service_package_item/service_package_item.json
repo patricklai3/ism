@@ -6,16 +6,11 @@
  "engine": "InnoDB",
  "field_order": [
   "slot_number",
-  "component_slot",
   "item_code",
-  "item_name",
   "is_default",
-  "part_source",
-  "part_condition",
   "qty",
   "rate",
-  "side",
-  "oem_part_number"
+  "side"
  ],
  "fields": [
   {
@@ -27,29 +22,13 @@
    "label": "Slot #"
   },
   {
-   "fieldname": "component_slot",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "label": "Slot",
-   "read_only": 1
-  },
-  {
-   "columns": 2,
+   "columns": 3,
    "fieldname": "item_code",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Part (Item Code)",
    "options": "Item",
    "reqd": 1
-  },
-  {
-   "columns": 2,
-   "fetch_from": "item_code.item_name",
-   "fieldname": "item_name",
-   "fieldtype": "Data",
-   "in_list_view": 1,
-   "label": "Item Name",
-   "read_only": 1
   },
   {
    "columns": 1,
@@ -61,26 +40,6 @@
   },
   {
    "columns": 1,
-   "fetch_from": "item_code.part_source",
-   "fieldname": "part_source",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "label": "Source",
-   "options": "OEM\nAftermarket",
-   "read_only": 1
-  },
-  {
-   "columns": 1,
-   "fetch_from": "item_code.part_condition",
-   "fieldname": "part_condition",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "label": "Condition",
-   "options": "New\nUsed\nReconditioned",
-   "read_only": 1
-  },
-  {
-   "columns": 1,
    "default": "1",
    "fieldname": "qty",
    "fieldtype": "Float",
@@ -88,27 +47,20 @@
    "label": "Quantity"
   },
   {
-   "columns": 1,
+   "columns": 2,
    "fieldname": "rate",
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Rate"
   },
   {
-   "columns": 1,
+   "columns": 2,
    "default": "Both",
    "fieldname": "side",
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Side / Variant",
    "options": "Both\nLH\nRH"
-  },
-  {
-   "fetch_from": "item_code.oem_part_number",
-   "fieldname": "oem_part_number",
-   "fieldtype": "Data",
-   "label": "OEM Part #",
-   "read_only": 1
   }
  ],
  "istable": 1,

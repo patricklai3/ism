@@ -657,10 +657,10 @@ class TestScheduleEntry(ISMTestCase):
 		})
 		self.assertNotEqual(fse1.name, fse2.name)
 
-		# False-positive guard 3: Vehicle-less shop entries (Meeting / Internal Service) overlapping -> allowed
+		# False-positive guard 3: Vehicle-less shop entries (Internal Hold) overlapping -> allowed
 		m1 = self._insert_entry({
 			"doctype": "Schedule Entry",
-			"entry_type": "Meeting",
+			"entry_type": "Internal Hold",
 			"scheduled_date": fleet_date,
 			"scheduled_time": "14:00:00",
 			"estimated_duration": 60,
@@ -668,7 +668,7 @@ class TestScheduleEntry(ISMTestCase):
 		})
 		m2 = self._insert_entry({
 			"doctype": "Schedule Entry",
-			"entry_type": "Internal Service",
+			"entry_type": "Internal Hold",
 			"scheduled_date": fleet_date,
 			"scheduled_time": "14:00:00",
 			"estimated_duration": 60,

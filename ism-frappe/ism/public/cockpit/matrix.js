@@ -1,5 +1,5 @@
-// ISM Shop OS — Technician Assignment Skill & Shift Matrix Modal (Vanilla ES Module)
-// Consumes ism.api.technician_matrix.* endpoints.
+// ISM Shop OS — Technician Capability & Shift Matrix Modal (Vanilla ES Module)
+// Consumes ism.api.technician_matrix.* endpoints (binary Shop Capability model).
 
 const WEEK_DAYS = [
   "Monday",
@@ -10,19 +10,6 @@ const WEEK_DAYS = [
   "Saturday",
   "Sunday",
 ];
-
-const DIFFICULTY_META = {
-  0: { label: "—", name: "Blocked", cls: "cockpit-cell-badge--d0" },
-  1: { label: "L1", name: "Routine", cls: "cockpit-cell-badge--d1" },
-  2: { label: "L2", name: "Standard", cls: "cockpit-cell-badge--d2" },
-  3: { label: "L3", name: "Complex", cls: "cockpit-cell-badge--d3" },
-};
-
-const ROLE_META = {
-  Preferred: { short: "★ Pref", cls: "cockpit-cell-role--pref" },
-  Standard: { short: "Std", cls: "cockpit-cell-role--std" },
-  Backup: { short: "Bkp", cls: "cockpit-cell-role--bkp" },
-};
 
 function toTimeInput(val) {
   if (!val) return "";
@@ -51,8 +38,7 @@ export function initMatrixModals({
   const matrixState = {
     data: null,
     expandedShiftTechs: new Set(),
-    activePopover: null, // { employee, skill }
-    saving: false,
+    savingCells: new Set(),
   };
 
   function getModalEl(id) {
@@ -70,9 +56,6 @@ export function initMatrixModals({
     const el = getModalEl(id);
     if (!el) return;
     el.hidden = true;
-    if (id === "matrixModal") {
-      matrixState.activePopover = null;
-    }
     if (!document.querySelector(".cockpit-modal:not([hidden])")) {
       document.body.classList.remove("cockpit-modal-open");
     }
@@ -82,37 +65,38 @@ export function initMatrixModals({
     closeModal("matrixModal");
   }
 
-  function renderCellBadgeHtml(cell) {
-    const diff = Number(cell && cell.max_difficulty != null ? cell.max_difficulty : 0);
-    const role = (cell && cell.skill_role) || "Standard";
-    const dMeta = DIFFICULTY_META[diff] || DIFFICULTY_META[0];
-    const rMeta = ROLE_META[role] || ROLE_META.Standard;
-    const roleHtml =
-      diff > 0
-        ? `<span class="cockpit-cell-role ${rMeta.cls}">${esc(rMeta.short)}</span>`
-        : "";
-    return (
-      `<span class="cockpit-cell-badge ${dMeta.cls}">${esc(dMeta.label)}</span>` +
-      roleHtml
-    );
+  function renderCellBadgeHtml(enabled) {
+    if (enabled) {
+      return `<span class="cockpit-cell-badge cockpit-cell-badge--d3" aria-label="Enabled">✓</span>`;
+    }
+    return `<span class="cockpit-cell-badge cockpit-cell-badge--d0" aria-label="Not enabled">—</span>`;
   }
 
   function renderShiftEditorHtml(tech) {
     const byDay = new Map();
-    for (const row of Array.isArray(tech.weekly_schedule) ? tech.weekly_schedule : []) {
-      if (row && row.day_of_week) byDay.set(row.day_of_week, row);
+    const rawSched = tech.weekly_schedule;
+    if (Array.isArray(rawSched)) {
+      for (const row of rawSched) {
+        if (row && row.day_of_week) byDay.set(row.day_of_week, row);
+      }
+    } else if (rawSched && typeof rawSched === "object") {
+      for (const [day, row] of Object.entries(rawSched)) {
+        if (row && typeof row === "object") byDay.set(day, { day_of_week: day, ...row });
+      }
     }
 
     const dayRows = WEEK_DAYS.map((day) => {
       const row = byDay.get(day) || {
         day_of_week: day,
-        is_working_day: day === "Sunday" ? 0 : 1,
-        shift_start: "08:00:00",
-        shift_end: "17:00:00",
+        is_working: day !== "Sunday",
+        start_time: "08:00:00",
+        end_time: "17:00:00",
       };
-      const working = Boolean(Number(row.is_working_day));
-      const startVal = toTimeInput(row.shift_start || "08:00:00");
-      const endVal = toTimeInput(row.shift_end || "17:00:00");
+      const working = Boolean(
+        row.is_working != null ? row.is_working : Number(row.is_working_day ?? 1)
+      );
+      const startVal = toTimeInput(row.start_time || row.shift_start || "08:00:00");
+      const endVal = toTimeInput(row.end_time || row.shift_end || "17:00:00");
       return (
         `<div class="cockpit-shift-day" data-day="${esc(day)}">` +
         `<label class="cockpit-shift-check">` +
@@ -137,48 +121,6 @@ export function initMatrixModals({
     );
   }
 
-  function renderMatrixPopoverHtml() {
-    const pop = matrixState.activePopover;
-    if (!pop || !matrixState.data) return "";
-    const tech = (matrixState.data.technicians || []).find((t) => t.employee === pop.employee);
-    if (!tech) return "";
-    const cell = (tech.cells && tech.cells[pop.skill]) || { max_difficulty: 0, skill_role: "Standard" };
-    const curDiff = Number(cell.max_difficulty || 0);
-    const curRole = cell.skill_role || "Standard";
-
-    const diffBtns = [0, 1, 2, 3]
-      .map((d) => {
-        const meta = DIFFICULTY_META[d];
-        const active = curDiff === d ? "is-selected" : "";
-        return `<button type="button" class="cockpit-pop-chip js-pop-diff ${active}" data-diff="${d}">${esc(d === 0 ? "0 Blocked" : `${meta.label} ${meta.name}`)}</button>`;
-      })
-      .join("");
-
-    const roleBtns = ["Preferred", "Standard", "Backup"]
-      .map((r) => {
-        const active = curRole === r ? "is-selected" : "";
-        return `<button type="button" class="cockpit-pop-chip js-pop-role ${active}" data-role="${esc(r)}">${esc(r)}</button>`;
-      })
-      .join("");
-
-    return (
-      `<div class="cockpit-matrix-popover" id="matrixCellPopover" role="dialog" aria-label="Edit skill cell">` +
-      `<div class="cockpit-matrix-popover__head">` +
-      `<span><strong>${esc(tech.employee_name || tech.employee)}</strong> · ${esc(pop.skill)}</span>` +
-      `<button type="button" class="cockpit-btn cockpit-btn--sm cockpit-btn--subtle js-close-popover" aria-label="Close cell editor">&times;</button>` +
-      `</div>` +
-      `<div class="cockpit-matrix-popover__group">` +
-      `<div class="cockpit-matrix-popover__label">Max Difficulty</div>` +
-      `<div class="cockpit-matrix-popover__options">${diffBtns}</div>` +
-      `</div>` +
-      `<div class="cockpit-matrix-popover__group">` +
-      `<div class="cockpit-matrix-popover__label">Skill Role</div>` +
-      `<div class="cockpit-matrix-popover__options">${roleBtns}</div>` +
-      `</div>` +
-      `</div>`
-    );
-  }
-
   function renderMatrixModalBody() {
     const body = getModalEl("matrixModalBody");
     const dateBadge = getModalEl("matrixModalDateBadge");
@@ -186,7 +128,7 @@ export function initMatrixModals({
 
     const data = matrixState.data;
     if (!data) {
-      body.innerHTML = `<div class="cockpit-empty-state cockpit-empty-state--neutral">Loading technician assignment matrix…</div>`;
+      body.innerHTML = `<div class="cockpit-empty-state cockpit-empty-state--neutral">Loading technician capability matrix…</div>`;
       return;
     }
 
@@ -194,48 +136,35 @@ export function initMatrixModals({
       dateBadge.textContent = data.date || getSelectedDate() || "Today";
     }
 
-    const skills = Array.isArray(data.skills) ? data.skills : [];
+    const capabilities = Array.isArray(data.capabilities) ? data.capabilities : [];
     const technicians = Array.isArray(data.technicians) ? data.technicians : [];
 
-    const skillHeadersHtml = skills
-      .map((s) => {
-        const w = Number(s.scarcity_weight || 1.0);
-        const wTag = w !== 1.0 ? `<span class="cockpit-matrix-scarcity">×${esc(w.toFixed(1))}</span>` : "";
-        return `<th scope="col" title="${esc(s.description || s.name)}"><div class="cockpit-matrix-skill-hd">${esc(s.name)}${wTag}</div></th>`;
-      })
+    const capHeadersHtml = capabilities
+      .map(
+        (c) =>
+          `<th scope="col" title="${esc(c.name)} (${esc(c.applies_to || "Both")})">` +
+          `<div class="cockpit-matrix-skill-hd">${esc(c.name)}</div>` +
+          `</th>`
+      )
       .join("");
 
     const rowsHtml = technicians.length
       ? technicians
           .map((tech) => {
-            const tierVal = Number(tech.assignment_tier || 1);
-            const weightVal = Number(tech.target_load_weight ?? 1.0);
             const isExpanded = matrixState.expandedShiftTechs.has(tech.employee);
 
-            const tierSelectHtml =
-              `<select class="cockpit-select cockpit-select--xs js-tech-tier" data-employee="${esc(tech.employee)}" aria-label="Tier for ${esc(tech.employee_name || tech.employee)}">` +
-              `<option value="1" ${tierVal === 1 ? "selected" : ""}>T1 Workhorse</option>` +
-              `<option value="2" ${tierVal === 2 ? "selected" : ""}>T2 Buffer</option>` +
-              `<option value="3" ${tierVal === 3 ? "selected" : ""}>T3 Reserve</option>` +
-              `</select>`;
-
-            const weightInputHtml =
-              `<input type="number" class="cockpit-input cockpit-input--xs js-tech-weight" data-employee="${esc(tech.employee)}" ` +
-              `min="0.1" max="5" step="0.1" value="${esc(weightVal)}" title="Target load weight" aria-label="Load weight for ${esc(tech.employee_name || tech.employee)}">`;
-
-            const cellsHtml = skills
-              .map((s) => {
-                const cell = (tech.cells && tech.cells[s.name]) || { max_difficulty: 0, skill_role: "Standard" };
-                const isActive =
-                  matrixState.activePopover &&
-                  matrixState.activePopover.employee === tech.employee &&
-                  matrixState.activePopover.skill === s.name;
+            const cellsHtml = capabilities
+              .map((c) => {
+                const enabled = Boolean(tech.cells && tech.cells[c.name]);
+                const cellKey = `${tech.employee}::${c.name}`;
+                const isSaving = matrixState.savingCells.has(cellKey);
                 return (
                   `<td class="cockpit-matrix-td">` +
-                  `<button type="button" class="cockpit-matrix-cell-btn js-matrix-cell ${isActive ? "is-editing" : ""}" ` +
-                  `data-employee="${esc(tech.employee)}" data-skill="${esc(s.name)}" ` +
-                  `title="Edit ${esc(tech.employee_name || tech.employee)} — ${esc(s.name)}">` +
-                  renderCellBadgeHtml(cell) +
+                  `<button type="button" class="cockpit-matrix-cell-btn js-matrix-cell ${enabled ? "is-enabled" : ""}" ` +
+                  `data-employee="${esc(tech.employee)}" data-capability="${esc(c.name)}" ` +
+                  `aria-pressed="${enabled ? "true" : "false"}" ${isSaving ? "disabled" : ""} ` +
+                  `title="Toggle ${esc(tech.employee_name || tech.employee)} — ${esc(c.name)}">` +
+                  renderCellBadgeHtml(enabled) +
                   `</button>` +
                   `</td>`
                 );
@@ -243,7 +172,7 @@ export function initMatrixModals({
               .join("");
 
             const shiftRowHtml = isExpanded
-              ? `<tr class="cockpit-matrix-shift-row"><td colspan="${skills.length + 1}">${renderShiftEditorHtml(tech)}</td></tr>`
+              ? `<tr class="cockpit-matrix-shift-row"><td colspan="${capabilities.length + 1}">${renderShiftEditorHtml(tech)}</td></tr>`
               : "";
 
             return (
@@ -253,8 +182,6 @@ export function initMatrixModals({
               `<span class="cockpit-matrix-tech-name">${esc(tech.employee_name || tech.employee)}</span>` +
               `</div>` +
               `<div class="cockpit-matrix-tech-controls">` +
-              tierSelectHtml +
-              weightInputHtml +
               `<button type="button" class="cockpit-btn cockpit-btn--sm js-toggle-shifts ${isExpanded ? "cockpit-btn--primary" : ""}" data-employee="${esc(tech.employee)}">Shifts</button>` +
               `</div>` +
               `</th>` +
@@ -264,13 +191,12 @@ export function initMatrixModals({
             );
           })
           .join("")
-      : `<tr><td colspan="${Math.max(2, skills.length + 1)}"><div class="cockpit-empty-state cockpit-empty-state--neutral">No active technician profiles configured.</div></td></tr>`;
+      : `<tr><td colspan="${Math.max(2, capabilities.length + 1)}"><div class="cockpit-empty-state cockpit-empty-state--neutral">No active shop technicians configured.</div></td></tr>`;
 
     body.innerHTML =
-      renderMatrixPopoverHtml() +
       `<div class="cockpit-matrix-wrap">` +
       `<table class="cockpit-matrix-table">` +
-      `<thead><tr><th scope="col" class="cockpit-matrix-tech-hd">Technician</th>${skillHeadersHtml}</tr></thead>` +
+      `<thead><tr><th scope="col" class="cockpit-matrix-tech-hd">Technician</th>${capHeadersHtml}</tr></thead>` +
       `<tbody>${rowsHtml}</tbody>` +
       `</table>` +
       `</div>`;
@@ -279,7 +205,6 @@ export function initMatrixModals({
   async function openMatrixModal() {
     openModal("matrixModal");
     matrixState.data = null;
-    matrixState.activePopover = null;
     renderMatrixModalBody();
     try {
       const targetDate = getSelectedDate();
@@ -293,35 +218,46 @@ export function initMatrixModals({
       if (body) {
         body.innerHTML = `<div class="cockpit-banner cockpit-banner--error">${esc(err.message || "Failed to load matrix.")}</div>`;
       }
-      showError(err.message || "Failed to load technician matrix.");
+      showError(err.message || "Failed to load technician capability matrix.");
     }
   }
 
-  async function saveMatrixCell(employee, skill, maxDifficulty, skillRole) {
+  async function toggleMatrixCell(employee, capability) {
     if (!matrixState.data) return;
     const tech = (matrixState.data.technicians || []).find((t) => t.employee === employee);
-    const prev = tech && tech.cells ? { ...(tech.cells[skill] || { max_difficulty: 0, skill_role: "Standard" }) } : null;
+    if (!tech) return;
 
-    if (tech) {
-      tech.cells = tech.cells || {};
-      tech.cells[skill] = { max_difficulty: maxDifficulty, skill_role: skillRole };
-      renderMatrixModalBody();
-    }
+    const cellKey = `${employee}::${capability}`;
+    if (matrixState.savingCells.has(cellKey)) return;
+
+    const prevEnabled = Boolean(tech.cells && tech.cells[capability]);
+    const nextEnabled = !prevEnabled;
+
+    tech.cells = tech.cells || {};
+    tech.cells[capability] = nextEnabled;
+    matrixState.savingCells.add(cellKey);
+    renderMatrixModalBody();
 
     try {
-      await apiPost("ism.api.technician_matrix.save_matrix_cell", {
+      const res = await apiPost("ism.api.technician_matrix.save_matrix_cell", {
         employee,
-        skill,
-        max_difficulty: maxDifficulty,
-        skill_role: skillRole,
+        capability,
+        enabled: nextEnabled ? 1 : 0,
       });
-      showToast(`Updated ${tech ? tech.employee_name || employee : employee} · ${skill}`);
-    } catch (err) {
-      if (tech && prev) {
-        tech.cells[skill] = prev;
-        renderMatrixModalBody();
+      if (res && Array.isArray(res.capabilities)) {
+        tech.capabilities = res.capabilities;
+        tech.cells = Object.fromEntries(res.capabilities.map((c) => [c, true]));
       }
-      showError(err.message || "Failed to save matrix cell.");
+      showToast(
+        `${nextEnabled ? "Enabled" : "Removed"} ${capability} for ${tech.employee_name || employee}`
+      );
+      onDashboardRefreshNeeded();
+    } catch (err) {
+      tech.cells[capability] = prevEnabled;
+      showError(err.message || "Failed to update capability.");
+    } finally {
+      matrixState.savingCells.delete(cellKey);
+      renderMatrixModalBody();
     }
   }
 
@@ -335,50 +271,13 @@ export function initMatrixModals({
 
     const matrixBody = getModalEl("matrixModalBody");
     if (matrixBody && matrixBody.contains(ev.target)) {
-      if (ev.target.closest(".js-close-popover")) {
-        matrixState.activePopover = null;
-        renderMatrixModalBody();
-        return;
-      }
-
       const cellBtn = ev.target.closest(".js-matrix-cell");
       if (cellBtn) {
         const employee = cellBtn.getAttribute("data-employee");
-        const skill = cellBtn.getAttribute("data-skill");
-        if (
-          matrixState.activePopover &&
-          matrixState.activePopover.employee === employee &&
-          matrixState.activePopover.skill === skill
-        ) {
-          matrixState.activePopover = null;
-        } else {
-          matrixState.activePopover = { employee, skill };
+        const capability = cellBtn.getAttribute("data-capability");
+        if (employee && capability) {
+          await toggleMatrixCell(employee, capability);
         }
-        renderMatrixModalBody();
-        return;
-      }
-
-      const diffBtn = ev.target.closest(".js-pop-diff");
-      if (diffBtn && matrixState.activePopover && matrixState.data) {
-        const { employee, skill } = matrixState.activePopover;
-        const tech = (matrixState.data.technicians || []).find((t) => t.employee === employee);
-        const curRole = (tech && tech.cells && tech.cells[skill] && tech.cells[skill].skill_role) || "Standard";
-        const newDiff = Number(diffBtn.getAttribute("data-diff") || 0);
-        await saveMatrixCell(employee, skill, newDiff, curRole);
-        return;
-      }
-
-      const roleBtn = ev.target.closest(".js-pop-role");
-      if (roleBtn && matrixState.activePopover && matrixState.data) {
-        const { employee, skill } = matrixState.activePopover;
-        const tech = (matrixState.data.technicians || []).find((t) => t.employee === employee);
-        const curDiff = Number(
-          tech && tech.cells && tech.cells[skill] && tech.cells[skill].max_difficulty != null
-            ? tech.cells[skill].max_difficulty
-            : 1
-        );
-        const newRole = roleBtn.getAttribute("data-role") || "Standard";
-        await saveMatrixCell(employee, skill, curDiff, newRole);
         return;
       }
 
@@ -397,20 +296,24 @@ export function initMatrixModals({
       const saveShiftsBtn = ev.target.closest(".js-save-shifts");
       if (saveShiftsBtn) {
         const emp = saveShiftsBtn.getAttribute("data-employee");
-        const editor = matrixBody.querySelector(`.cockpit-shift-editor[data-employee="${CSS.escape(emp)}"]`);
+        const editor = matrixBody.querySelector(
+          `.cockpit-shift-editor[data-employee="${CSS.escape(emp)}"]`
+        );
         if (!editor) return;
-        const weeklySchedule = Array.from(editor.querySelectorAll(".cockpit-shift-day")).map((dayEl) => {
-          const day = dayEl.getAttribute("data-day");
-          const isWorking = dayEl.querySelector(".js-shift-working")?.checked ? 1 : 0;
-          const start = toServerTime(dayEl.querySelector(".js-shift-start")?.value) || "08:00:00";
-          const end = toServerTime(dayEl.querySelector(".js-shift-end")?.value) || "17:00:00";
-          return {
-            day_of_week: day,
-            is_working_day: isWorking,
-            shift_start: start,
-            shift_end: end,
-          };
-        });
+        const weeklySchedule = Array.from(editor.querySelectorAll(".cockpit-shift-day")).map(
+          (dayEl) => {
+            const day = dayEl.getAttribute("data-day");
+            const isWorking = Boolean(dayEl.querySelector(".js-shift-working")?.checked);
+            const start = toServerTime(dayEl.querySelector(".js-shift-start")?.value) || "08:00:00";
+            const end = toServerTime(dayEl.querySelector(".js-shift-end")?.value) || "17:00:00";
+            return {
+              day_of_week: day,
+              is_working: isWorking,
+              start_time: start,
+              end_time: end,
+            };
+          }
+        );
         saveShiftsBtn.disabled = true;
         try {
           await apiPost("ism.api.technician_matrix.update_technician_profile", {
@@ -431,7 +334,7 @@ export function initMatrixModals({
     }
   });
 
-  document.addEventListener("change", async (ev) => {
+  document.addEventListener("change", (ev) => {
     const matrixBody = getModalEl("matrixModalBody");
     if (!matrixBody || !matrixBody.contains(ev.target)) return;
 
@@ -443,40 +346,11 @@ export function initMatrixModals({
           inp.disabled = disabled;
         });
       }
-      return;
-    }
-
-    if (ev.target.classList.contains("js-tech-tier") || ev.target.classList.contains("js-tech-weight")) {
-      const emp = ev.target.getAttribute("data-employee");
-      const tech = (matrixState.data?.technicians || []).find((t) => t.employee === emp);
-      if (!tech) return;
-      const row = ev.target.closest("tr");
-      const tier = Number(row?.querySelector(".js-tech-tier")?.value || tech.assignment_tier || 1);
-      const weight = Number(row?.querySelector(".js-tech-weight")?.value || tech.target_load_weight || 1.0);
-      try {
-        await apiPost("ism.api.technician_matrix.update_technician_profile", {
-          employee: emp,
-          assignment_tier: tier,
-          target_load_weight: weight > 0 ? weight : 1.0,
-        });
-        tech.assignment_tier = tier;
-        tech.target_load_weight = weight > 0 ? weight : 1.0;
-        showToast(`Updated ${tech.employee_name || emp} profile.`);
-        onDashboardRefreshNeeded();
-      } catch (err) {
-        showError(err.message || "Failed to update technician profile.");
-        renderMatrixModalBody();
-      }
     }
   });
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
-      if (matrixState.activePopover) {
-        matrixState.activePopover = null;
-        renderMatrixModalBody();
-        return;
-      }
       closeAllModals();
     }
   });

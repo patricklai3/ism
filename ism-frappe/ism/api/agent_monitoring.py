@@ -395,7 +395,7 @@ def get_cockpit_snapshot(
 			"name": b["name"],
 			"bay_name": b.get("bay_name") or b["name"],
 			"description": b.get("description"),
-			"equipment_tags": bay_tags_map.get(b["name"], []),
+			"capabilities": bay_tags_map.get(b["name"], []),
 			"desk_url": f"{base_url}/app/service-bay/{quote(b['name'], safe='')}",
 		}
 		for b in bays_raw
@@ -410,9 +410,7 @@ def get_cockpit_snapshot(
 		raw_profiles = {}
 	technician_profiles = {
 		emp_id: {
-			"assignment_tier": max(1, cint(prof.get("assignment_tier") or 1)),
-			"target_load_weight": flt(prof.get("target_load_weight") or 1.0),
-			"daily_soft_cap_pct": prof.get("daily_soft_cap_pct"),
+			"capabilities": list(prof.get("capabilities") or []),
 		}
 		for emp_id, prof in raw_profiles.items()
 	}
@@ -422,8 +420,7 @@ def get_cockpit_snapshot(
 				continue
 			emp_id = str(tech_row.get("employee") or "")
 			prof_meta = technician_profiles.get(emp_id) or {}
-			tech_row["assignment_tier"] = prof_meta.get("assignment_tier", 1)
-			tech_row["target_load_weight"] = prof_meta.get("target_load_weight", 1.0)
+			tech_row["capabilities"] = list(prof_meta.get("capabilities") or [])
 
 	raw_entries = frappe.get_list(
 		"Schedule Entry",

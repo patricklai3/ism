@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote
 
+import frappe
 from frappe.utils import cint, flt
 
 from ism.api._validation import coerce_bool, normalize_condition, parse_json_arg
@@ -135,39 +136,49 @@ def serialize_repair_order_compact(
 		"progress_percent": flt(getattr(ro, "progress_percent", 0.0), 1),
 		"odometer_in": getattr(ro, "odometer_in", None),
 		"odometer_out": getattr(ro, "odometer_out", None),
-		"required_equipment_tags": parse_required_tags(getattr(ro, "required_equipment_tags", None)),
+		"required_capabilities": parse_required_tags(getattr(ro, "required_capabilities_json", None)),
 		"services": services,
 	}
 
 
-def serialize_service_package_compact(pkg: Any) -> Dict[str, Any]:
+def serialize_service_package_compact(pkg: Any) -> dict[str, Any]:
 	"""Serialize a Service Package and its item lines concisely."""
-	items: List[Dict[str, Any]] = []
-	for row in getattr(pkg, "items", None) or []:
+	from ism.utils.tesla_manual import resolve_generation_entries
+
+	raw_rows = getattr(pkg, "items", None) or []
+	item_codes = list(
+		dict.fromkeys(str(getattr(r, "item_code", "") or "").strip() for r in raw_rows if getattr(r, "item_code", None))
+	)
+	item_meta: dict[str, dict[str, Any]] = {}
+	if item_codes and frappe.db.exists("DocType", "Item"):
+		for it in frappe.get_all(
+			"Item",
+			filters={"name": ["in", item_codes]},
+			fields=["name", "item_name", "oem_part_number", "part_source", "part_condition"],
+			ignore_permissions=True,
+		):
+			item_meta[str(it["name"])] = it
+
+	items: list[dict[str, Any]] = []
+	for row in raw_rows:
+		code = getattr(row, "item_code", None)
+		meta = item_meta.get(str(code or ""), {})
 		items.append({
-			"item_code": getattr(row, "item_code", None),
-			"item_name": getattr(row, "item_name", None),
-			"oem_part_number": getattr(row, "oem_part_number", None),
+			"item_code": code,
+			"item_name": meta.get("item_name") or code,
+			"oem_part_number": meta.get("oem_part_number"),
 			"qty": flt(getattr(row, "qty", 1.0)),
-			"part_source": getattr(row, "part_source", None),
-			"part_condition": getattr(row, "part_condition", None),
-			"component_slot": getattr(row, "component_slot", None),
+			"part_source": meta.get("part_source"),
+			"part_condition": meta.get("part_condition"),
+			"slot_number": int(getattr(row, "slot_number", 1) or 1),
 			"is_default": int(getattr(row, "is_default", 0) or 0),
 		})
 
-	compat = [
-		{
-			"applicable_model": getattr(r, "applicable_model", None),
-			"generation_name": getattr(r, "generation_name", None),
-			"date_range": getattr(r, "date_range", None),
-			"year_from": getattr(r, "year_from", None),
-			"month_from": getattr(r, "month_from", None),
-			"year_to": getattr(r, "year_to", None),
-			"month_to": getattr(r, "month_to", None),
-			"manual_base_url": getattr(r, "manual_base_url", None),
-		}
-		for r in (getattr(pkg, "generation_compatibility", None) or [])
-	]
+	compat = resolve_generation_entries(
+		getattr(pkg, "applicable_generation", None) or "",
+		model=getattr(pkg, "applicable_model", None) or "",
+		manual_url=getattr(pkg, "tesla_manual_url", None) or "",
+	)
 
 	return {
 		"name": pkg.name,
@@ -176,15 +187,9 @@ def serialize_service_package_compact(pkg: Any) -> Dict[str, Any]:
 		"applicable_model": getattr(pkg, "applicable_model", None),
 		"applicable_generation": getattr(pkg, "applicable_generation", None),
 		"tesla_manual_url": getattr(pkg, "tesla_manual_url", None),
-		"generation_compatibility": compat,
+		"generation_entries": compat,
 		"standard_labor_hours": flt(getattr(pkg, "standard_labor_hours", 0.0)),
-		"equipment_tags": sorted(
-			{
-				(getattr(r, "equipment_tag", None) or "").strip()
-				for r in (getattr(pkg, "equipment_tags", None) or [])
-				if (getattr(r, "equipment_tag", None) or "").strip()
-			}
-		),
+		"required_capabilities": parse_required_tags(getattr(pkg, "required_capabilities_json", None)),
 		"items_count": len(items),
 		"items": items,
 	}

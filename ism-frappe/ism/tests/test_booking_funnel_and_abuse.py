@@ -929,7 +929,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 
 		# Provision a 4th qualified technician before OTP dispatch so all 4 bays can hold Diagnostic
 		# entries simultaneously without clearing the mock SMS outbox cache mid-flow.
-		extra_tech = self.track(
+		self.track(
 			frappe.get_doc(
 				{
 					"doctype": "Employee",
@@ -943,20 +943,8 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 					"company": self.manifest.company,
 					"designation": "Technician",
 					"holiday_list": self.manifest.holiday_list,
-				}
-			).insert(ignore_permissions=True)
-		)
-		self.track(
-			frappe.get_doc(
-				{
-					"doctype": "Technician Profile",
-					"employee": extra_tech.name,
-					"is_active": 1,
-					"assignment_tier": 1,
-					"target_load_weight": 1.0,
-					"skills": [
-						{"skill": "General Diagnostics", "max_difficulty": 3, "skill_role": "Standard"}
-					],
+					"is_shop_technician": 1,
+					"capabilities_json": json.dumps(["General Diagnostics"]),
 				}
 			).insert(ignore_permissions=True)
 		)

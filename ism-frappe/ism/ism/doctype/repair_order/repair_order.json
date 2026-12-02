@@ -59,7 +59,7 @@
   "progress_percent",
   "total_bay_hours",
   "vehicle_released",
-  "required_equipment_tags",
+  "required_capabilities_json",
   "manual_parts_hold",
   "sec_pin_to_drive",
   "pin_to_drive_status",
@@ -482,9 +482,9 @@
   },
   {
    "allow_on_submit": 1,
-   "fieldname": "required_equipment_tags",
-   "fieldtype": "Data",
-   "label": "Required Equipment Tags",
+   "fieldname": "required_capabilities_json",
+   "fieldtype": "JSON",
+   "label": "Required Capabilities (JSON)",
    "read_only": 1
   },
   {

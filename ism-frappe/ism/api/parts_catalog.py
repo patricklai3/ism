@@ -282,22 +282,17 @@ def _upsert_part_row_on_package_doc(
 	resolved_side: Optional[str] = None,
 ) -> None:
 	s_num = cint(slot_number)
-	slot_label = format_slot_label(s_num)
 
 	existing = None
 	for row in (pkg.items or []):
 		row_snum = cint(getattr(row, "slot_number", None))
-		if row_snum == 0 and getattr(row, "component_slot", None):
-			row_snum = parse_slot_number(row.component_slot)
-		if row.item_code == item_doc.name and (s_num == 0 or row_snum == s_num or row.component_slot == slot_label):
+		if row.item_code == item_doc.name and (s_num == 0 or row_snum == s_num):
 			existing = row
 			break
 
 	if is_default and s_num > 0:
 		for row in (pkg.items or []):
 			row_snum = cint(getattr(row, "slot_number", None))
-			if row_snum == 0 and getattr(row, "component_slot", None):
-				row_snum = parse_slot_number(row.component_slot)
 			if row_snum == s_num and row.item_code != item_doc.name:
 				row.is_default = 0
 
@@ -312,7 +307,6 @@ def _upsert_part_row_on_package_doc(
 
 	if existing:
 		existing.slot_number = s_num
-		existing.component_slot = slot_label
 		if is_default:
 			existing.is_default = 1
 		if qty:
@@ -325,13 +319,8 @@ def _upsert_part_row_on_package_doc(
 			"items",
 			{
 				"slot_number": s_num,
-				"component_slot": slot_label,
 				"item_code": item_doc.name,
-				"item_name": item_doc.item_name,
 				"is_default": cint(is_default),
-				"part_source": getattr(item_doc, "part_source", "OEM") or "OEM",
-				"part_condition": getattr(item_doc, "part_condition", "New") or "New",
-				"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
 				"qty": flt(qty) or 1.0,
 				"rate": resolved_rate,
 				"side": final_side,
@@ -1089,20 +1078,19 @@ def get_component_alternates(
 				if not row.item_code:
 					continue
 				row_snum = cint(getattr(row, "slot_number", None))
-				if row_snum == 0 and getattr(row, "component_slot", None):
-					row_snum = parse_slot_number(row.component_slot)
+				row_slot_label = format_slot_label(row_snum)
 
 				is_in_slot = (target_slot_num is not None and row_snum == target_slot_num) or (
-					component_slot and row.component_slot == component_slot
+					component_slot and row_slot_label == component_slot
 				)
-				is_unassigned = row_snum == 0 or row.component_slot == "Unassigned"
+				is_unassigned = row_snum == 0
 
 				if is_in_slot or is_unassigned or not component_slot:
 					alt_entry: dict[str, Any] = {
 						"item_code": row.item_code,
-						"item_name": row.item_name or row.item_code,
+						"item_name": row.item_code,
 						"slot_number": row_snum,
-						"component_slot": format_slot_label(row_snum),
+						"component_slot": row_slot_label,
 						"is_unassigned": 1 if is_unassigned and not is_in_slot else 0,
 						"is_default": cint(getattr(row, "is_default", 0)),
 						"qty": flt(row.qty) or 1.0,
@@ -1323,30 +1311,8 @@ def search_service_packages(
 		order_by="modified desc",
 	)
 
-	pkg_names = [pkg["name"] for pkg in packages]
-	compat_by_parent = {}
-	if pkg_names:
-		compat_rows = frappe.get_all(
-			"Service Package Generation",
-			filters={"parenttype": "Service Package", "parent": ["in", pkg_names]},
-			fields=[
-				"parent",
-				"applicable_model",
-				"generation_name",
-				"date_range",
-				"year_from",
-				"month_from",
-				"year_to",
-				"month_to",
-				"manual_base_url",
-			],
-		)
-		for crow in compat_rows:
-			compat_by_parent.setdefault(crow["parent"], []).append(crow)
-
 	results = []
 	for pkg in packages:
-		pkg["generation_compatibility"] = compat_by_parent.get(pkg["name"], [])
 		if (not pkg.get("applicable_model") or not pkg.get("applicable_generation")) and pkg.get("tesla_manual_url"):
 			url_meta = parse_tesla_manual_url(pkg["tesla_manual_url"])
 			if not pkg.get("applicable_model"):

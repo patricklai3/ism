@@ -6,8 +6,6 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime
 
-from ism.scheduling.capacity import format_required_tags, parse_required_tags
-
 from ism.ism.doctype.repair_order.authorization import (
 	_match_service_decision,
 	authorize_repair_order_jobs,
@@ -88,76 +86,45 @@ class RepairOrder(Document):
 		self._validate_vehicle_and_customer()
 		self._validate_odometer()
 		self._calculate_service_totals()
-		self._populate_service_skills_from_packages()
+		self._sync_required_capabilities()
 		self._calculate_totals()
 		self._update_progress_and_job_timing()
 		self._recalculate_time_logs()
 		self._validate_authorization_guards()
 		self._validate_service_completion_bay_guard()
-		self._update_required_equipment_tags()
 
-	def _populate_service_skills_from_packages(self):
-		"""Auto-populate required_skill and difficulty_level from Service Package primary/highest-difficulty skill."""
-		if not self.services or not frappe.db.exists("DocType", "Service Package Skill"):
-			return
-
-		rows_missing_skill = [
-			s
-			for s in self.services
-			if getattr(s, "service_package", None)
-			and not (getattr(s, "required_skill", None) or "").strip()
-		]
-		if not rows_missing_skill:
-			return
-
-		pkg_names = list(dict.fromkeys(str(s.service_package).strip() for s in rows_missing_skill if s.service_package))
-		if not pkg_names:
-			return
-
-		skill_rows = frappe.get_all(
-			"Service Package Skill",
-			filters={"parent": ["in", pkg_names], "parenttype": "Service Package"},
-			fields=["parent", "skill", "difficulty_level", "idx"],
-			order_by="idx asc",
-			ignore_permissions=True,
+	def _sync_required_capabilities(self):
+		"""Populate per-service required_capabilities_json from Service Package and roll up union to Repair Order."""
+		from ism.scheduling.skills import (
+			format_capabilities_json,
+			load_package_capabilities_map,
+			parse_capabilities,
 		)
-		if not skill_rows:
-			return
 
-		by_pkg: dict[str, list[dict]] = {}
-		for row in skill_rows:
-			parent = row.get("parent")
-			skill = (row.get("skill") or "").strip()
-			if parent and skill:
-				by_pkg.setdefault(parent, []).append(row)
-
-		primary_by_pkg: dict[str, tuple[str, int]] = {}
-		for pkg, rows in by_pkg.items():
-			best = max(
-				rows,
-				key=lambda r: (cint(r.get("difficulty_level") or 1), -cint(r.get("idx") or 0)),
-			)
-			diff = max(1, min(3, cint(best.get("difficulty_level") or 1)))
-			primary_by_pkg[pkg] = (str(best["skill"]).strip(), diff)
-
-		for s in rows_missing_skill:
-			pkg_key = str(s.service_package).strip()
-			if pkg_key in primary_by_pkg:
-				skill_name, diff_level = primary_by_pkg[pkg_key]
-				s.required_skill = skill_name
-				s.difficulty_level = diff_level
-
-	def _update_required_equipment_tags(self):
-		"""Normalize per-service equipment tags and roll up union across all services."""
 		if not self.services:
-			self.required_equipment_tags = ""
+			self.required_capabilities_json = "[]"
 			return
-		union_tags = set()
+
+		missing_pkgs = list(
+			dict.fromkeys(
+				str(s.service_package).strip()
+				for s in self.services
+				if getattr(s, "service_package", None)
+				and not parse_capabilities(getattr(s, "required_capabilities_json", None))
+			)
+		)
+		pkg_caps_map = load_package_capabilities_map(missing_pkgs) if missing_pkgs else {}
+
+		union_caps: set[str] = set()
 		for s in self.services:
-			parsed = sorted(set(parse_required_tags(getattr(s, "required_equipment_tags", None))))
-			s.required_equipment_tags = format_required_tags(parsed)
-			union_tags.update(parsed)
-		self.required_equipment_tags = format_required_tags(union_tags)
+			row_caps = parse_capabilities(getattr(s, "required_capabilities_json", None))
+			if not row_caps and getattr(s, "service_package", None):
+				row_caps = pkg_caps_map.get(str(s.service_package).strip(), [])
+			s.required_capabilities_json = format_capabilities_json(row_caps)
+			if (getattr(s, "status", None) or "").strip() != "Declined":
+				union_caps.update(row_caps)
+
+		self.required_capabilities_json = format_capabilities_json(union_caps)
 
 	def on_update(self):
 		self.link_vehicle_to_customer()

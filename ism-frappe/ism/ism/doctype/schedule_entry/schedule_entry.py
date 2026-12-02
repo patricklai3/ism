@@ -17,10 +17,13 @@ from ism.scheduling.entry_queries import (
 	find_conflicting_vehicle_entries,
 	lock_vehicle_rows_for_identity,
 )
+from ism.scheduling.entry_types import entry_type_requires_repair_order
 from ism.scheduling.skills import (
-	get_required_skills_for_packages,
-	get_required_skills_for_schedule_entry,
-	normalize_skill_requirements,
+	get_required_capabilities_for_packages,
+	get_required_capabilities_for_schedule_entry,
+	has_any_configured_technician_capabilities,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -303,12 +306,11 @@ class ScheduleEntry(Document):
 				self.items_summary = "\n".join(summary_lines)
 
 	def validate_repair_order_requirement(self):
-		"""Enforce linked Repair Order if required by Schedule Entry Type."""
+		"""Enforce linked Repair Order if required by Schedule Entry entry_type."""
 		if not self.entry_type:
 			return
 
-		requires_ro = frappe.db.get_value("Schedule Entry Type", self.entry_type, "requires_repair_order")
-		if requires_ro and not self.repair_order:
+		if entry_type_requires_repair_order(self.entry_type) and not self.repair_order:
 			frappe.throw(
 				_("Schedule Entry of type '{0}' requires a linked Repair Order.").format(self.entry_type),
 				frappe.MandatoryError,
@@ -362,12 +364,13 @@ class ScheduleEntry(Document):
 				frappe.ValidationError,
 			)
 
-	def _resolve_required_skills_for_pool(self):
-		raw_snapshot = getattr(self, "required_skills_json", None)
+	def _resolve_required_capabilities_for_pool(self):
+		raw_snapshot = getattr(self, "required_capabilities_json", None)
 		if raw_snapshot:
-			parsed = normalize_skill_requirements(raw_snapshot)
+			parsed = parse_capabilities(raw_snapshot)
 			if parsed:
-				return parsed
+				_bay_caps, tech_caps = split_capabilities_by_target(parsed)
+				return tech_caps
 
 		raw_pkgs = getattr(self, "booked_packages_json", None)
 		if raw_pkgs:
@@ -390,9 +393,13 @@ class ScheduleEntry(Document):
 						if pid and str(pid).strip():
 							pkg_ids.append(str(pid).strip())
 				if pkg_ids:
-					return get_required_skills_for_packages(list(dict.fromkeys(pkg_ids)))
+					all_caps = get_required_capabilities_for_packages(list(dict.fromkeys(pkg_ids)))
+					_bay_caps, tech_caps = split_capabilities_by_target(all_caps)
+					return tech_caps
 
-		return get_required_skills_for_schedule_entry(self)
+		all_entry_caps = get_required_capabilities_for_schedule_entry(self)
+		_bay_caps, tech_caps = split_capabilities_by_target(all_entry_caps)
+		return tech_caps
 
 	def validate_technician_pool(self):
 		"""Validate technician pool capacity gating."""
@@ -410,29 +417,30 @@ class ScheduleEntry(Document):
 		if not settings.get("enable_technician_capacity"):
 			return
 
-		designation = settings.get("technician_designation") or "Technician"
-		emp = frappe.qb.DocType("Employee")
-		active_tech_rows = (
-			frappe.qb.from_(emp)
-			.select(emp.name)
-			.where(emp.designation == designation)
-			.where(emp.status == "Active")
-			.orderby(emp.name)
-			.for_update()
-			.run()
-		)
+		active_tech_rows = []
+		if frappe.db.exists("DocType", "Employee") and frappe.db.has_column("Employee", "is_shop_technician"):
+			emp = frappe.qb.DocType("Employee")
+			active_tech_rows = (
+				frappe.qb.from_(emp)
+				.select(emp.name)
+				.where(emp.status == "Active")
+				.where(emp.is_shop_technician == 1)
+				.orderby(emp.name)
+				.for_update()
+				.run()
+			)
 		if is_demo_mode() and not active_tech_rows:
 			return
 
-		req_skills = self._resolve_required_skills_for_pool()
-		if req_skills and not frappe.db.exists("Technician Profile", {"is_active": 1}):
-			req_skills = []
+		req_caps = self._resolve_required_capabilities_for_pool()
+		if req_caps and not has_any_configured_technician_capabilities():
+			req_caps = []
 		pool = _get_technician_pool_availability(
 			date=str(self.scheduled_date),
 			start_time=self.scheduled_time,
 			duration_minutes=self.estimated_duration or 60,
 			exclude_entry=self.name,
-			required_skills=req_skills or None,
+			required_capabilities=req_caps or None,
 			use_current_read=True,
 		)
 

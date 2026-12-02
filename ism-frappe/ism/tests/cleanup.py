@@ -13,9 +13,8 @@ isolation against a clean Golden DB and never invoke this module.
 import frappe
 
 from ism.tests.constants import (
-	CANONICAL_EQUIPMENT_TAGS,
 	CANONICAL_SERVICE_BAYS,
-	STANDARD_SCHEDULE_ENTRY_TYPES,
+	CANONICAL_SHOP_CAPABILITIES,
 	TEST_CUSTOM_DOCPERM_ROLES,
 	TEST_PREFIX,
 	TEST_VINS,
@@ -106,8 +105,7 @@ def cleanup_all_test_data(verbose: bool = True):
 	_cleanup_customers(test_customers, stub_customers_created, log, errors)
 	_cleanup_suppliers(test_suppliers, log, errors)
 	_cleanup_service_bays(log, errors)
-	_cleanup_equipment_tags(log, errors)
-	_cleanup_schedule_entry_types(log, errors)
+	_cleanup_shop_capabilities(log, errors)
 	_cleanup_inspection_templates(log, errors)
 	_cleanup_service_packages(log, errors)
 	_cleanup_items(log, errors)
@@ -597,31 +595,14 @@ def _cleanup_service_bays(log, errors):
 		_delete_doc_safe("Service Bay", bay.name, log, errors)
 
 
-def _cleanup_equipment_tags(log, errors):
-	"""Purge residual test Equipment Tags matching TEST_PREFIX."""
-	if not frappe.db.exists("DocType", "Equipment Tag"):
+def _cleanup_shop_capabilities(log, errors):
+	"""Purge residual test Shop Capabilities matching TEST_PREFIX."""
+	if not frappe.db.exists("DocType", "Shop Capability"):
 		return
-	for tag in frappe.get_all("Equipment Tag", pluck="name"):
-		if tag in CANONICAL_EQUIPMENT_TAGS or not _has_test_prefix(tag):
+	for cap in frappe.get_all("Shop Capability", pluck="name"):
+		if cap in CANONICAL_SHOP_CAPABILITIES or not _has_test_prefix(cap):
 			continue
-		if frappe.db.exists("DocType", "Service Bay Equipment"):
-			frappe.db.delete("Service Bay Equipment", {"equipment_tag": tag})
-		if frappe.db.exists("DocType", "Service Package Equipment"):
-			frappe.db.delete("Service Package Equipment", {"equipment_tag": tag})
-		_delete_doc_safe("Equipment Tag", tag, log, errors)
-
-
-def _cleanup_schedule_entry_types(log, errors):
-	"""Purge residual test Schedule Entry Types matching TEST_PREFIX."""
-	if not frappe.db.exists("DocType", "Schedule Entry Type"):
-		return
-	for entry_type in frappe.get_all("Schedule Entry Type", pluck="name"):
-		if entry_type in STANDARD_SCHEDULE_ENTRY_TYPES or not _has_test_prefix(entry_type):
-			continue
-		if frappe.db.exists("DocType", "Schedule Entry"):
-			for se_name in frappe.get_all("Schedule Entry", filters={"entry_type": entry_type}, pluck="name"):
-				_delete_doc_safe("Schedule Entry", se_name, log, errors)
-		_delete_doc_safe("Schedule Entry Type", entry_type, log, errors)
+		_delete_doc_safe("Shop Capability", cap, log, errors)
 
 
 def _cleanup_inspection_templates(log, errors):

@@ -34,7 +34,7 @@
   "assignment_locked",
   "is_comeback",
   "assignment_reason",
-  "required_skills_json",
+  "required_capabilities_json",
   "section_break_self_serve",
   "booking_source",
   "waiter_preference",
@@ -91,11 +91,11 @@
    "allow_in_quick_entry": 1,
    "default": "Diagnostic",
    "fieldname": "entry_type",
-   "fieldtype": "Link",
+   "fieldtype": "Select",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Entry Type",
-   "options": "Schedule Entry Type",
+   "options": "Repair\nDiagnostic\nInspection\nTire / Quick Service\nInternal Hold",
    "reqd": 1,
    "search_index": 1
   },
@@ -280,9 +280,9 @@
    "read_only": 1
   },
   {
-   "fieldname": "required_skills_json",
-   "fieldtype": "Small Text",
-   "label": "Required Skills (JSON)",
+   "fieldname": "required_capabilities_json",
+   "fieldtype": "JSON",
+   "label": "Required Capabilities (JSON)",
    "read_only": 1
   },
   {

@@ -529,8 +529,10 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.vehicle_location, "Released to Customer")
 		self.assertIsNotNone(ro.sales_invoice)
 
-	def test_delete_service_on_repair_order_recalculates_required_equipment_tags(self):
-		"""Verify adding/deleting service rows on Repair Order recalculates required_equipment_tags."""
+	def test_delete_service_on_repair_order_recalculates_required_capabilities(self):
+		"""Verify adding/deleting service rows on Repair Order recalculates required_capabilities_json."""
+		from ism.scheduling.skills import parse_capabilities
+
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -544,48 +546,48 @@ class TestRepairOrder(ISMTestCase):
 					"status": "Approved",
 					"labor_hours": 1.0,
 					"labor_rate": 100.0,
-					"required_equipment_tags": "",
+					"required_capabilities_json": "[]",
 				},
 				{
 					"service_title": "Alignment Service",
 					"status": "Approved",
 					"labor_hours": 1.5,
 					"labor_rate": 100.0,
-					"required_equipment_tags": "Lift, Alignment Rack, Lift",
+					"required_capabilities_json": '["Lift", "Alignment Rack", "Lift"]',
 				},
 			],
 		})
 		ro.insert()
 		self.track(ro)
-		# Child row tags normalized & union rolled up to RO
-		self.assertEqual(ro.services[1].required_equipment_tags, "Alignment Rack, Lift")
-		self.assertEqual(ro.required_equipment_tags, "Alignment Rack, Lift")
+		# Child row capabilities normalized & union rolled up to RO
+		self.assertEqual(parse_capabilities(ro.services[1].required_capabilities_json), ["Alignment Rack", "Lift"])
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), ["Alignment Rack", "Lift"])
 
-		# Delete the tagged service -> RO required_equipment_tags becomes empty
+		# Delete the tagged service -> RO required_capabilities_json becomes empty
 		ro.services.pop(1)
 		ro.save()
 		ro.reload()
 		self.assertEqual(len(ro.services), 1)
-		self.assertEqual(ro.required_equipment_tags or "", "")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), [])
 
-		# Add a service requiring Lift -> RO required_equipment_tags becomes Lift
+		# Add a service requiring Lift -> RO required_capabilities_json becomes ["Lift"]
 		ro.append("services", {
 			"service_title": "Brake Service",
 			"status": "Approved",
 			"labor_hours": 1.0,
 			"labor_rate": 100.0,
-			"required_equipment_tags": "Lift",
+			"required_capabilities_json": '["Lift"]',
 		})
 		ro.save()
 		ro.reload()
-		self.assertEqual(ro.required_equipment_tags, "Lift")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), ["Lift"])
 
-		# Clear services -> RO required_equipment_tags becomes empty
+		# Clear services -> RO required_capabilities_json becomes empty
 		ro.services = []
 		ro.save()
 		ro.reload()
 		self.assertEqual(len(ro.services), 0)
-		self.assertEqual(ro.required_equipment_tags or "", "")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), [])
 
 	def test_unapproved_pickup_and_status_progression_blocked(self):
 		"""Verify that starting work, pulling car into bay, or advancing status without authorization is strictly blocked."""

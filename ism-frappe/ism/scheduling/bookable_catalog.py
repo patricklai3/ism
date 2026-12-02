@@ -12,7 +12,10 @@ from frappe.utils import cint, flt
 
 from ism.scheduling.capacity import load_package_tags_map
 from ism.scheduling.estimation_light import estimate_total_duration
-from ism.scheduling.skills import get_required_skills_for_packages
+from ism.scheduling.skills import (
+	get_required_capabilities_for_packages,
+	get_required_skills_for_packages,
+)
 from ism.scheduling.calibration_runtime import (
 	apply_overlap_discounts_to_operations,
 	is_diagnostic_service,
@@ -125,38 +128,21 @@ def parse_generation_year_bounds(applicable_generation: Optional[str]) -> Tuple[
 	return (min_year, max(years))
 
 
-def _get_generation_compatibility_map(package_names: Sequence[str]) -> Dict[str, List[Dict[str, Any]]]:
-	"""Batch-fetch Service Package Generation child rows for a list of Service Package names."""
-	names = [n for n in package_names if n]
-	if not names or not frappe.db.exists("DocType", "Service Package Generation"):
-		return {}
-	rows = frappe.get_all(
-		"Service Package Generation",
-		filters={"parenttype": "Service Package", "parent": ["in", names]},
-		fields=[
-			"parent",
-			"applicable_model",
-			"generation_name",
-			"date_range",
-			"year_from",
-			"month_from",
-			"year_to",
-			"month_to",
-		],
-		ignore_permissions=True,
+def _resolve_package_generation_entries(pkg: dict[str, Any]) -> list[dict[str, Any]]:
+	"""Compute Tesla generation compatibility entries in-memory from applicable_generation / model."""
+	return resolve_generation_entries(
+		pkg.get("applicable_generation") or "",
+		model=pkg.get("applicable_model") or "",
+		manual_url=pkg.get("tesla_manual_url") or "",
 	)
-	grouped: Dict[str, List[Dict[str, Any]]] = {}
-	for row in rows:
-		grouped.setdefault(row["parent"], []).append(row)
-	return grouped
 
 
 def is_package_eligible_for_vehicle(
-	pkg: Dict[str, Any],
-	vehicle_model: Optional[str] = None,
-	vehicle_year: Optional[int] = None,
-	vehicle_generation: Optional[str] = None,
-	manufactured_month: Optional[str] = None,
+	pkg: dict[str, Any],
+	vehicle_model: str | None = None,
+	vehicle_year: int | None = None,
+	vehicle_generation: str | None = None,
+	manufactured_month: str | None = None,
 ) -> bool:
 	"""Return True iff pkg matches model, generation/month (when specified), and vehicle_year."""
 	req_model = normalize_vehicle_model(vehicle_model)
@@ -166,8 +152,8 @@ def is_package_eligible_for_vehicle(
 		if pkg_model and pkg_model != "All Models" and pkg_model != req_model:
 			return False
 
-	compat_rows = list(pkg.get("generation_compatibility") or [])
-	model_entries: List[Dict[str, Any]] = []
+	compat_rows = _resolve_package_generation_entries(pkg)
+	model_entries: list[dict[str, Any]] = []
 	if compat_rows:
 		if req_model and req_model != "All Models":
 			model_entries = [
@@ -180,8 +166,6 @@ def is_package_eligible_for_vehicle(
 				return False
 		else:
 			model_entries = compat_rows
-	elif pkg.get("applicable_generation"):
-		model_entries = resolve_generation_entries(pkg.get("applicable_generation"), model=pkg_model)
 
 	req_gen = vehicle_generation.strip() if isinstance(vehicle_generation, str) and vehicle_generation.strip() else None
 	if req_gen:
@@ -458,11 +442,9 @@ def list_bookable_packages(
 	settings = _get_catalog_settings()
 	pkg_names = [r["name"] for r in rows]
 	subtotals = _get_default_items_subtotals(pkg_names)
-	compat_map = _get_generation_compatibility_map(pkg_names)
 
-	cards: List[Dict[str, Any]] = []
+	cards: list[dict[str, Any]] = []
 	for pkg in rows:
-		pkg["generation_compatibility"] = compat_map.get(pkg["name"], [])
 		if not is_package_eligible_for_vehicle(
 			pkg,
 			vehicle_model=vehicle_model,
@@ -566,14 +548,13 @@ def compute_packages_booking_requirements(
 
 	settings = _get_catalog_settings()
 	subtotals = _get_default_items_subtotals(real_ids)
-	compat_map = _get_generation_compatibility_map(real_ids)
 	tags_map = load_package_tags_map(real_ids)
 
 	override_minutes = 0
-	calibrated_ops: List[Dict[str, Any]] = []
+	calibrated_ops: list[dict[str, Any]] = []
 	tags_set = set()
-	cards: List[Dict[str, Any]] = []
-	snapshot: List[Dict[str, Any]] = []
+	cards: list[dict[str, Any]] = []
+	snapshot: list[dict[str, Any]] = []
 
 	for pkg_id in ids:
 		if demo_active and is_demo_package_id(pkg_id):
@@ -588,7 +569,6 @@ def compute_packages_booking_requirements(
 			frappe.throw(_("Service Package '{0}' was not found.").format(pkg_id))
 		if cint(pkg.get("allow_self_serve_booking") or 0) != 1:
 			frappe.throw(_("Service Package '{0}' is not available for self-serve booking.").format(pkg_id))
-		pkg["generation_compatibility"] = compat_map.get(pkg_id, [])
 
 		card = _build_public_catalog_card(
 			pkg,
@@ -670,10 +650,12 @@ def compute_packages_booking_requirements(
 	)
 	total_duration = max(15, override_minutes + frt_duration + settings["buffer_padding_minutes"])
 
+	required_capabilities = get_required_capabilities_for_packages(real_ids)
 	required_skills = get_required_skills_for_packages(real_ids)
 
 	return {
 		"duration_minutes": total_duration,
+		"required_capabilities": required_capabilities,
 		"required_tags": sorted(tags_set),
 		"required_skills": required_skills,
 		"items_summary": "\n".join(f"- {card['title']}" for card in cards),

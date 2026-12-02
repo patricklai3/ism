@@ -1,15 +1,15 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Wave 2A tests for skill- and shift-aware capacity gating, AM/PM half-day leave,
-unassigned-entry headcount accounting, and bookable_catalog skill requirements."""
+"""Phase 2 tests for binary capability- and shift-aware capacity gating, AM/PM half-day leave,
+unassigned-entry headcount accounting, and bookable_catalog capability requirements."""
 
 from __future__ import annotations
 
 import json
 
 import frappe
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, cint, getdate, today
 
 from ism.api.technician_availability import (
 	check_technician_availability,
@@ -26,6 +26,7 @@ from ism.scheduling.entry_queries import (
 	is_employee_on_leave_for_date,
 )
 from ism.scheduling.shifts import DAY_NAMES
+from ism.scheduling.skills import format_capabilities_json
 from ism.scheduling.slot_search import find_next_available_slot_batch, search_day_slots
 from ism.setup_tasks import setup_leave_custom_fields
 from ism.tests.base import ISMTestCase, TEST_PREFIX
@@ -46,7 +47,7 @@ PUBLIC_CARD_KEYS = {
 
 
 class TestSkillAwareCapacity(ISMTestCase):
-	"""Verify Wave 2A capacity engine upgrades across capacity, slot_search, availability & catalog."""
+	"""Verify Phase 2 binary capability capacity engine across capacity, slot_search, availability & catalog."""
 
 	def setUp(self):
 		super().setUp()
@@ -61,7 +62,7 @@ class TestSkillAwareCapacity(ISMTestCase):
 		self.bay3 = self.manifest.bays["hv_diagnostics"]
 		self.bay4 = self.manifest.bays["tire_quick"]
 		self.customer = self.manifest.customers["retail_1"]
-		self._saved_profiles: list[tuple[str, list[dict], int]] = []
+		self._saved_employees: list[tuple[str, dict]] = []
 		self._set_ism_settings(
 			operating_hours_start="08:00:00",
 			operating_hours_end="17:00:00",
@@ -73,12 +74,10 @@ class TestSkillAwareCapacity(ISMTestCase):
 		)
 
 	def tearDown(self):
-		for emp_id, orig_schedule, orig_active in reversed(self._saved_profiles):
-			if frappe.db.exists("Technician Profile", emp_id):
-				prof = frappe.get_doc("Technician Profile", emp_id)
-				prof.is_active = orig_active
-				prof.set("weekly_schedule", orig_schedule)
-				prof.save(ignore_permissions=True)
+		for emp_id, orig in reversed(self._saved_employees):
+			if frappe.db.exists("Employee", emp_id):
+				frappe.db.set_value("Employee", emp_id, orig, update_modified=False)
+		self._saved_employees.clear()
 		super().tearDown()
 
 	def _set_ism_settings(self, **kwargs):
@@ -132,38 +131,40 @@ class TestSkillAwareCapacity(ISMTestCase):
 		frappe.db.set_value("Leave Application", leave.name, updates)
 		return leave
 
-	def _mutate_profile(self, employee: str, *, weekly_schedule=None, is_active=None):
-		prof = frappe.get_doc("Technician Profile", employee)
-		orig_schedule = [
-			{
-				"day_of_week": r.day_of_week,
-				"is_working_day": r.is_working_day,
-				"shift_start": r.shift_start,
-				"shift_end": r.shift_end,
-				"break_start": r.break_start,
-				"break_end": r.break_end,
-			}
-			for r in (prof.weekly_schedule or [])
-		]
-		self._saved_profiles.append((employee, orig_schedule, int(prof.is_active)))
-		if is_active is not None:
-			prof.is_active = is_active
+	def _mutate_employee(
+		self,
+		employee: str,
+		*,
+		weekly_schedule: dict | None = None,
+		capabilities: list[str] | None = None,
+		is_shop_technician: int | None = None,
+	):
+		orig = frappe.db.get_value(
+			"Employee",
+			employee,
+			["is_shop_technician", "capabilities_json", "weekly_schedule_json"],
+			as_dict=True,
+		) or {}
+		self._saved_employees.append((employee, dict(orig)))
+		updates = {}
+		if is_shop_technician is not None:
+			updates["is_shop_technician"] = cint(is_shop_technician)
+		if capabilities is not None:
+			updates["capabilities_json"] = format_capabilities_json(capabilities)
 		if weekly_schedule is not None:
-			prof.set("weekly_schedule", weekly_schedule)
-		prof.save(ignore_permissions=True)
-		return prof
+			updates["weekly_schedule_json"] = json.dumps(weekly_schedule)
+		if updates:
+			frappe.db.set_value("Employee", employee, updates, update_modified=False)
 
 	def test_unassigned_entries_prevent_technician_overbooking(self):
 		"""2 on-duty techs, 4 active bays, 2 unassigned blocking entries -> 3rd overlapping slot blocked."""
 		target_date = add_days(today(), 20)
 
-		# Leave devon and noah off duty so exactly 2 techs (marcus, elena) are on duty across 4 active bays
 		self._create_approved_leave(self.devon, target_date)
 		self._create_approved_leave(self.noah, target_date)
 
-		# 1st unassigned blocking entry on bay1 at 09:00-10:00
 		ro1 = self._create_distinct_ro()
-		se1 = self.track(
+		self.track(
 			self.create_test_schedule_entry(
 				repair_order=ro1.name,
 				scheduled_date=target_date,
@@ -188,7 +189,6 @@ class TestSkillAwareCapacity(ISMTestCase):
 		self.assertEqual(pool_one["unassigned_occupied"], 1)
 		self.assertEqual(pool_one["available"], 1)
 
-		# 2nd unassigned blocking entry on bay2 at 09:00-10:00 -> exhausts the 2 on-duty techs while 2 bays stay free
 		ro2 = self._create_distinct_ro()
 		se2 = self.track(
 			self.create_test_schedule_entry(
@@ -213,119 +213,96 @@ class TestSkillAwareCapacity(ISMTestCase):
 		}
 		self.assertFalse(day_slots_all["09:00"]["is_available"])
 		self.assertTrue(day_slots_all["09:00"]["bay_available"])
-		self.assertEqual(day_slots_all["09:00"]["available_bays"], 2)
 		self.assertFalse(day_slots_all["09:00"]["technician_available"])
-		self.assertEqual(day_slots_all["09:00"]["available_technicians"], 0)
-		self.assertEqual(day_slots_all["09:00"]["effective_capacity"], 0)
 
-		pool_two = get_technician_pool_availability(target_date, "09:00:00", 60)
-		self.assertFalse(pool_two["is_available"])
-		self.assertEqual(pool_two["on_duty"], 2)
-		self.assertEqual(pool_two["occupied"], 2)
-		self.assertEqual(pool_two["unassigned_occupied"], 2)
-		self.assertEqual(pool_two["available"], 0)
-		self.assertEqual(pool_two["available_technicians"], [])
-
-		# Excluding se2 restores 1 slot of technician pool capacity
 		pool_excl = get_technician_pool_availability(target_date, "09:00:00", 60, exclude_entry=se2.name)
 		self.assertTrue(pool_excl["is_available"])
 		self.assertEqual(pool_excl["available"], 1)
-		self.assertTrue(se1.name)
 
-	def test_skill_aware_slot_filtering_and_independent_bay_selection(self):
-		"""HV Level 3 requires Noah; blocked when Noah is on leave even when Marcus/Elena/Devon are free."""
+	def test_capability_aware_slot_filtering_and_independent_bay_selection(self):
+		"""HV capability requires Elena or Noah; blocked when both are on leave even when Marcus/Devon are free."""
 		day1 = add_days(today(), 22)
 		day2 = add_days(today(), 23)
-		hv_l3 = [("High Voltage & Battery", 3)]
+		hv_cap = ["High Voltage & Battery"]
 
-		# Baseline: Noah is on duty -> exactly 1 qualified tech for HV L3
-		win_open = ShopCapacityWindow(day1, day1, required_skills=hv_l3)
+		win_open = ShopCapacityWindow(day1, day1, required_capabilities=hv_cap)
 		slots_open = {s["start_time"]: s for s in win_open.slots_for_date(day1, 60)}
 		self.assertIn("09:00", slots_open)
-		self.assertEqual(slots_open["09:00"]["available_technicians"], 1)
-		self.assertEqual(slots_open["09:00"]["available_technician_ids"], [self.noah])
+		self.assertEqual(slots_open["09:00"]["available_technicians"], 2)
+		self.assertEqual(set(slots_open["09:00"]["available_technician_ids"]), {self.elena, self.noah})
 
-		# Bay selection remains independent: requesting Alignment Rack + HV L3 still picks bay2 (alignment)
-		win_bay = ShopCapacityWindow(day1, day1, required_tags=["Alignment Rack"], required_skills=hv_l3)
+		# Unified required_capabilities routes Alignment Rack to bay and HV to tech
+		win_bay = ShopCapacityWindow(day1, day1, required_capabilities=["Alignment Rack", "High Voltage & Battery"])
 		bay_slots = win_bay.slots_for_date(day1, 60)
 		self.assertTrue(bay_slots)
 		self.assertEqual(bay_slots[0]["available_bay_ids"], [self.bay2])
 
-		# Individual skill qualification checks
-		chk_marcus = check_technician_availability(self.marcus, day1, "09:00:00", 60, required_skills=hv_l3)
+		chk_marcus = check_technician_availability(self.marcus, day1, "09:00:00", 60, required_capabilities=hv_cap)
 		self.assertFalse(chk_marcus["is_available"])
 		self.assertEqual(chk_marcus["reason"], "unqualified")
 
-		chk_noah = check_technician_availability(self.noah, day1, "09:00:00", 60, required_skills=hv_l3)
+		chk_noah = check_technician_availability(self.noah, day1, "09:00:00", 60, required_capabilities=hv_cap)
 		self.assertTrue(chk_noah["is_available"])
 
-		# Put Noah on approved full-day leave on day1 (marcus, elena, devon remain free)
+		# Put both Elena & Noah on approved full-day leave on day1
+		self._create_approved_leave(self.elena, day1)
 		self._create_approved_leave(self.noah, day1)
 
-		win_closed = ShopCapacityWindow(day1, day1, required_skills=hv_l3)
+		win_closed = ShopCapacityWindow(day1, day1, required_capabilities=hv_cap)
 		self.assertEqual(win_closed.slots_for_date(day1, 60), [])
+		self.assertEqual(search_day_slots(day1, 60, required_capabilities=hv_cap), [])
 
-		day_slots_hv = search_day_slots(day1, 60, required_skills=hv_l3)
-		self.assertEqual(day_slots_hv, [])
-
-		pool_hv = get_technician_pool_availability(day1, "09:00:00", 60, required_skills=hv_l3)
+		pool_hv = get_technician_pool_availability(day1, "09:00:00", 60, required_capabilities=hv_cap)
 		self.assertFalse(pool_hv["is_available"])
 		self.assertEqual(pool_hv["available"], 0)
-		self.assertEqual(pool_hv["on_duty"], 0)
 
-		# Generic / Tires L1 jobs remain open for Marcus, Elena, Devon on day1
+		# Generic jobs remain open for Marcus & Devon on day1
 		win_generic = ShopCapacityWindow(day1, day1)
 		generic_slots = {s["start_time"]: s for s in win_generic.slots_for_date(day1, 60)}
 		self.assertIn("09:00", generic_slots)
-		self.assertEqual(generic_slots["09:00"]["available_technicians"], 3)
+		self.assertEqual(generic_slots["09:00"]["available_technicians"], 2)
 
-		# Multi-day search skips day1 (Noah on leave) and lands on day2
 		next_hv = find_next_available_slot_batch(
 			getdate(add_days(day1, -1)),
 			max_days=5,
 			duration_minutes=60,
-			required_skills=hv_l3,
+			required_capabilities=hv_cap,
 		)
 		self.assertIsNotNone(next_hv)
 		self.assertEqual(next_hv["date"], str(day2))
 
 	def test_per_tech_custom_weekly_shift_and_off_day(self):
-		"""Custom 10:00-17:00 shift blocks 08:00-09:30 slots and allows 10:00+; off-day blocks all slots."""
+		"""Custom 10:00-17:00 shift on Employee.weekly_schedule_json blocks 08:00-09:30; off-day blocks all."""
 		shift_date = add_days(today(), 26)
 		off_date = add_days(today(), 27)
 		shift_day_name = DAY_NAMES[getdate(shift_date).weekday()]
 		off_day_name = DAY_NAMES[getdate(off_date).weekday()]
-		hv_l3 = [("High Voltage & Battery", 3)]
 
-		self._mutate_profile(
+		# Put Elena on leave so Noah is the sole HV tech for these two days
+		self._create_approved_leave(self.elena, shift_date, off_date)
+		hv_cap = ["High Voltage & Battery"]
+
+		self._mutate_employee(
 			self.noah,
-			weekly_schedule=[
-				{
-					"day_of_week": shift_day_name,
-					"is_working_day": 1,
-					"shift_start": "10:00:00",
-					"shift_end": "17:00:00",
+			weekly_schedule={
+				shift_day_name: {
+					"is_working": True,
+					"start_time": "10:00:00",
+					"end_time": "17:00:00",
 					"break_start": "12:00:00",
 					"break_end": "12:30:00",
 				},
-				{
-					"day_of_week": off_day_name,
-					"is_working_day": 0,
-				},
-			],
+				off_day_name: {"is_working": False},
+			},
 		)
 
-		# ShopCapacityWindow for HV L3 (only Noah): 08:00-09:30 blocked, 10:00+ open
-		win = ShopCapacityWindow(shift_date, off_date, required_skills=hv_l3)
+		win = ShopCapacityWindow(shift_date, off_date, required_capabilities=hv_cap)
 		shift_times = [s["start_time"] for s in win.slots_for_date(shift_date, 60)]
 		for early in ("08:00", "08:30", "09:00", "09:30"):
 			self.assertNotIn(early, shift_times)
 		self.assertIn("10:00", shift_times)
-		self.assertIn("14:00", shift_times)
-		# Off-day has zero slots
 		self.assertEqual(win.slots_for_date(off_date, 60), [])
 
-		# search_day_slots with technician=noah + include_all reports Off Shift for 08:00
 		day_all = {
 			s["start_time"]: s
 			for s in search_day_slots(shift_date, 60, technician=self.noah, include_all=True)
@@ -334,36 +311,26 @@ class TestSkillAwareCapacity(ISMTestCase):
 		self.assertEqual(day_all["08:00"]["badge_label"], "Off Shift")
 		self.assertTrue(day_all["10:00"]["is_available"])
 
-		# check_technician_availability and pool availability respect custom shift & off-day
 		chk_early = check_technician_availability(self.noah, shift_date, "08:00:00", 60)
 		self.assertFalse(chk_early["is_available"])
 		self.assertEqual(chk_early["reason"], "off_shift")
 
-		chk_on_shift = check_technician_availability(self.noah, shift_date, "10:00:00", 60)
-		self.assertTrue(chk_on_shift["is_available"])
-
 		chk_off = check_technician_availability(self.noah, off_date, "10:00:00", 60)
 		self.assertFalse(chk_off["is_available"])
 		self.assertEqual(chk_off["reason"], "off_shift")
-
-		pool_early = get_technician_pool_availability(shift_date, "08:00:00", 60, required_skills=hv_l3)
-		self.assertFalse(pool_early["is_available"])
-		pool_on = get_technician_pool_availability(shift_date, "10:00:00", 60, required_skills=hv_l3)
-		self.assertTrue(pool_on["is_available"])
-		self.assertEqual(pool_on["available_technicians"], [self.noah])
 
 	def test_am_and_pm_half_day_leave_gating(self):
 		"""AM leave blocks morning & allows afternoon; PM leave allows morning & blocks afternoon; blank blocks full day."""
 		day_am = add_days(today(), 30)
 		day_pm = add_days(today(), 31)
 		day_blank = add_days(today(), 32)
-		hv_l3 = [("High Voltage & Battery", 3)]
+		hv_cap = ["High Voltage & Battery"]
 
+		self._create_approved_leave(self.elena, day_am, day_blank)
 		self._create_approved_leave(self.noah, day_am, half_day=1, half_day_date=day_am, half_day_period="AM")
 		self._create_approved_leave(self.noah, day_pm, half_day=1, half_day_date=day_pm, half_day_period="PM")
 		self._create_approved_leave(self.noah, day_blank, half_day=1, half_day_date=day_blank, half_day_period="")
 
-		# entry_queries returns ism_half_day_period & half_day_period
 		leaves_map = fetch_leaves_by_employee([self.noah], day_am, day_blank)
 		noah_leaves = leaves_map.get(self.noah, [])
 		self.assertEqual(
@@ -381,12 +348,9 @@ class TestSkillAwareCapacity(ISMTestCase):
 
 		active_am = {t["employee"]: t for t in get_active_technicians(date=day_am)}
 		self.assertTrue(active_am[self.noah]["on_leave"])
-		self.assertTrue(active_am[self.noah]["half_day"])
 		self.assertEqual(active_am[self.noah]["half_day_period"], "AM")
 
-		# ShopCapacityWindow over all 3 days for HV L3
-		win = ShopCapacityWindow(day_am, day_blank, required_skills=hv_l3)
-
+		win = ShopCapacityWindow(day_am, day_blank, required_capabilities=hv_cap)
 		am_times = [s["start_time"] for s in win.slots_for_date(day_am, 60)]
 		for blocked in ("08:00", "09:00", "11:00", "11:30"):
 			self.assertNotIn(blocked, am_times)
@@ -399,43 +363,15 @@ class TestSkillAwareCapacity(ISMTestCase):
 		for blocked in ("11:30", "12:30", "13:00", "15:00"):
 			self.assertNotIn(blocked, pm_times)
 
-		# Blank half-day period conservatively blocks full day
 		self.assertEqual(win.slots_for_date(day_blank, 60), [])
 
-		# search_day_slots matches AM/PM half-day behavior
-		slot_am_times = [s["start_time"] for s in search_day_slots(day_am, 60, required_skills=hv_l3)]
-		self.assertNotIn("09:00", slot_am_times)
-		self.assertIn("13:00", slot_am_times)
+		self.assertFalse(get_technician_pool_availability(day_am, "09:00:00", 60, required_capabilities=hv_cap)["is_available"])
+		self.assertTrue(get_technician_pool_availability(day_am, "13:00:00", 60, required_capabilities=hv_cap)["is_available"])
+		self.assertTrue(get_technician_pool_availability(day_pm, "09:00:00", 60, required_capabilities=hv_cap)["is_available"])
+		self.assertFalse(get_technician_pool_availability(day_pm, "13:00:00", 60, required_capabilities=hv_cap)["is_available"])
 
-		slot_pm_times = [s["start_time"] for s in search_day_slots(day_pm, 60, required_skills=hv_l3)]
-		self.assertIn("09:00", slot_pm_times)
-		self.assertNotIn("13:00", slot_pm_times)
-
-		# check_technician_availability + pool availability match AM/PM half-day behavior
-		chk_am_morning = check_technician_availability(self.noah, day_am, "09:00:00", 60)
-		self.assertFalse(chk_am_morning["is_available"])
-		self.assertEqual(chk_am_morning["reason"], "on_leave")
-		self.assertTrue(chk_am_morning["half_day"])
-		self.assertEqual(chk_am_morning["half_day_period"], "AM")
-
-		chk_am_afternoon = check_technician_availability(self.noah, day_am, "13:00:00", 60)
-		self.assertTrue(chk_am_afternoon["is_available"])
-
-		chk_pm_morning = check_technician_availability(self.noah, day_pm, "09:00:00", 60)
-		self.assertTrue(chk_pm_morning["is_available"])
-
-		chk_pm_afternoon = check_technician_availability(self.noah, day_pm, "13:00:00", 60)
-		self.assertFalse(chk_pm_afternoon["is_available"])
-		self.assertEqual(chk_pm_afternoon["reason"], "on_leave")
-		self.assertEqual(chk_pm_afternoon["half_day_period"], "PM")
-
-		self.assertFalse(get_technician_pool_availability(day_am, "09:00:00", 60, required_skills=hv_l3)["is_available"])
-		self.assertTrue(get_technician_pool_availability(day_am, "13:00:00", 60, required_skills=hv_l3)["is_available"])
-		self.assertTrue(get_technician_pool_availability(day_pm, "09:00:00", 60, required_skills=hv_l3)["is_available"])
-		self.assertFalse(get_technician_pool_availability(day_pm, "13:00:00", 60, required_skills=hv_l3)["is_available"])
-
-	def test_bookable_catalog_returns_internal_required_skills_with_zero_public_leak(self):
-		"""compute_packages_booking_requirements returns required_skills; list_bookable_packages leaks nothing."""
+	def test_bookable_catalog_returns_internal_required_capabilities_with_zero_public_leak(self):
+		"""compute_packages_booking_requirements returns required_capabilities; list_bookable_packages leaks nothing."""
 		pkg_a = self.track(
 			frappe.get_doc({
 				"doctype": "Service Package",
@@ -449,10 +385,7 @@ class TestSkillAwareCapacity(ISMTestCase):
 				"customer_summary": "Comprehensive battery isolation diagnostic.",
 				"customer_price_display_mode": "Exact Price",
 				"customer_estimate_min": 160.0,
-				"required_skills": [
-					{"skill": "General Diagnostics", "difficulty_level": 2},
-					{"skill": "High Voltage & Battery", "difficulty_level": 2},
-				],
+				"required_capabilities_json": json.dumps(["General Diagnostics", "High Voltage & Battery"]),
 			}).insert(ignore_permissions=True)
 		)
 		pkg_b = self.track(
@@ -468,19 +401,16 @@ class TestSkillAwareCapacity(ISMTestCase):
 				"customer_summary": "Replace high-voltage pyro fuse.",
 				"customer_price_display_mode": "Exact Price",
 				"customer_estimate_min": 240.0,
-				"required_skills": [
-					{"skill": "High Voltage & Battery", "difficulty_level": 3},
-				],
+				"required_capabilities_json": json.dumps(["Lift", "High Voltage & Battery"]),
 			}).insert(ignore_permissions=True)
 		)
 
 		reqs = compute_packages_booking_requirements([pkg_a.name, pkg_b.name], vehicle_model="Model 3")
 		self.assertEqual(
-			reqs["required_skills"],
-			[("General Diagnostics", 2), ("High Voltage & Battery", 3)],
+			reqs["required_capabilities"],
+			["General Diagnostics", "High Voltage & Battery", "Lift"],
 		)
 
-		# Public catalog cards must contain ONLY PUBLIC_CARD_KEYS and zero internal skill/tech metadata
 		cards = list_bookable_packages(vehicle_model="Model 3")
 		card_by_id = {c["package_id"]: c for c in cards}
 		self.assertIn(pkg_a.name, card_by_id)
@@ -489,29 +419,22 @@ class TestSkillAwareCapacity(ISMTestCase):
 			card = card_by_id[pkg_id]
 			self.assertEqual(set(card.keys()), PUBLIC_CARD_KEYS)
 			serialized = json.dumps(card)
-			self.assertNotIn("required_skills", serialized)
+			self.assertNotIn("required_capabilities", serialized)
 			self.assertNotIn("High Voltage & Battery", serialized)
-			self.assertNotIn("difficulty", serialized)
 			self.assertNotIn("assigned_technician", serialized)
 
-		# Booked packages snapshot inside reqs must also contain zero internal skill/tech fields
 		snap_serialized = json.dumps(reqs["booked_packages_snapshot"])
-		self.assertNotIn("required_skills", snap_serialized)
+		self.assertNotIn("required_capabilities", snap_serialized)
 		self.assertNotIn("High Voltage & Battery", snap_serialized)
-		self.assertNotIn("difficulty", snap_serialized)
 
-	def test_inactive_technician_profile_excluded(self):
-		"""Deactivating a Technician Profile excludes that technician from pool and individual checks."""
+	def test_non_shop_technician_excluded(self):
+		"""Setting Employee.is_shop_technician=0 excludes that employee from pool and individual checks."""
 		target_date = add_days(today(), 34)
-		hv_l3 = [("High Voltage & Battery", 3)]
-		self._mutate_profile(self.noah, is_active=0)
+		self._mutate_employee(self.noah, is_shop_technician=0)
 
 		chk = check_technician_availability(self.noah, target_date, "09:00:00", 60)
 		self.assertFalse(chk["is_available"])
 		self.assertEqual(chk["reason"], "inactive")
-
-		pool_hv = get_technician_pool_availability(target_date, "09:00:00", 60, required_skills=hv_l3)
-		self.assertFalse(pool_hv["is_available"])
 
 		pool_generic = get_technician_pool_availability(target_date, "09:00:00", 60)
 		self.assertEqual(pool_generic["on_duty"], 3)

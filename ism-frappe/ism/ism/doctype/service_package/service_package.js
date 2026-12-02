@@ -34,23 +34,6 @@ function update_generation_helper_text(frm) {
 	});
 }
 
-function apply_generation_entries_to_form(frm, entries) {
-	if (!Array.isArray(entries) || !entries.length) return;
-	frm.clear_table("generation_compatibility");
-	entries.forEach((entry) => {
-		const row = frm.add_child("generation_compatibility");
-		row.applicable_model = entry.applicable_model || frm.doc.applicable_model || "";
-		row.generation_name = entry.generation_name || "";
-		row.date_range = entry.date_range || "";
-		row.year_from = entry.year_from || null;
-		row.month_from = entry.month_from || null;
-		row.year_to = entry.year_to || null;
-		row.month_to = entry.month_to || null;
-		row.manual_base_url = entry.manual_base_url || "";
-	});
-	frm.refresh_field("generation_compatibility");
-}
-
 function recalculate_service_rate(frm) {
 	if (frm.doc.is_flat_rate) return;
 
@@ -122,12 +105,6 @@ frappe.ui.form.on("Service Package", {
 							"applicable_model",
 							models.length === 1 ? models[0] : "All Models"
 						);
-					}
-					if (chosen.length) {
-						apply_generation_entries_to_form(frm, chosen);
-					} else {
-						frm.clear_table("generation_compatibility");
-						frm.refresh_field("generation_compatibility");
 					}
 					dlg.hide();
 				},
@@ -205,25 +182,16 @@ frappe.ui.form.on("Service Package", {
 						if (d.applicable_generation) {
 							frm.set_value("applicable_generation", d.applicable_generation);
 						}
-						if (Array.isArray(d.generation_entries) && d.generation_entries.length) {
-							apply_generation_entries_to_form(frm, d.generation_entries);
-						}
 						if (Array.isArray(d.suggested_equipment_tags) && d.suggested_equipment_tags.length) {
-							const existingTags = new Set(
-								(frm.doc.equipment_tags || []).map((r) => r.equipment_tag).filter(Boolean)
-							);
-							let added = false;
-							d.suggested_equipment_tags.forEach((tag) => {
-								if (tag && !existingTags.has(tag)) {
-									const row = frm.add_child("equipment_tags");
-									row.equipment_tag = tag;
-									existingTags.add(tag);
-									added = true;
-								}
-							});
-							if (added) {
-								frm.refresh_field("equipment_tags");
+							let existingCaps = [];
+							try {
+								const parsed = JSON.parse(frm.doc.required_capabilities_json || "[]");
+								if (Array.isArray(parsed)) existingCaps = parsed;
+							} catch (e) {
+								existingCaps = [];
 							}
+							const merged = [...new Set([...existingCaps, ...d.suggested_equipment_tags.filter(Boolean)])].sort();
+							frm.set_value("required_capabilities_json", JSON.stringify(merged));
 						}
 						frm.set_value("tesla_manual_url", url);
 

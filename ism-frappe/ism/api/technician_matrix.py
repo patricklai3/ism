@@ -1,32 +1,32 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Whitelisted REST endpoints for the Technician Assignment & Scheduling Matrix."""
+"""Whitelisted REST endpoints for the Technician Capability & Shift Matrix."""
 
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, today
+from frappe.utils import cint, today
 
 from ism.api._validation import optional_str, require_int, require_str
-from ism.permissions import is_manager_or_advisor
+from ism.permissions import is_manager_or_advisor, require_manager_or_advisor
 from ism.scheduling.shifts import DAY_NAMES
 from ism.scheduling.skills import (
-	load_active_technician_employee_ids,
 	load_active_technician_profiles,
+	parse_capabilities,
+	parse_weekly_schedule,
+	record_capability as _record_capability_impl,
 )
 from ism.scheduling.time_utils import (
-	get_shop_settings,
 	normalize_date,
 	normalize_time,
 )
 
 _MATRIX_WRITE_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
-_VALID_SKILL_ROLES: tuple[str, ...] = ("Preferred", "Standard", "Backup")
 _VALID_DAYS_OF_WEEK: tuple[str, ...] = DAY_NAMES
 
 
@@ -37,13 +37,13 @@ def _assert_manager_or_advisor() -> None:
 		frappe.throw(_("Authentication is required."), frappe.PermissionError)
 	if not is_manager_or_advisor(user):
 		frappe.throw(
-			_("You do not have permission to access the Technician Assignment Matrix."),
+			_("You do not have permission to access the Technician Capability Matrix."),
 			frappe.PermissionError,
 		)
 
 
 def _assert_matrix_manager() -> None:
-	"""Allow Administrator, System Manager, or ISM Manager for matrix/policy mutations."""
+	"""Allow Administrator, System Manager, or ISM Manager for matrix mutations."""
 	user = (getattr(frappe.session, "user", None) or "").strip()
 	if not user or user == "Guest":
 		frappe.throw(_("Authentication is required."), frappe.PermissionError)
@@ -52,171 +52,107 @@ def _assert_matrix_manager() -> None:
 	roles = set(frappe.get_roles(user) or [])
 	if not (roles & _MATRIX_WRITE_ROLES):
 		frappe.throw(
-			_("Only ISM Manager or System Manager may modify the Technician Assignment Matrix or policy."),
+			_("Only ISM Manager or System Manager may modify the Technician Capability Matrix."),
 			frappe.PermissionError,
 		)
 
 
-def _fmt_time_or_none(val: Any) -> Optional[str]:
+def _fmt_time_or_none(val: Any) -> str | None:
 	if val is None or str(val).strip() == "":
 		return None
 	return normalize_time(val)
 
 
 def _format_weekly_schedule_rows(raw_schedule: Any) -> list[dict[str, Any]]:
-	"""Serialize weekly_schedule map or child rows in canonical Monday..Sunday order."""
-	by_day: dict[str, dict[str, Any]] = {}
-	if isinstance(raw_schedule, dict):
-		for day, row in raw_schedule.items():
-			if isinstance(row, dict):
-				by_day[str(day)] = row
-	elif isinstance(raw_schedule, (list, tuple)):
-		for row in raw_schedule:
-			day = getattr(row, "day_of_week", None) if not isinstance(row, dict) else row.get("day_of_week")
-			if day:
-				if isinstance(row, dict):
-					by_day[str(day)] = row
-				else:
-					by_day[str(day)] = {
-						"day_of_week": row.day_of_week,
-						"is_working_day": cint(getattr(row, "is_working_day", 1)),
-						"shift_start": getattr(row, "shift_start", None),
-						"shift_end": getattr(row, "shift_end", None),
-						"break_start": getattr(row, "break_start", None),
-						"break_end": getattr(row, "break_end", None),
-					}
-
+	"""Serialize weekly_schedule dict/list in canonical Monday..Sunday order."""
+	parsed = parse_weekly_schedule(raw_schedule)
 	ordered: list[dict[str, Any]] = []
 	for day in _VALID_DAYS_OF_WEEK:
-		row = by_day.get(day)
+		row = parsed.get(day)
 		if not row:
 			continue
+		is_working = bool(row.get("is_working", True))
 		ordered.append({
 			"day_of_week": day,
-			"is_working_day": 1 if cint(row.get("is_working_day", 1)) else 0,
-			"shift_start": _fmt_time_or_none(row.get("shift_start")),
-			"shift_end": _fmt_time_or_none(row.get("shift_end")),
-			"break_start": _fmt_time_or_none(row.get("break_start")),
-			"break_end": _fmt_time_or_none(row.get("break_end")),
+			"is_working": is_working,
+			"start_time": row.get("start_time"),
+			"end_time": row.get("end_time"),
+			"break_start": row.get("break_start"),
+			"break_end": row.get("break_end"),
 		})
 	return ordered
 
 
-def _serialize_profile_summary(doc: Any) -> dict[str, Any]:
-	raw_cap = getattr(doc, "daily_soft_cap_pct", None)
+def _serialize_employee_tech_summary(emp_id: str) -> dict[str, Any]:
+	"""Return strictly whitelisted non-PII technician fields from Employee."""
+	row = frappe.db.get_value(
+		"Employee",
+		emp_id,
+		["name", "employee_name", "is_shop_technician", "capabilities_json", "weekly_schedule_json"],
+		as_dict=True,
+	)
+	if not row:
+		frappe.throw(_("Employee '{0}' does not exist.").format(emp_id), frappe.DoesNotExistError)
+	caps = parse_capabilities(row.get("capabilities_json"))
+	weekly_dict = parse_weekly_schedule(row.get("weekly_schedule_json"))
 	return {
-		"employee": doc.employee,
-		"employee_name": doc.employee_name or doc.employee,
-		"profile_name": doc.name,
-		"is_active": 1 if cint(getattr(doc, "is_active", 1)) else 0,
-		"assignment_tier": max(1, cint(getattr(doc, "assignment_tier", 1) or 1)),
-		"target_load_weight": flt(getattr(doc, "target_load_weight", 1.0) or 1.0),
-		"daily_soft_cap_pct": flt(raw_cap) if raw_cap not in (None, "") else None,
-		"weekly_schedule": _format_weekly_schedule_rows(getattr(doc, "weekly_schedule", None) or []),
+		"employee": str(row["name"]),
+		"employee_name": str(row.get("employee_name") or row["name"]),
+		"is_shop_technician": 1 if cint(row.get("is_shop_technician")) else 0,
+		"is_active": 1 if cint(row.get("is_shop_technician")) else 0,
+		"capabilities": caps,
+		"weekly_schedule": _format_weekly_schedule_rows(weekly_dict),
+		"weekly_schedule_map": weekly_dict,
 	}
 
 
-def _parse_float_strict(value: Any, label: str) -> float:
-	if isinstance(value, bool):
-		frappe.throw(_("{0} must be a valid number.").format(label), frappe.ValidationError)
-	try:
-		return float(value)
-	except (TypeError, ValueError):
-		frappe.throw(_("{0} must be a valid number.").format(label), frappe.ValidationError)
-
-
-def _get_or_init_profile(emp_id: str) -> tuple[Any, bool]:
-	if not frappe.db.exists("Employee", emp_id):
-		frappe.throw(_("Employee '{0}' does not exist.").format(emp_id), frappe.DoesNotExistError)
-
-	if frappe.db.exists("Technician Profile", emp_id):
-		return frappe.get_doc("Technician Profile", emp_id), False
-
-	doc = frappe.get_doc({
-		"doctype": "Technician Profile",
-		"employee": emp_id,
-		"is_active": 1,
-		"assignment_tier": 1,
-		"target_load_weight": 1.0,
-	})
-	return doc, True
-
-
 @frappe.whitelist(methods=["GET"])
-def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
-	"""Return the Technician Skill & Shift Matrix (skills, technician profiles, competencies, weekly shifts)."""
+def get_assignment_matrix(target_date: str | None = None) -> dict[str, Any]:
+	"""Return the Binary Technician Capability & Shift Matrix (whitelisted non-PII Employee projection)."""
 	_assert_manager_or_advisor()
 
 	raw_date = optional_str(target_date, "target_date")
 	iso_date = normalize_date(raw_date) if raw_date else today()
-	shop = get_shop_settings()
 
-	skills_raw = (
+	capabilities_raw = (
 		frappe.get_all(
-			"Technician Skill",
-			filters={"is_active": 1},
-			fields=["name", "scarcity_weight", "description"],
+			"Shop Capability",
+			filters={"is_active": 1, "applies_to": ["in", ["Technician", "Both"]]},
+			fields=["name", "applies_to"],
 			order_by="name asc",
 			ignore_permissions=True,
 		)
-		if frappe.db.exists("DocType", "Technician Skill")
+		if frappe.db.exists("DocType", "Shop Capability")
 		else []
 	)
-	skills = [
+	capabilities = [
 		{
-			"name": row["name"],
-			"scarcity_weight": flt(row.get("scarcity_weight") or 1.0),
-			"description": row.get("description") or "",
+			"name": str(row["name"]),
+			"applies_to": str(row.get("applies_to") or "Both"),
 		}
-		for row in skills_raw
+		for row in capabilities_raw
 	]
 
-	emp_ids = load_active_technician_employee_ids(settings=shop)
-	emp_name_map: dict[str, str] = {}
-	if emp_ids and frappe.db.exists("DocType", "Employee"):
-		for row in frappe.get_all(
-			"Employee",
-			filters={"name": ["in", emp_ids]},
-			fields=["name", "employee_name"],
-			ignore_permissions=True,
-		):
-			emp_name_map[str(row["name"])] = str(row.get("employee_name") or row["name"])
-
-	profiles = load_active_technician_profiles(emp_ids) if emp_ids else {}
-
+	profiles = load_active_technician_profiles()
 	technicians: list[dict[str, Any]] = []
-	for emp_id in emp_ids:
-		profile = profiles.get(emp_id)
-		emp_name = (profile.get("employee_name") if profile else None) or emp_name_map.get(emp_id) or emp_id
-
-		cells: dict[str, dict[str, Any]] = {}
-		if profile:
-			for skill_name, comp in (profile.get("skills") or {}).items():
-				cells[skill_name] = {
-					"max_difficulty": cint(comp.get("max_difficulty") or 0),
-					"skill_role": str(comp.get("skill_role") or "Standard"),
-				}
-
-		weekly_schedule = _format_weekly_schedule_rows(profile.get("weekly_schedule") if profile else {})
-
+	for emp_id, profile in profiles.items():
+		caps = list(profile.get("capabilities") or [])
+		weekly_rows = _format_weekly_schedule_rows(profile.get("weekly_schedule") or {})
 		technicians.append({
 			"employee": emp_id,
-			"employee_name": emp_name,
-			"profile_name": profile["name"] if profile else None,
-			"is_active": cint(profile.get("is_active", 1)) if profile else 1,
-			"assignment_tier": cint(profile.get("assignment_tier") or 1) if profile else 1,
-			"target_load_weight": flt(profile.get("target_load_weight") or 1.0) if profile else 1.0,
-			"daily_soft_cap_pct": profile.get("daily_soft_cap_pct") if profile else None,
-			"cells": cells,
-			"weekly_schedule": weekly_schedule,
+			"employee_name": profile.get("employee_name") or emp_id,
+			"is_active": 1,
+			"capabilities": caps,
+			"cells": {cap: True for cap in caps},
+			"weekly_schedule": weekly_rows,
 		})
 
-	technicians.sort(key=lambda t: (int(t["assignment_tier"]), str(t["employee_name"]).lower(), str(t["employee"])))
+	technicians.sort(key=lambda t: (str(t["employee_name"]).lower(), str(t["employee"])))
 
 	return {
 		"ok": True,
 		"date": iso_date,
-		"skills": skills,
+		"capabilities": capabilities,
 		"technicians": technicians,
 	}
 
@@ -224,146 +160,161 @@ def get_assignment_matrix(target_date: Optional[str] = None) -> dict[str, Any]:
 @frappe.whitelist(methods=["POST"])
 def save_matrix_cell(
 	employee: str,
-	skill: str,
-	max_difficulty: int,
-	skill_role: str = "Standard",
+	capability: str,
+	enabled: int | bool = 1,
 ) -> dict[str, Any]:
-	"""Create or update a single (employee, skill) competency cell on Technician Profile."""
+	"""Toggle a single binary (employee, capability) cell on Employee.capabilities_json."""
 	_assert_matrix_manager()
 
 	emp_id = require_str(employee, "employee")
-	skill_name = require_str(skill, "skill")
-	if not frappe.db.exists("Technician Skill", skill_name):
-		frappe.throw(_("Technician Skill '{0}' does not exist.").format(skill_name), frappe.DoesNotExistError)
+	cap_name = require_str(capability, "capability")
+	if not frappe.db.exists("Employee", emp_id):
+		frappe.throw(_("Employee '{0}' does not exist.").format(emp_id), frappe.DoesNotExistError)
+	if not frappe.db.exists("Shop Capability", cap_name):
+		frappe.throw(_("Shop Capability '{0}' does not exist.").format(cap_name), frappe.DoesNotExistError)
 
-	diff = require_int(max_difficulty, "max_difficulty")
-	if diff not in (0, 1, 2, 3):
-		frappe.throw(
-			_("max_difficulty must be an integer between 0 and 3."),
-			frappe.ValidationError,
-		)
-
-	role = (optional_str(skill_role, "skill_role") or "Standard").strip()
-	if role not in _VALID_SKILL_ROLES:
-		frappe.throw(
-			_("Invalid skill_role '{0}'. Expected one of: {1}.").format(role, ", ".join(_VALID_SKILL_ROLES)),
-			frappe.ValidationError,
-		)
-
-	doc, is_new = _get_or_init_profile(emp_id)
-	updated_existing = False
-	for row in doc.skills or []:
-		if (row.skill or "").strip() == skill_name:
-			row.max_difficulty = diff
-			row.skill_role = role
-			updated_existing = True
-			break
-
-	if not updated_existing:
-		doc.append("skills", {"skill": skill_name, "max_difficulty": diff, "skill_role": role})
-
-	if is_new:
-		doc.insert(ignore_permissions=True)
+	if isinstance(enabled, bool):
+		enabled_bool = enabled
 	else:
-		doc.save(ignore_permissions=True)
+		enabled_int = require_int(enabled, "enabled")
+		if enabled_int not in (0, 1):
+			frappe.throw(_("enabled must be 0 or 1."), frappe.ValidationError)
+		enabled_bool = bool(enabled_int)
+
+	raw_caps = frappe.db.get_value("Employee", emp_id, "capabilities_json")
+	caps_set = set(parse_capabilities(raw_caps))
+	if enabled_bool:
+		caps_set.add(cap_name)
+	else:
+		caps_set.discard(cap_name)
+
+	sorted_caps = sorted(caps_set)
+	frappe.db.set_value("Employee", emp_id, "capabilities_json", json.dumps(sorted_caps))
 
 	return {
 		"ok": True,
 		"employee": emp_id,
-		"profile_name": doc.name,
-		"skill": skill_name,
-		"cell": {
-			"max_difficulty": diff,
-			"skill_role": role,
-		},
-		"profile": _serialize_profile_summary(doc),
+		"capability": cap_name,
+		"enabled": 1 if enabled_bool else 0,
+		"capabilities": sorted_caps,
+		"profile": _serialize_employee_tech_summary(emp_id),
 	}
 
 
 @frappe.whitelist(methods=["POST"])
 def update_technician_profile(
 	employee: str,
-	assignment_tier: Optional[int] = None,
-	target_load_weight: Optional[float] = None,
-	daily_soft_cap_pct: Optional[float] = None,
-	weekly_schedule: Optional[Any] = None,
+	weekly_schedule: Any | None = None,
+	capabilities: Any | None = None,
+	is_shop_technician: int | bool | None = None,
 ) -> dict[str, Any]:
-	"""Update a technician's assignment tier, load weight, daily soft cap, and/or weekly shift schedule."""
+	"""Update a shop technician Employee's weekly_schedule_json, capabilities_json, and/or is_shop_technician."""
 	_assert_matrix_manager()
 
 	emp_id = require_str(employee, "employee")
-	doc, is_new = _get_or_init_profile(emp_id)
+	if not frappe.db.exists("Employee", emp_id):
+		frappe.throw(_("Employee '{0}' does not exist.").format(emp_id), frappe.DoesNotExistError)
 
-	if assignment_tier is not None and str(assignment_tier).strip() != "":
-		tier = require_int(assignment_tier, "assignment_tier")
-		if tier < 1:
-			frappe.throw(_("assignment_tier must be 1 or greater."), frappe.ValidationError)
-		doc.assignment_tier = tier
+	updates: dict[str, Any] = {}
 
-	if target_load_weight is not None and str(target_load_weight).strip() != "":
-		weight = _parse_float_strict(target_load_weight, "target_load_weight")
-		if weight <= 0:
-			frappe.throw(_("target_load_weight must be greater than 0."), frappe.ValidationError)
-		doc.target_load_weight = weight
-
-	if daily_soft_cap_pct is not None:
-		raw_cap_str = str(daily_soft_cap_pct).strip()
-		if raw_cap_str == "" or raw_cap_str.lower() == "null":
-			doc.daily_soft_cap_pct = None
+	if is_shop_technician is not None and str(is_shop_technician).strip() != "":
+		if isinstance(is_shop_technician, bool):
+			updates["is_shop_technician"] = 1 if is_shop_technician else 0
 		else:
-			cap = _parse_float_strict(daily_soft_cap_pct, "daily_soft_cap_pct")
-			if cap < 0 or cap > 100:
-				frappe.throw(_("daily_soft_cap_pct must be between 0 and 100."), frappe.ValidationError)
-			doc.daily_soft_cap_pct = cap
+			val = require_int(is_shop_technician, "is_shop_technician")
+			if val not in (0, 1):
+				frappe.throw(_("is_shop_technician must be 0 or 1."), frappe.ValidationError)
+			updates["is_shop_technician"] = val
+
+	if capabilities is not None:
+		parsed_caps = parse_capabilities(capabilities)
+		updates["capabilities_json"] = json.dumps(parsed_caps)
 
 	if weekly_schedule is not None:
 		parsed_schedule = weekly_schedule
 		if isinstance(weekly_schedule, str):
 			text = weekly_schedule.strip()
 			if not text:
-				parsed_schedule = []
+				parsed_schedule = {}
 			else:
 				try:
 					parsed_schedule = json.loads(text)
 				except (TypeError, ValueError):
 					frappe.throw(_("weekly_schedule must be valid JSON."), frappe.ValidationError)
-		if not isinstance(parsed_schedule, list):
-			frappe.throw(_("weekly_schedule must be a list of day schedule objects."), frappe.ValidationError)
 
-		normalized_rows: list[dict[str, Any]] = []
-		for idx, item in enumerate(parsed_schedule, start=1):
-			if not isinstance(item, dict):
-				frappe.throw(
-					_("weekly_schedule entry #{0} must be an object.").format(idx),
-					frappe.ValidationError,
-				)
-			day = str(item.get("day_of_week") or "").strip()
-			if day not in _VALID_DAYS_OF_WEEK:
-				frappe.throw(
-					_("Invalid day_of_week '{0}' at weekly_schedule entry #{1}.").format(day, idx),
-					frappe.ValidationError,
-				)
-			is_working = 1 if cint(item.get("is_working_day", 1)) else 0
-			normalized_rows.append({
-				"day_of_week": day,
-				"is_working_day": is_working,
-				"shift_start": _fmt_time_or_none(item.get("shift_start")) if is_working else None,
-				"shift_end": _fmt_time_or_none(item.get("shift_end")) if is_working else None,
+		if not isinstance(parsed_schedule, (list, dict)):
+			frappe.throw(
+				_("weekly_schedule must be a list of day schedule objects or a weekday-keyed dict."),
+				frappe.ValidationError,
+			)
+
+		normalized_map: dict[str, dict[str, Any]] = {}
+		items_iter: list[tuple[str, dict[str, Any]]] = []
+		if isinstance(parsed_schedule, list):
+			for idx, item in enumerate(parsed_schedule, start=1):
+				if not isinstance(item, dict):
+					frappe.throw(
+						_("weekly_schedule entry #{0} must be an object.").format(idx),
+						frappe.ValidationError,
+					)
+				day = str(item.get("day_of_week") or item.get("day") or "").strip()
+				if day not in _VALID_DAYS_OF_WEEK:
+					frappe.throw(
+						_("Invalid day_of_week '{0}' at weekly_schedule entry #{1}.").format(day, idx),
+						frappe.ValidationError,
+					)
+				items_iter.append((day, item))
+		else:
+			for day_key, item in parsed_schedule.items():
+				day = str(day_key or "").strip()
+				if day not in _VALID_DAYS_OF_WEEK:
+					frappe.throw(
+						_("Invalid weekday '{0}' in weekly_schedule.").format(day),
+						frappe.ValidationError,
+					)
+				if not isinstance(item, dict):
+					frappe.throw(
+						_("weekly_schedule['{0}'] must be an object.").format(day),
+						frappe.ValidationError,
+					)
+				items_iter.append((day, item))
+
+		for day, item in items_iter:
+			raw_working = item.get("is_working") if "is_working" in item else item.get("is_working_day", 1)
+			is_working = bool(cint(raw_working))
+			raw_start = item.get("start_time") if item.get("start_time") not in (None, "") else item.get("shift_start")
+			raw_end = item.get("end_time") if item.get("end_time") not in (None, "") else item.get("shift_end")
+			normalized_map[day] = {
+				"is_working": is_working,
+				"start_time": _fmt_time_or_none(raw_start) if is_working else None,
+				"end_time": _fmt_time_or_none(raw_end) if is_working else None,
 				"break_start": _fmt_time_or_none(item.get("break_start")) if is_working else None,
 				"break_end": _fmt_time_or_none(item.get("break_end")) if is_working else None,
-			})
-		doc.set("weekly_schedule", normalized_rows)
+			}
+		updates["weekly_schedule_json"] = json.dumps(normalized_map)
 
-	if is_new:
-		doc.insert(ignore_permissions=True)
-	else:
-		doc.save(ignore_permissions=True)
+	if updates:
+		frappe.db.set_value("Employee", emp_id, updates)
 
 	return {
 		"ok": True,
 		"employee": emp_id,
-		"profile": _serialize_profile_summary(doc),
+		"profile": _serialize_employee_tech_summary(emp_id),
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def record_capability(
+	resource_type: str,
+	resource_name: str,
+	capability: str,
+) -> dict[str, Any]:
+	"""Idempotently record a binary Shop Capability on a Service Bay or shop technician Employee."""
+	require_manager_or_advisor(_("You do not have permission to record shop capabilities."))
+	res_type = require_str(resource_type, "resource_type")
+	res_name = require_str(resource_name, "resource_name")
+	cap_name = require_str(capability, "capability")
+	return _record_capability_impl(res_type, res_name, cap_name)
 
 
 @frappe.whitelist(methods=["POST"])

@@ -15,10 +15,9 @@ from frappe.utils import flt
 from ism.api.scheduling import get_available_bays
 from ism.api.technician_availability import get_technician_pool_availability
 from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
-from ism.scheduling.capacity import get_required_tags_for_packages
-from ism.scheduling.skills import get_required_skills_for_packages
+from ism.scheduling.skills import get_required_capabilities_for_packages, split_capabilities_by_target
 from ism.testing.builder import SimContext, _normalize_anchor_date
-from ism.testing.catalog import PACKAGE_EQUIPMENT_TAGS
+from ism.testing.catalog import PACKAGE_CAPABILITIES
 from ism.testing.manifest import SimManifest
 from ism.testing.profiles import (
 	_clear_rq_queues,
@@ -67,29 +66,19 @@ _SLOT_TIMES: tuple[str, ...] = (
 )
 
 
-def _required_tags_for_packages(packages: list[str], manifest: SimManifest | None = None) -> list[str]:
+def _required_capabilities_for_packages(packages: list[str], manifest: SimManifest | None = None) -> list[str]:
 	if manifest is not None:
 		pkg_names = [manifest.packages[p] for p in packages if p in manifest.packages]
 		if pkg_names:
-			derived = get_required_tags_for_packages(pkg_names)
+			derived = get_required_capabilities_for_packages(pkg_names)
 			if derived:
 				return derived
-	tags: list[str] = []
+	caps: list[str] = []
 	for pkg in packages:
-		for tag in PACKAGE_EQUIPMENT_TAGS.get(pkg, ()):
-			if tag not in tags:
-				tags.append(tag)
-	return tags
-
-
-def _required_skills_for_packages(
-	packages: list[str], manifest: SimManifest | None = None
-) -> list[tuple[str, int]]:
-	if manifest is not None:
-		pkg_names = [manifest.packages[p] for p in packages if p in manifest.packages]
-		if pkg_names:
-			return get_required_skills_for_packages(pkg_names)
-	return []
+		for cap in PACKAGE_CAPABILITIES.get(pkg, ()):
+			if cap not in caps:
+				caps.append(cap)
+	return caps
 
 
 def _snapshot_bay_states(manifest: SimManifest) -> dict[str, int]:
@@ -148,8 +137,8 @@ def _find_slot_and_conflict(
 	occupied_vehicle_slots: set[tuple[str, str]] | None = None,
 ) -> tuple[str | None, str | None, str | None, bool]:
 	"""Choose a valid bay/time slot on target_date and detect bay/tech/vehicle conflicts."""
-	req_tags = _required_tags_for_packages(packages, manifest=ctx.manifest)
-	req_skills = _required_skills_for_packages(packages, manifest=ctx.manifest)
+	req_caps = _required_capabilities_for_packages(packages, manifest=ctx.manifest)
+	bay_caps, tech_caps = split_capabilities_by_target(req_caps)
 	candidate_slots = list(_SLOT_TIMES)
 	rng.shuffle(candidate_slots)
 
@@ -166,13 +155,13 @@ def _find_slot_and_conflict(
 			date=target_date,
 			start_time=slot_time,
 			duration_minutes=60,
-			required_tags=req_tags,
+			required_tags=bay_caps,
 		)
 		pool = get_technician_pool_availability(
 			date=target_date,
 			start_time=slot_time,
 			duration_minutes=60,
-			required_skills=req_skills or None,
+			required_capabilities=tech_caps or None,
 		)
 		if avail_bays and pool.get("is_available"):
 			# Pick deterministically among currently free capable bays; note if first random slot was congested.

@@ -227,20 +227,22 @@ def get_time_calibration_inputs(
 				"group_label",
 				"manual_overlap_factor",
 				"calibrated_overlap_factor",
-				"effective_overlap_factor",
 			],
 			order_by="group_code asc",
 			limit_page_length=0,
 		)
 		for g in raw_groups:
+			manual = flt(g.get("manual_overlap_factor"))
+			calibrated = flt(g.get("calibrated_overlap_factor")) or ALPHA_CLAMP_MAX
+			effective = flt(manual, 3) if manual > 0 else flt(calibrated, 3)
 			overlap_groups_out.append(
 				{
 					"name": g["name"],
 					"group_code": g.get("group_code") or g["name"],
 					"group_label": g.get("group_label") or g["name"],
-					"manual_overlap_factor": flt(g.get("manual_overlap_factor")),
-					"calibrated_overlap_factor": flt(g.get("calibrated_overlap_factor")) or ALPHA_CLAMP_MAX,
-					"effective_overlap_factor": flt(g.get("effective_overlap_factor")) or ALPHA_CLAMP_MAX,
+					"manual_overlap_factor": manual,
+					"calibrated_overlap_factor": calibrated,
+					"effective_overlap_factor": effective,
 				}
 			)
 
@@ -625,10 +627,8 @@ def apply_time_calibration(
 			frappe.db.set_value(
 				"Service Overlap Group",
 				code,
-				{
-					"calibrated_overlap_factor": factor,
-					"effective_overlap_factor": effective,
-				},
+				"calibrated_overlap_factor",
+				factor,
 				update_modified=False,
 			)
 		else:
@@ -638,7 +638,6 @@ def apply_time_calibration(
 					"group_code": code,
 					"group_label": label,
 					"calibrated_overlap_factor": factor,
-					"effective_overlap_factor": factor,
 				}
 			)
 			try:
@@ -659,10 +658,8 @@ def apply_time_calibration(
 				frappe.db.set_value(
 					"Service Overlap Group",
 					code,
-					{
-						"calibrated_overlap_factor": factor,
-						"effective_overlap_factor": effective,
-					},
+					"calibrated_overlap_factor",
+					factor,
 					update_modified=False,
 				)
 			else:

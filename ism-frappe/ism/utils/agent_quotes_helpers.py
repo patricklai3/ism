@@ -144,21 +144,11 @@ def _resolve_service_package_name(
 		v_gen = getattr(vehicle_doc, "vehicle_generation", None) or (vehicle_doc.get("vehicle_generation") if isinstance(vehicle_doc, dict) else None)
 		v_month = getattr(vehicle_doc, "manufactured_month", None) or (vehicle_doc.get("manufactured_month") if isinstance(vehicle_doc, dict) else None)
 
-		pkg_names = [c["name"] for c in candidates]
-		compat_by_parent: dict[str, list[dict[str, Any]]] = {}
-		for crow in frappe.get_all(
-			"Service Package Generation",
-			filters={"parenttype": "Service Package", "parent": ["in", pkg_names]},
-			fields=["parent", "applicable_model", "generation_name", "year_from", "month_from", "year_to", "month_to"],
-		):
-			compat_by_parent.setdefault(crow["parent"], []).append(crow)
-
 		best_score = -1
 		best_name = None
 		for cand in candidates:
-			cand_with_compat = dict(cand, generation_compatibility=compat_by_parent.get(cand["name"], []))
 			if not is_package_eligible_for_vehicle(
-				cand_with_compat,
+				cand,
 				vehicle_model=v_model,
 				vehicle_year=cint(v_year) or None,
 				vehicle_generation=v_gen,

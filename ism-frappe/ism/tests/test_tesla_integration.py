@@ -225,19 +225,24 @@ class TestTeslaIntegration(ISMTestCase):
 		self.assertEqual(parsed_dom["is_mobile_capable"], 1)
 		self.assertEqual(parsed_dom["suggested_equipment_tags"], [])
 
-		# Ensure "Lift" Equipment Tag exists for manifest auto-tagging check
-		if not frappe.db.exists("Equipment Tag", "Lift"):
-			lift_tag = frappe.get_doc({"doctype": "Equipment Tag", "tag_name": "Lift"}).insert(ignore_permissions=True)
-			self.track(lift_tag)
+		# Ensure "Lift" Shop Capability exists for manifest auto-tagging check
+		if not frappe.db.exists("Shop Capability", "Lift"):
+			lift_cap = frappe.get_doc({
+				"doctype": "Shop Capability",
+				"capability_name": "Lift",
+				"applies_to": "Bay",
+				"is_active": 1,
+			}).insert(ignore_permissions=True)
+			self.track(lift_cap)
 
-		# Mobile-capable manifest leaves Service Package equipment_tags empty
+		# Mobile-capable manifest leaves Service Package required_capabilities_json empty
 		pkg_mobile = frappe.new_doc("Service Package")
 		pkg_mobile.package_name = f"{TEST_PREFIX}Test Mobile Service"
 		pkg_mobile.correction_code = "12201402"
 		pkg_mobile.tesla_manual_url = model_y_url
 		pkg_mobile.doc_guid = "GUID-2210D20F-E132-4806-8C20-E44630117D89"
 		pkg_mobile.validate()
-		self.assertEqual(pkg_mobile.get_equipment_tags(), [])
+		self.assertEqual(pkg_mobile.get_required_capabilities(), [])
 
 		# Non-mobile manifest auto-adds "Lift" on new Service Package, and preserves manual removal on subsequent save
 		non_mobile_url = "https://service.tesla.com/docs/Model3/ServiceManual/en-us/GUID-AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB.html"
@@ -257,19 +262,26 @@ class TestTeslaIntegration(ISMTestCase):
 			"doc_guid": "GUID-AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB",
 		}).insert(ignore_permissions=True)
 		self.track(pkg_lift)
-		self.assertEqual(pkg_lift.get_equipment_tags(), ["Lift"])
+		self.assertEqual(pkg_lift.get_required_capabilities(), ["Lift"])
 
 		# Manager removes "Lift" and re-saves: must stay empty
-		pkg_lift.equipment_tags = []
+		pkg_lift.required_capabilities_json = "[]"
 		pkg_lift.save(ignore_permissions=True)
 		pkg_lift.reload()
-		self.assertEqual(pkg_lift.get_equipment_tags(), [])
+		self.assertEqual(pkg_lift.get_required_capabilities(), [])
 		_MANIFEST_CACHE.clear()
 
 	def test_import_tesla_procedure_end_to_end(self):
-		if not frappe.db.exists("Equipment Tag", "Lift"):
-			lift_tag = frappe.get_doc({"doctype": "Equipment Tag", "tag_name": "Lift"}).insert(ignore_permissions=True)
-			self.track(lift_tag)
+		from ism.scheduling.skills import parse_capabilities
+
+		if not frappe.db.exists("Shop Capability", "Lift"):
+			lift_cap = frappe.get_doc({
+				"doctype": "Shop Capability",
+				"capability_name": "Lift",
+				"applies_to": "Bay",
+				"is_active": 1,
+			}).insert(ignore_permissions=True)
+			self.track(lift_cap)
 		cust = self.create_test_customer()
 		veh = self.create_test_vehicle(
 			vin="5YJ3E1EBXNF999999",
@@ -301,7 +313,7 @@ class TestTeslaIntegration(ISMTestCase):
 		self.assertEqual(res["status"], "success")
 		self.assertEqual(res["correction_code"], "00030700")
 		self.assertEqual(res["frt"], 0.90)
-		self.assertEqual(res["required_equipment_tags"], ["Lift"])
+		self.assertEqual(res["required_capabilities"], ["Lift"])
 
 		# Verify Service Package was created and properly populated
 		pkg_name = res["service_package"]
@@ -310,11 +322,11 @@ class TestTeslaIntegration(ISMTestCase):
 		self.assertEqual(pkg.correction_code, "00030700")
 		self.assertEqual(flt(pkg.frt), 0.90)
 		self.assertEqual(flt(pkg.standard_labor_hours), 0.90)
-		self.assertEqual(pkg.get_equipment_tags(), ["Lift"])
+		self.assertEqual(pkg.get_required_capabilities(), ["Lift"])
 		self.assertEqual(pkg.package_name, "Basic Vehicle Inspection (Inspection)")
 		self.assertFalse(pkg.package_name.startswith("00030700"))
 
-		# Verify Repair Order Service row and RO required_equipment_tags rollup
+		# Verify Repair Order Service row and RO required_capabilities_json rollup
 		ro.reload()
 		self.assertEqual(len(ro.services), 1)
 		srv = ro.services[0]
@@ -325,9 +337,9 @@ class TestTeslaIntegration(ISMTestCase):
 		self.assertEqual(srv.category, "INSPECTION AND SERVICE")
 		self.assertEqual(flt(srv.frt), 0.90)
 		self.assertEqual(flt(srv.labor_hours), 0.90)
-		self.assertEqual(srv.required_equipment_tags, "Lift")
+		self.assertEqual(parse_capabilities(srv.required_capabilities_json), ["Lift"])
 		self.assertEqual(srv.is_supplement, 0)
-		self.assertEqual(ro.required_equipment_tags, "Lift")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), ["Lift"])
 
 		default_rate = _get_default_labor_rate()
 		expected_labor_amt = flt(0.90 * default_rate, 2)
@@ -879,8 +891,8 @@ Parts: 1107681-00-A
 		pkg2 = frappe.get_doc("Service Package", r2["service_package"])
 		self.assertEqual(pkg1.applicable_generation, "Model 3 Jun 2017 - Dec 2023")
 		self.assertEqual(pkg2.applicable_generation, "Model 3 Jan 2024")
-		self.assertEqual([row.generation_name for row in pkg1.generation_compatibility], ["Model 3 Jun 2017 - Dec 2023"])
-		self.assertEqual([row.generation_name for row in pkg2.generation_compatibility], ["Model 3 Jan 2024"])
+		self.assertEqual([row["generation_name"] for row in pkg1.get_generation_entries()], ["Model 3 Jun 2017 - Dec 2023"])
+		self.assertEqual([row["generation_name"] for row in pkg2.get_generation_entries()], ["Model 3 Jan 2024"])
 
 		# 4. Link query filters compatible generation cleanly
 		rows_for_new = tesla_api.query_service_packages_for_vehicle(

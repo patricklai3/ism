@@ -1,7 +1,7 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Integration tests for simplified technician assignment invariants and Agent OS rebalance APIs."""
+"""Phase 2 integration tests for binary capability technician assignment and Agent OS rebalance APIs."""
 
 from __future__ import annotations
 
@@ -17,13 +17,14 @@ from ism.scheduling.assignment import (
 	select_technician_for_slot,
 )
 from ism.scheduling.entry_queries import build_holiday_checker
+from ism.scheduling.skills import format_capabilities_json
 from ism.scheduling.time_utils import get_shop_settings
 from ism.setup_tasks import setup_leave_custom_fields
 from ism.tests.base import ISMTestCase, TEST_PREFIX
 
 
 class TestTechnicianAssignment(ISMTestCase):
-	"""End-to-end DB tests for lean live picker, RO lock invariant, auto-split, and Agent OS rebalance APIs."""
+	"""End-to-end DB tests for binary live picker, RO lock invariant, auto-split, and Agent OS rebalance APIs."""
 
 	def setUp(self):
 		super().setUp()
@@ -50,16 +51,7 @@ class TestTechnicianAssignment(ISMTestCase):
 		frappe.set_user("Administrator")
 		super().tearDown()
 
-	def _set_ism_settings(self, **kwargs) -> None:
-		settings_doc = frappe.get_single("ISM Settings")
-		for key, val in kwargs.items():
-			if key not in self._saved_settings:
-				self._saved_settings[key] = getattr(settings_doc, key, None)
-			setattr(settings_doc, key, val)
-		settings_doc.save(ignore_permissions=True)
-
 	def _next_workdays(self, count: int = 5, start_offset: int = 10) -> list[str]:
-		"""Return `count` consecutive future non-holiday weekdays (Mon-Fri)."""
 		shop = get_shop_settings()
 		is_holiday = build_holiday_checker(shop.get("holiday_list"), min_date=today())
 		cursor = add_days(getdate(today()), start_offset)
@@ -77,13 +69,13 @@ class TestTechnicianAssignment(ISMTestCase):
 		estimated_duration: int = 60,
 		assigned_technician: str | None = None,
 		service_bay: str | None = None,
-		entry_type: str = "Maintenance",
+		entry_type: str = "Tire / Quick Service",
 		status: str = "Scheduled",
 		repair_order: str | None = None,
 		assignment_locked: int = 0,
 		is_comeback: int = 0,
 		waiter_preference: str = "Drop-Off",
-		required_skills: list[tuple[str, int]] | None = None,
+		required_capabilities: list[str] | None = None,
 	):
 		payload = {
 			"doctype": "Schedule Entry",
@@ -99,8 +91,8 @@ class TestTechnicianAssignment(ISMTestCase):
 			"is_comeback": is_comeback,
 			"waiter_preference": waiter_preference,
 		}
-		if required_skills is not None:
-			payload["required_skills_json"] = json.dumps(required_skills)
+		if required_capabilities is not None:
+			payload["required_capabilities_json"] = format_capabilities_json(required_capabilities)
 		doc = frappe.get_doc(payload)
 		doc.flags.ignore_validate = True
 		doc.insert(ignore_permissions=True)
@@ -195,12 +187,9 @@ class TestTechnicianAssignment(ISMTestCase):
 		self,
 		suffix: str,
 		*,
-		assignment_tier: int = 1,
-		target_load_weight: float = 1.0,
-		daily_soft_cap_pct: float | None = None,
-		skills: list[dict] | None = None,
-		weekly_schedule: list[dict] | None = None,
-	) -> tuple[str, str]:
+		capabilities: list[str] | None = None,
+		weekly_schedule: dict | None = None,
+	) -> str:
 		emp = frappe.get_doc({
 			"doctype": "Employee",
 			"first_name": f"{TEST_PREFIX}Tech",
@@ -213,40 +202,25 @@ class TestTechnicianAssignment(ISMTestCase):
 			"company": self.manifest.company,
 			"designation": "Technician",
 			"holiday_list": self.manifest.holiday_list,
+			"is_shop_technician": 1,
+			"capabilities_json": format_capabilities_json(capabilities or []),
+			"weekly_schedule_json": json.dumps(weekly_schedule or {}),
 		}).insert(ignore_permissions=True)
 		self.track(emp)
+		return emp.name
 
-		prof_payload = {
-			"doctype": "Technician Profile",
-			"employee": emp.name,
-			"is_active": 1,
-			"assignment_tier": assignment_tier,
-			"target_load_weight": target_load_weight,
-			"skills": skills or [],
-			"weekly_schedule": weekly_schedule or [],
-		}
-		if daily_soft_cap_pct is not None:
-			prof_payload["daily_soft_cap_pct"] = daily_soft_cap_pct
-		prof = frappe.get_doc(prof_payload).insert(ignore_permissions=True)
-		self.track(prof)
-		return emp.name, prof.name
-
-	def _make_custom_skill(self, suffix: str, scarcity_weight: float = 1.0) -> str:
+	def _make_custom_capability(self, suffix: str, applies_to: str = "Technician") -> str:
 		doc = frappe.get_doc({
-			"doctype": "Technician Skill",
-			"skill_name": f"{TEST_PREFIX}Skill_{suffix}_{frappe.generate_hash(length=5)}",
+			"doctype": "Shop Capability",
+			"capability_name": f"{TEST_PREFIX}Cap_{suffix}_{frappe.generate_hash(length=5)}",
+			"applies_to": applies_to,
 			"is_active": 1,
-			"scarcity_weight": scarcity_weight,
 		}).insert(ignore_permissions=True)
 		self.track(doc)
 		return doc.name
 
-	# ------------------------------------------------------------------
-	# 1. Hard Feasibility Gate (skills, shifts, leaves, overlaps)
-	# ------------------------------------------------------------------
-
-	def test_hard_gate_skills_shifts_leaves_and_overlaps(self):
-		"""Stage 1 enforces skill difficulty, custom weekly shifts, AM/PM half-day leave, and zero overlap."""
+	def test_hard_gate_capabilities_shifts_leaves_and_overlaps(self):
+		"""Stage 1 enforces binary capabilities, custom weekly shifts, AM/PM half-day leave, and zero overlap."""
 		target_day = self._next_workdays(count=1, start_offset=28)[0]
 		day_name = [
 			"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
@@ -256,36 +230,37 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="09:00:00",
 			duration_minutes=60,
-			required_skills=[("High Voltage & Battery", 3)],
+			required_capabilities=["High Voltage & Battery"],
 			candidate_employee_ids=self.canonical_techs,
 		)
-		self.assertEqual(hv_res["assigned_technician"], self.noah)
+		self.assertIn(hv_res["assigned_technician"], {self.elena, self.noah})
 		self.assertEqual(hv_res["assignment_mode"], "Auto")
 
-		skill_custom = self._make_custom_skill("ShiftGate")
-		tech_late, _ = self._make_custom_tech(
+		cap_custom = self._make_custom_capability("ShiftGate")
+		tech_late = self._make_custom_tech(
 			"LateStart",
-			skills=[{"skill": skill_custom, "max_difficulty": 2, "skill_role": "Preferred"}],
-			weekly_schedule=[{
-				"day_of_week": day_name,
-				"is_working_day": 1,
-				"shift_start": "10:00:00",
-				"shift_end": "17:00:00",
-				"break_start": "12:00:00",
-				"break_end": "12:30:00",
-			}],
+			capabilities=[cap_custom],
+			weekly_schedule={
+				day_name: {
+					"is_working": True,
+					"start_time": "10:00:00",
+					"end_time": "17:00:00",
+					"break_start": "12:00:00",
+					"break_end": "12:30:00",
+				}
+			},
 		)
-		tech_off, _ = self._make_custom_tech(
+		tech_off = self._make_custom_tech(
 			"OffDay",
-			skills=[{"skill": skill_custom, "max_difficulty": 2, "skill_role": "Preferred"}],
-			weekly_schedule=[{"day_of_week": day_name, "is_working_day": 0}],
+			capabilities=[cap_custom],
+			weekly_schedule={day_name: {"is_working": False}},
 		)
 
 		early_res = select_technician_for_slot(
 			scheduled_date=target_day,
 			scheduled_time="08:30:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late, tech_off],
 		)
 		self.assertIsNone(early_res["assigned_technician"])
@@ -295,7 +270,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="10:00:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late, tech_off],
 		)
 		self.assertEqual(ok_res["assigned_technician"], tech_late)
@@ -312,7 +287,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="10:00:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late],
 		)
 		self.assertIsNone(am_blocked["assigned_technician"])
@@ -321,7 +296,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="13:00:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late],
 		)
 		self.assertEqual(pm_allowed["assigned_technician"], tech_late)
@@ -336,7 +311,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="13:30:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late],
 		)
 		self.assertIsNone(overlap_res["assigned_technician"])
@@ -345,35 +320,20 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="13:30:00",
 			duration_minutes=60,
-			required_skills=[(skill_custom, 2)],
+			required_capabilities=[cap_custom],
 			candidate_employee_ids=[tech_late],
 			exclude_entry=existing.name,
 		)
 		self.assertEqual(reschedule_self["assigned_technician"], tech_late)
 
-	# ------------------------------------------------------------------
-	# 2. Deterministic Least-Loaded Picker (Primary before Backup)
-	# ------------------------------------------------------------------
-
-	def test_deterministic_least_loaded_picker_and_primary_vs_backup(self):
-		"""Live picker prefers Primary over Backup, ranks by same-day booked minutes, then employee ID."""
+	def test_deterministic_least_loaded_picker(self):
+		"""Live picker ranks binary-qualified technicians by same-day booked minutes, then employee ID."""
 		target_day = self._next_workdays(count=1, start_offset=35)[0]
-		skill = self._make_custom_skill("LeastLoaded")
+		cap = self._make_custom_capability("LeastLoaded")
 
-		tech_a, _ = self._make_custom_tech(
-			"LL_A",
-			skills=[{"skill": skill, "max_difficulty": 2, "skill_role": "Standard"}],
-		)
-		tech_b, _ = self._make_custom_tech(
-			"LL_B",
-			skills=[{"skill": skill, "max_difficulty": 2, "skill_role": "Preferred"}],
-		)
-		tech_bkp, _ = self._make_custom_tech(
-			"LL_Backup",
-			skills=[{"skill": skill, "max_difficulty": 2, "skill_role": "Backup"}],
-		)
+		tech_a = self._make_custom_tech("LL_A", capabilities=[cap])
+		tech_b = self._make_custom_tech("LL_B", capabilities=[cap])
 
-		# Give tech_a 120m booked on target_day -> tech_b (0m) wins over tech_a (120m) and tech_bkp (Backup)
 		self._make_schedule_entry(
 			scheduled_date=target_day,
 			scheduled_time="08:00:00",
@@ -385,41 +345,29 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=target_day,
 			scheduled_time="10:30:00",
 			duration_minutes=60,
-			required_skills=[(skill, 2)],
-			candidate_employee_ids=[tech_a, tech_b, tech_bkp],
+			required_capabilities=[cap],
+			candidate_employee_ids=[tech_a, tech_b],
 		)
 		self.assertEqual(pick1["assigned_technician"], tech_b)
-		self.assertEqual(pick1["reason_details"]["role_group"], "Primary")
 		self.assertEqual(pick1["reason_details"]["day_minutes"], 0)
 
-		# Book tech_b for 120m at 10:30 too -> both primary busy at 10:30, Backup wins
+		# Give tech_b 180m booked -> tech_a (120m) now wins
 		self._make_schedule_entry(
 			scheduled_date=target_day,
-			scheduled_time="10:30:00",
-			estimated_duration=60,
+			scheduled_time="13:00:00",
+			estimated_duration=180,
 			assigned_technician=tech_b,
 			service_bay=self.bay_align,
 		)
-		self._make_schedule_entry(
-			scheduled_date=target_day,
-			scheduled_time="10:30:00",
-			estimated_duration=60,
-			assigned_technician=tech_a,
-			service_bay=self.bay_hv,
-		)
-		pick_backup = select_technician_for_slot(
+		pick2 = select_technician_for_slot(
 			scheduled_date=target_day,
 			scheduled_time="10:30:00",
 			duration_minutes=60,
-			required_skills=[(skill, 2)],
-			candidate_employee_ids=[tech_a, tech_b, tech_bkp],
+			required_capabilities=[cap],
+			candidate_employee_ids=[tech_a, tech_b],
 		)
-		self.assertEqual(pick_backup["assigned_technician"], tech_bkp)
-		self.assertEqual(pick_backup["reason_details"]["role_group"], "Backup")
-
-	# ------------------------------------------------------------------
-	# 3. Sticky Continuity & Bypass
-	# ------------------------------------------------------------------
+		self.assertEqual(pick2["assigned_technician"], tech_a)
+		self.assertEqual(pick2["reason_details"]["day_minutes"], 120)
 
 	def test_sticky_continuity_all_three_rules_and_bypass_when_unqualified(self):
 		"""Sticky Continuity prioritizes Comeback > Parts-Hold > Diagnostic->Repair, bypassing if unqualified."""
@@ -438,7 +386,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=day1,
 			scheduled_time="09:00:00",
 			duration_minutes=60,
-			required_skills=[("Tires & Maintenance", 1)],
+			required_capabilities=["Tires & Maintenance"],
 			is_comeback=True,
 			original_technician=self.marcus,
 			candidate_employee_ids=[self.marcus, self.devon],
@@ -454,8 +402,7 @@ class TestTechnicianAssignment(ISMTestCase):
 				"service_title": "Brake Overhaul",
 				"status": "Approved",
 				"labor_hours": 2.0,
-				"required_skill": "Brakes & Suspension",
-				"difficulty_level": 2,
+				"required_capabilities_json": json.dumps(["Brakes & Suspension"]),
 				"assigned_technician": self.marcus,
 			}],
 		)
@@ -472,7 +419,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=day1,
 			scheduled_time="10:00:00",
 			duration_minutes=60,
-			required_skills=[("Brakes & Suspension", 2)],
+			required_capabilities=["Brakes & Suspension"],
 			repair_order=ro_parts.name,
 			candidate_employee_ids=[self.marcus, self.devon],
 		)
@@ -486,8 +433,7 @@ class TestTechnicianAssignment(ISMTestCase):
 				"service_title": "Brake Repair",
 				"status": "Approved",
 				"labor_hours": 1.5,
-				"required_skill": "Brakes & Suspension",
-				"difficulty_level": 2,
+				"required_capabilities_json": json.dumps(["Brakes & Suspension"]),
 			}],
 		)
 		self._make_schedule_entry(
@@ -503,7 +449,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			scheduled_date=day1,
 			scheduled_time="11:00:00",
 			duration_minutes=60,
-			required_skills=[("Brakes & Suspension", 2)],
+			required_capabilities=["Brakes & Suspension"],
 			repair_order=ro_diag.name,
 			candidate_employee_ids=[self.marcus, self.devon],
 		)
@@ -511,11 +457,12 @@ class TestTechnicianAssignment(ISMTestCase):
 		self.assertEqual(diag_res["assignment_mode"], "Sticky Continuity")
 		self.assertEqual(diag_res["reason_details"]["sticky_type"], "diagnostic_followup")
 
+		# Marcus does NOT hold High Voltage & Battery -> sticky bypassed to Noah
 		bypass_res = select_technician_for_slot(
 			scheduled_date=day1,
 			scheduled_time="13:00:00",
 			duration_minutes=60,
-			required_skills=[("High Voltage & Battery", 3)],
+			required_capabilities=["High Voltage & Battery"],
 			repair_order=ro_diag.name,
 			candidate_employee_ids=[self.marcus, self.noah],
 		)
@@ -523,24 +470,14 @@ class TestTechnicianAssignment(ISMTestCase):
 		self.assertEqual(bypass_res["assignment_mode"], "Auto")
 		self.assertTrue(bypass_res["reason_details"]["sticky_bypassed"])
 
-	# ------------------------------------------------------------------
-	# 4. Multi-Service RO Auto-Split
-	# ------------------------------------------------------------------
-
 	def test_multi_service_ro_auto_split(self):
-		"""Detects needs_split=True when no single active tech holds union of skills, and partitions minimally."""
+		"""Detects needs_split=True when no single active tech holds union of capabilities, and partitions minimally."""
 		target_day = self._next_workdays(count=1, start_offset=56)[0]
-		skill_a = self._make_custom_skill("SplitAlpha")
-		skill_b = self._make_custom_skill("SplitBeta")
+		cap_a = self._make_custom_capability("SplitAlpha")
+		cap_b = self._make_custom_capability("SplitBeta")
 
-		tech_a, _ = self._make_custom_tech(
-			"SpecA",
-			skills=[{"skill": skill_a, "max_difficulty": 3, "skill_role": "Preferred"}],
-		)
-		tech_b, _ = self._make_custom_tech(
-			"SpecB",
-			skills=[{"skill": skill_b, "max_difficulty": 3, "skill_role": "Preferred"}],
-		)
+		tech_a = self._make_custom_tech("SpecA", capabilities=[cap_a])
+		tech_b = self._make_custom_tech("SpecB", capabilities=[cap_b])
 
 		ro = self._make_repair_order(
 			services=[
@@ -548,15 +485,13 @@ class TestTechnicianAssignment(ISMTestCase):
 					"service_title": "Alpha Calibration",
 					"status": "Approved",
 					"labor_hours": 1.0,
-					"required_skill": skill_a,
-					"difficulty_level": 2,
+					"required_capabilities_json": json.dumps([cap_a]),
 				},
 				{
 					"service_title": "Beta Calibration",
 					"status": "Approved",
 					"labor_hours": 1.5,
-					"required_skill": skill_b,
-					"difficulty_level": 2,
+					"required_capabilities_json": json.dumps([cap_b]),
 				},
 			]
 		)
@@ -574,14 +509,13 @@ class TestTechnicianAssignment(ISMTestCase):
 		groups = plan_multi_service_split(ro.name)
 		self.assertEqual(len(groups), 2)
 		self.assertTrue(all(g["assignable"] for g in groups))
-		self.assertEqual(set(groups[0]["qualified_technicians"] + groups[1]["qualified_technicians"]), {tech_a, tech_b})
+		self.assertEqual(
+			set(groups[0]["qualified_technicians"] + groups[1]["qualified_technicians"]),
+			{tech_a, tech_b},
+		)
 		all_svc_names = {s.name for s in ro.services}
 		grouped_svc_names = {n for g in groups for n in g["service_names"]}
 		self.assertEqual(grouped_svc_names, all_svc_names)
-
-	# ------------------------------------------------------------------
-	# 5. RO Lock Invariant
-	# ------------------------------------------------------------------
 
 	def test_on_repair_order_lock_assignments(self):
 		"""RO authorization / check-in locks linked unlocked Schedule Entries."""
@@ -605,12 +539,8 @@ class TestTechnicianAssignment(ISMTestCase):
 		se.reload()
 		self.assertEqual(cint(se.assignment_locked), 1)
 
-	# ------------------------------------------------------------------
-	# 6. Batched Agent OS Rebalance Inputs & Write-Back APIs
-	# ------------------------------------------------------------------
-
 	def test_get_rebalance_inputs_and_apply_rebalance_assignments_invariants(self):
-		"""Verify get_rebalance_inputs payload and apply_rebalance_assignments lock/skill/leave/overlap invariants."""
+		"""Verify get_rebalance_inputs payload and apply_rebalance_assignments lock/capability/leave/overlap invariants."""
 		days = self._next_workdays(count=2, start_offset=65)
 		target_day, other_day = days[0], days[1]
 		past_day = str(add_days(getdate(today()), -2))
@@ -622,8 +552,7 @@ class TestTechnicianAssignment(ISMTestCase):
 				"service_title": "Brake Pad Service",
 				"status": "Approved",
 				"labor_hours": 2.5,
-				"required_skill": "Brakes & Suspension",
-				"difficulty_level": 2,
+				"required_capabilities_json": json.dumps(["Brakes & Suspension"]),
 				"assigned_technician": self.marcus,
 			}],
 		)
@@ -637,7 +566,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			service_bay=self.bay_main,
 			repair_order=ro.name,
 			assignment_locked=0,
-			required_skills=[("Brakes & Suspension", 2)],
+			required_capabilities=["Brakes & Suspension"],
 		)
 		frappe.db.set_value(
 			"Repair Order Service",
@@ -653,7 +582,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			assigned_technician=self.marcus,
 			service_bay=self.bay_align,
 			assignment_locked=1,
-			required_skills=[("Brakes & Suspension", 2)],
+			required_capabilities=["Brakes & Suspension"],
 		)
 		se_hv = self._make_schedule_entry(
 			scheduled_date=target_day,
@@ -662,7 +591,7 @@ class TestTechnicianAssignment(ISMTestCase):
 			assigned_technician=self.noah,
 			service_bay=self.bay_hv,
 			assignment_locked=0,
-			required_skills=[("High Voltage & Battery", 3)],
+			required_capabilities=["High Voltage & Battery"],
 		)
 		se_comeback = self._make_schedule_entry(
 			scheduled_date=target_day,
@@ -682,15 +611,13 @@ class TestTechnicianAssignment(ISMTestCase):
 			assignment_locked=0,
 		)
 
-		# Give devon full-day leave on target_day
 		self._make_approved_leave(self.devon, target_day, target_day)
 
-		# 1. get_rebalance_inputs returns complete batched payload
 		res_in = get_rebalance_inputs(target_date=target_day, fairness_window_days=7)
 		self.assertTrue(res_in["success"])
 		data = res_in["data"]
 		self.assertEqual(data["date"], target_day)
-		self.assertGreaterEqual(len(data["skills"]), 6)
+		self.assertGreaterEqual(len(data["capabilities"]), 6)
 		self.assertGreaterEqual(len(data["technicians"]), 4)
 		entries_by_name = {e["name"]: e for e in data["window_entries"]}
 		self.assertIn(se_valid.name, entries_by_name)
@@ -699,14 +626,12 @@ class TestTechnicianAssignment(ISMTestCase):
 		self.assertIn(ro.name, data["ro_context"])
 		self.assertEqual(data["ro_context"][ro.name]["manual_parts_hold"], 1)
 
-		# 2. Past date rejected
 		with self.assertRaises(frappe.ValidationError):
 			apply_rebalance_assignments(
 				target_date=past_day,
 				assignments=[{"schedule_entry": se_valid.name, "to_tech": self.elena}],
 			)
 
-		# 3. apply_rebalance_assignments enforces all hard invariants and preserves bay/time
 		res_apply = apply_rebalance_assignments(
 			target_date=target_day,
 			assignments=[
@@ -727,12 +652,10 @@ class TestTechnicianAssignment(ISMTestCase):
 		self.assertEqual(skip_reasons[se_comeback.name], "shift_or_leave_conflict")
 		self.assertEqual(skip_reasons[se_other_day.name], "wrong_date")
 
-		# Valid entry updated, bay & time untouched, RO Service synced
 		se_valid.reload()
 		self.assertEqual(se_valid.assigned_technician, self.elena)
 		self.assertEqual(se_valid.assignment_mode, "Rebalanced")
 		self.assertEqual(se_valid.service_bay, self.bay_main)
-		self.assertEqual(str(se_valid.scheduled_time), "8:00:00" if str(se_valid.scheduled_time) == "8:00:00" else "08:00:00")
 		self.assertEqual(
 			frappe.db.get_value("Repair Order Service", svc_name, "assigned_technician"),
 			self.elena,

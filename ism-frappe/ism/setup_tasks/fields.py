@@ -168,25 +168,45 @@ def setup_leave_custom_fields(force_update=False):
 	_ensure_custom_fields_present({"Leave Application": fields}, force_update=force_update)
 
 
+def setup_employee_technician_custom_fields(force_update=False):
+	"""Ensure shop technician capability and weekly shift custom fields exist on Employee."""
+	if not frappe.db.exists("DocType", "Employee"):
+		return
+	fields = [
+		{
+			"fieldname": "is_shop_technician",
+			"label": "Is Shop Technician",
+			"fieldtype": "Check",
+			"default": "0",
+			"insert_after": "designation",
+			"in_standard_filter": 1,
+		},
+		{
+			"fieldname": "capabilities_json",
+			"label": "Shop Capabilities (JSON)",
+			"fieldtype": "JSON",
+			"insert_after": "is_shop_technician",
+			"depends_on": "eval:doc.is_shop_technician",
+			"description": "JSON list of Shop Capability names for this technician.",
+		},
+		{
+			"fieldname": "weekly_schedule_json",
+			"label": "Weekly Shift Schedule (JSON)",
+			"fieldtype": "JSON",
+			"insert_after": "capabilities_json",
+			"depends_on": "eval:doc.is_shop_technician",
+			"description": "JSON dict keyed by weekday ('Monday'..'Sunday') with {is_working, start_time, end_time, break_start, break_end}.",
+		},
+	]
+	_ensure_custom_fields_present({"Employee": fields}, force_update=force_update)
+
+
 def backfill_service_package_models():
-	"""Backfill applicable_model, applicable_generation, and generation_compatibility rows."""
-	from ism.utils.tesla_manual import parse_tesla_manual_url, resolve_generation_entries
+	"""Backfill applicable_model and applicable_generation on existing Service Package records."""
+	from ism.utils.tesla_manual import parse_tesla_manual_url
 
 	if not frappe.db.has_column("Service Package", "applicable_model"):
 		return 0
-
-	has_compat_table = frappe.db.exists("DocType", "Service Package Generation") and frappe.db.table_exists(
-		"Service Package Generation"
-	)
-	existing_compat_parents = set()
-	if has_compat_table:
-		existing_compat_parents = set(
-			frappe.get_all(
-				"Service Package Generation",
-				filters={"parenttype": "Service Package"},
-				pluck="parent",
-			)
-		)
 
 	count = 0
 	packages = frappe.get_all(
@@ -215,29 +235,6 @@ def backfill_service_package_models():
 		if updates:
 			frappe.db.set_value("Service Package", p.name, updates, update_modified=False)
 			count += 1
-
-		if has_compat_table and p.name not in existing_compat_parents and (new_gen or p.tesla_manual_url):
-			entries = resolve_generation_entries(new_gen, model=new_model, manual_url=p.tesla_manual_url)
-			for idx, entry in enumerate(entries, start=1):
-				frappe.get_doc(
-					{
-						"doctype": "Service Package Generation",
-						"parent": p.name,
-						"parenttype": "Service Package",
-						"parentfield": "generation_compatibility",
-						"idx": idx,
-						"applicable_model": entry["applicable_model"],
-						"generation_name": entry["generation_name"],
-						"date_range": entry.get("date_range") or "",
-						"year_from": entry.get("year_from"),
-						"month_from": entry.get("month_from"),
-						"year_to": entry.get("year_to"),
-						"month_to": entry.get("month_to"),
-						"manual_base_url": entry.get("manual_base_url") or "",
-					}
-				).db_insert()
-			if entries and not updates:
-				count += 1
 
 	if frappe.db.has_column("Repair Order Service", "applicable_model"):
 		frappe.db.sql(

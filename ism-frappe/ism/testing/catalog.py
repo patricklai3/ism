@@ -12,7 +12,9 @@ from typing import Any, Optional
 import frappe
 
 from ism.ism.doctype.repair_vehicle.vin_decoder import compute_vin_check_digit, decode_tesla_vin
-from ism.setup_tasks import seed_schedule_entry_types, seed_technician_skills
+from ism.scheduling.entry_types import STANDARD_SCHEDULE_ENTRY_TYPES
+from ism.scheduling.skills import format_capabilities_json, parse_capabilities
+from ism.setup_tasks import seed_shop_capabilities, setup_employee_technician_custom_fields
 from ism.testing.manifest import SimManifest
 
 CATALOG_SEED = 20260101
@@ -166,64 +168,45 @@ _EMPLOYEES: tuple[dict[str, Any], ...] = (
 	},
 )
 
-_TECHNICIAN_PROFILE_SPECS: dict[str, dict[str, Any]] = {
-	"marcus": {
-		"assignment_tier": 1,
-		"target_load_weight": 1.0,
-		"skills": (
-			("Tires & Maintenance", 3, "Preferred"),
-			("Brakes & Suspension", 3, "Preferred"),
-			("Alignment", 2, "Standard"),
-			("General Diagnostics", 2, "Standard"),
-			("High Voltage & Battery", 0, "Standard"),
-			("Drive Unit & Thermal", 1, "Backup"),
-		),
-	},
-	"elena": {
-		"assignment_tier": 1,
-		"target_load_weight": 1.0,
-		"skills": (
-			("Tires & Maintenance", 2, "Standard"),
-			("Brakes & Suspension", 3, "Preferred"),
-			("Alignment", 3, "Preferred"),
-			("General Diagnostics", 2, "Preferred"),
-			("High Voltage & Battery", 2, "Standard"),
-			("Drive Unit & Thermal", 2, "Standard"),
-		),
-	},
-	"devon": {
-		"assignment_tier": 1,
-		"target_load_weight": 1.0,
-		"skills": (
-			("Tires & Maintenance", 2, "Preferred"),
-			("Brakes & Suspension", 2, "Standard"),
-			("Alignment", 1, "Standard"),
-			("General Diagnostics", 1, "Backup"),
-			("High Voltage & Battery", 0, "Standard"),
-			("Drive Unit & Thermal", 0, "Standard"),
-		),
-	},
-	"noah": {
-		"assignment_tier": 2,
-		"target_load_weight": 0.5,
-		"skills": (
-			("Tires & Maintenance", 3, "Backup"),
-			("Brakes & Suspension", 3, "Backup"),
-			("Alignment", 3, "Standard"),
-			("General Diagnostics", 3, "Preferred"),
-			("High Voltage & Battery", 3, "Preferred"),
-			("Drive Unit & Thermal", 3, "Preferred"),
-		),
-	},
+_TECHNICIAN_CAPABILITIES: dict[str, tuple[str, ...]] = {
+	"marcus": (
+		"Tires & Maintenance",
+		"Brakes & Suspension",
+		"Alignment",
+		"General Diagnostics",
+		"Drive Unit & Thermal",
+	),
+	"elena": (
+		"Tires & Maintenance",
+		"Brakes & Suspension",
+		"Alignment",
+		"General Diagnostics",
+		"High Voltage & Battery",
+		"Drive Unit & Thermal",
+	),
+	"devon": (
+		"Tires & Maintenance",
+		"Brakes & Suspension",
+		"Alignment",
+		"General Diagnostics",
+	),
+	"noah": (
+		"Tires & Maintenance",
+		"Brakes & Suspension",
+		"Alignment",
+		"General Diagnostics",
+		"High Voltage & Battery",
+		"Drive Unit & Thermal",
+	),
 }
 
-_EQUIPMENT_TAGS: tuple[tuple[str, str, str], ...] = (
-	("lift", "Lift", "Standard automotive 2-post / 4-post vehicle lift"),
-	("alignment_rack", "Alignment Rack", "3D optical four-wheel alignment rack and turntable system"),
-	("ev_hv", "EV High Voltage", "High-voltage PPE, CAT III multimeter, and insulation tester"),
-	("hv_battery_station", "HV Battery Station", "High-voltage battery lift table and thermal coolant evacuator"),
-	("adas_target", "ADAS Calibration Target", "Optical radar and Autopilot camera calibration rig"),
-	("tire_balancer", "Tire Mount & Road Force Balancer", "Touchless EV tire changer and road-force balancer"),
+_BAY_CAPABILITIES: tuple[tuple[str, str, str], ...] = (
+	("lift", "Lift", "Bay"),
+	("alignment_rack", "Alignment Rack", "Bay"),
+	("ev_hv", "EV High Voltage", "Both"),
+	("hv_battery_station", "HV Battery Station", "Bay"),
+	("adas_target", "ADAS Calibration Target", "Bay"),
+	("tire_balancer", "Tire Mount & Road Force Balancer", "Bay"),
 )
 
 _SERVICE_BAYS: tuple[dict[str, Any], ...] = (
@@ -232,35 +215,35 @@ _SERVICE_BAYS: tuple[dict[str, Any], ...] = (
 		"bay_name": "Bay 1 - Main Lift",
 		"is_active": 1,
 		"description": "Primary 2-post asymmetric lift bay for general mechanical and brake service",
-		"tags": ("Lift",),
+		"capabilities": ("Lift",),
 	},
 	{
 		"handle": "alignment",
 		"bay_name": "Bay 2 - Alignment & Suspension",
 		"is_active": 1,
 		"description": "Four-wheel alignment rack with lift and ADAS calibration target suite",
-		"tags": ("Lift", "Alignment Rack", "ADAS Calibration Target"),
+		"capabilities": ("Lift", "Alignment Rack", "ADAS Calibration Target"),
 	},
 	{
 		"handle": "hv_diagnostics",
 		"bay_name": "Bay 3 - HV & Diagnostics",
 		"is_active": 1,
 		"description": "High-voltage isolation, battery pack service, and drive unit diagnostic bay",
-		"tags": ("Lift", "EV High Voltage", "HV Battery Station"),
+		"capabilities": ("Lift", "EV High Voltage", "HV Battery Station"),
 	},
 	{
 		"handle": "tire_quick",
 		"bay_name": "Bay 4 - Tire & Quick Service",
 		"is_active": 1,
 		"description": "Quick-turn tire, road-force balancing, wiper, and cabin filter bay",
-		"tags": ("Lift", "Tire Mount & Road Force Balancer"),
+		"capabilities": ("Lift", "Tire Mount & Road Force Balancer"),
 	},
 	{
 		"handle": "offline",
 		"bay_name": "Bay 5 - Offline",
 		"is_active": 0,
 		"description": "Decommissioned overflow bay retained inactive for capacity filtering",
-		"tags": ("Lift",),
+		"capabilities": ("Lift",),
 	},
 )
 
@@ -626,8 +609,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 1.2,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("Lift",),
-		"required_skills": (("Brakes & Suspension", 2),),
+		"required_capabilities": ("Lift", "Brakes & Suspension"),
 		"is_symmetrical": 1,
 		"items": (
 			{"slot_number": 1, "item_handle": "fore_link_lh_oem", "qty": 1.0, "side": "LH", "is_default": 1},
@@ -646,8 +628,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 2.0,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("Lift",),
-		"required_skills": (("Brakes & Suspension", 2),),
+		"required_capabilities": ("Lift", "Brakes & Suspension"),
 		"is_symmetrical": 0,
 		"items": (
 			{"slot_number": 1, "item_handle": "front_pad_set_oem", "qty": 1.0, "side": "Both", "is_default": 1},
@@ -666,8 +647,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"hourly_rate": 0.0,
 		"service_rate": 169.00,
 		"is_flat_rate": 1,
-		"equipment_tags": ("Lift", "Alignment Rack"),
-		"required_skills": (("Alignment", 2),),
+		"required_capabilities": ("Lift", "Alignment Rack", "Alignment"),
 		"is_symmetrical": 0,
 		"items": (),
 	},
@@ -679,8 +659,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 0.5,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": (),
-		"required_skills": (("Tires & Maintenance", 1),),
+		"required_capabilities": ("Tires & Maintenance",),
 		"is_symmetrical": 0,
 		"items": (
 			{"slot_number": 1, "item_handle": "cabin_hepa_filter_oem", "qty": 1.0, "side": "Both", "is_default": 1},
@@ -696,8 +675,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"hourly_rate": 0.0,
 		"service_rate": 65.00,
 		"is_flat_rate": 1,
-		"equipment_tags": (),
-		"required_skills": (("Tires & Maintenance", 1),),
+		"required_capabilities": ("Tires & Maintenance",),
 		"is_symmetrical": 0,
 		"items": (
 			{"slot_number": 1, "item_handle": "wiper_blade_set_oem", "qty": 1.0, "side": "Both", "is_default": 1},
@@ -712,8 +690,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"hourly_rate": 0.0,
 		"service_rate": 89.00,
 		"is_flat_rate": 1,
-		"equipment_tags": ("Lift", "Tire Mount & Road Force Balancer"),
-		"required_skills": (("Tires & Maintenance", 1),),
+		"required_capabilities": ("Lift", "Tire Mount & Road Force Balancer", "Tires & Maintenance"),
 		"is_symmetrical": 0,
 		"items": (),
 	},
@@ -725,8 +702,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 1.0,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("Lift",),
-		"required_skills": (("Brakes & Suspension", 1),),
+		"required_capabilities": ("Lift", "Brakes & Suspension"),
 		"is_symmetrical": 0,
 		"items": (
 			{"slot_number": 1, "item_handle": "dot4_brake_fluid", "qty": 2.0, "side": "Both", "is_default": 1},
@@ -740,8 +716,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 1.0,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("EV High Voltage",),
-		"required_skills": (("High Voltage & Battery", 2), ("General Diagnostics", 2)),
+		"required_capabilities": ("EV High Voltage", "High Voltage & Battery", "General Diagnostics"),
 		"is_symmetrical": 0,
 		"items": (),
 	},
@@ -753,8 +728,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 2.5,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("Lift", "EV High Voltage", "HV Battery Station"),
-		"required_skills": (("High Voltage & Battery", 3),),
+		"required_capabilities": ("Lift", "EV High Voltage", "HV Battery Station", "High Voltage & Battery"),
 		"is_symmetrical": 0,
 		"items": (
 			{"slot_number": 1, "item_handle": "hv_pyro_fuse_oem", "qty": 1.0, "side": "Both", "is_default": 1},
@@ -770,8 +744,7 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 		"standard_labor_hours": 1.8,
 		"hourly_rate": 140.0,
 		"is_flat_rate": 0,
-		"equipment_tags": ("Lift",),
-		"required_skills": (("Brakes & Suspension", 3),),
+		"required_capabilities": ("Lift", "Brakes & Suspension"),
 		"is_symmetrical": 1,
 		"items": (
 			{"slot_number": 1, "item_handle": "rear_subframe_arm_lh", "qty": 1.0, "side": "LH", "is_default": 1},
@@ -780,10 +753,10 @@ _PACKAGE_SPECS: tuple[dict[str, Any], ...] = (
 	},
 )
 
-PACKAGE_EQUIPMENT_TAGS: dict[str, list[str]] = {
-	spec["handle"]: list(spec["equipment_tags"])
+PACKAGE_CAPABILITIES: dict[str, list[str]] = {
+	spec["handle"]: list(spec["required_capabilities"])
 	for spec in _PACKAGE_SPECS
-	if spec.get("equipment_tags")
+	if spec.get("required_capabilities")
 }
 
 _UNDERCARRIAGE_INSPECTION_ITEMS: tuple[str, ...] = (
@@ -1704,61 +1677,63 @@ def seed_workforce_and_leave(manifest: SimManifest) -> SimManifest:
 						alloc.insert(ignore_permissions=True)
 						alloc.submit()
 
-	_ensure_canonical_technician_profiles(manifest)
+	_ensure_canonical_technician_capabilities(manifest)
 	return manifest
 
 
-def _ensure_canonical_technician_profiles(manifest: SimManifest) -> None:
-	"""Idempotently seed canonical Technician Skills and Layer 1 Technician Profile records."""
-	if not frappe.db.exists("DocType", "Technician Skill") or not frappe.db.exists("DocType", "Technician Profile"):
+def _ensure_canonical_technician_capabilities(manifest: SimManifest) -> None:
+	"""Idempotently seed Shop Capabilities and canonical Employee technician flags & capabilities_json."""
+	setup_employee_technician_custom_fields()
+	seed_shop_capabilities()
+	if not frappe.db.has_column("Employee", "is_shop_technician"):
 		return
-	seed_technician_skills()
-	for handle, spec in _TECHNICIAN_PROFILE_SPECS.items():
+	for handle, caps in _TECHNICIAN_CAPABILITIES.items():
 		emp_id = manifest.techs.get(handle)
-		if not emp_id or frappe.db.exists("Technician Profile", emp_id):
+		if not emp_id or not frappe.db.exists("Employee", emp_id):
 			continue
-		profile = frappe.get_doc({
-			"doctype": "Technician Profile",
-			"employee": emp_id,
-			"is_active": 1,
-			"assignment_tier": spec["assignment_tier"],
-			"target_load_weight": spec["target_load_weight"],
-			"skills": [
-				{
-					"skill": skill_name,
-					"max_difficulty": max_diff,
-					"skill_role": role,
-				}
-				for skill_name, max_diff, role in spec["skills"]
-				if frappe.db.exists("Technician Skill", skill_name)
-			],
-		})
-		profile.insert(ignore_permissions=True)
+		row = frappe.db.get_value(
+			"Employee", emp_id, ["is_shop_technician", "capabilities_json"], as_dict=True
+		) or {}
+		updates: dict[str, Any] = {}
+		if not int(row.get("is_shop_technician") or 0):
+			updates["is_shop_technician"] = 1
+		if not parse_capabilities(row.get("capabilities_json")):
+			updates["capabilities_json"] = format_capabilities_json(caps)
+		if updates:
+			frappe.db.set_value("Employee", emp_id, updates, update_modified=False)
 
 
 def seed_shop_floor(manifest: SimManifest) -> SimManifest:
-	"""Phase 1.3: Seed Equipment Tags, Service Bays, and canonical Schedule Entry Types."""
-	for handle, tag_name, desc in _EQUIPMENT_TAGS:
-		tag = _ensure_doc("Equipment Tag", tag_name, {"tag_name": tag_name, "description": desc})
-		manifest.register("equipment_tags", handle, tag.name)
+	"""Phase 1.3: Seed Shop Capabilities, Service Bays, and canonical Schedule Entry types."""
+	seed_shop_capabilities()
+	for handle, cap_name, applies_to in _BAY_CAPABILITIES:
+		cap = _ensure_doc(
+			"Shop Capability",
+			cap_name,
+			{"capability_name": cap_name, "applies_to": applies_to, "is_active": 1},
+		)
+		manifest.register("equipment_tags", handle, cap.name)
 
 	for spec in _SERVICE_BAYS:
+		caps_json = format_capabilities_json(spec["capabilities"])
 		if frappe.db.exists("Service Bay", spec["bay_name"]):
 			bay = frappe.get_doc("Service Bay", spec["bay_name"])
+			if not parse_capabilities(getattr(bay, "capabilities_json", None)):
+				bay.capabilities_json = caps_json
+				bay.save(ignore_permissions=True)
 		else:
 			bay = frappe.get_doc({
 				"doctype": "Service Bay",
 				"bay_name": spec["bay_name"],
 				"is_active": spec["is_active"],
 				"description": spec["description"],
-				"equipment": [{"equipment_tag": tag} for tag in spec["tags"]],
+				"capabilities_json": caps_json,
 			}).insert(ignore_permissions=True)
 		manifest.register("bays", spec["handle"], bay.name)
 
-	seed_technician_skills()
-	seed_schedule_entry_types()
-	for se_type in frappe.get_all("Schedule Entry Type", pluck="name"):
-		manifest.register("schedule_entry_types", se_type.lower().replace(" ", "_"), se_type)
+	for se_type in STANDARD_SCHEDULE_ENTRY_TYPES:
+		key = se_type.lower().replace(" / ", "_").replace(" ", "_")
+		manifest.register("schedule_entry_types", key, se_type)
 
 	return manifest
 
@@ -1913,38 +1888,26 @@ def seed_inventory_and_parts(manifest: SimManifest, rng: random.Random) -> SimMa
 	return manifest
 
 
-def _ensure_canonical_package_tags(pkg_name: str, tags: tuple[str, ...]) -> None:
-	"""Backfill missing Equipment Tags on canonical Service Packages (e.g. warm DB upgrades)."""
-	if not tags or not frappe.db.exists("DocType", "Service Package Equipment"):
+def _ensure_canonical_package_capabilities(pkg_name: str, capabilities: tuple[str, ...]) -> None:
+	"""Backfill missing required_capabilities_json on canonical Service Packages (e.g. warm DB upgrades)."""
+	if not capabilities or not frappe.db.has_column("Service Package", "required_capabilities_json"):
 		return
-	if frappe.db.exists("Service Package Equipment", {"parent": pkg_name, "parenttype": "Service Package"}):
+	existing = parse_capabilities(frappe.db.get_value("Service Package", pkg_name, "required_capabilities_json"))
+	if existing:
 		return
-	pkg = frappe.get_doc("Service Package", pkg_name)
-	for tag in tags:
-		if frappe.db.exists("Equipment Tag", tag):
-			pkg.append("equipment_tags", {"equipment_tag": tag})
-	if pkg.equipment_tags:
-		pkg.save(ignore_permissions=True)
-
-
-def _ensure_canonical_package_skills(pkg_name: str, skills: tuple[tuple[str, int], ...]) -> None:
-	"""Backfill missing Required Skills on canonical Service Packages (e.g. warm DB upgrades)."""
-	if not skills or not frappe.db.exists("DocType", "Service Package Skill"):
-		return
-	if frappe.db.exists("Service Package Skill", {"parent": pkg_name, "parenttype": "Service Package"}):
-		return
-	seed_technician_skills()
-	pkg = frappe.get_doc("Service Package", pkg_name)
-	for skill_name, diff_level in skills:
-		if frappe.db.exists("Technician Skill", skill_name):
-			pkg.append("required_skills", {"skill": skill_name, "difficulty_level": diff_level})
-	if pkg.required_skills:
-		pkg.save(ignore_permissions=True)
+	seed_shop_capabilities()
+	frappe.db.set_value(
+		"Service Package",
+		pkg_name,
+		"required_capabilities_json",
+		format_capabilities_json(capabilities),
+		update_modified=False,
+	)
 
 
 def seed_service_packages_and_inspections(manifest: SimManifest) -> SimManifest:
 	"""Phase 1.5: Seed nested Service Packages and Inspection Templates."""
-	seed_technician_skills()
+	seed_shop_capabilities()
 	item_rates = {
 		row.name: float(row.standard_rate or 0.0)
 		for row in frappe.get_all(
@@ -1956,11 +1919,9 @@ def seed_service_packages_and_inspections(manifest: SimManifest) -> SimManifest:
 
 	for spec in _PACKAGE_SPECS:
 		pkg_name = spec["package_name"]
-		spec_tags = tuple(spec.get("equipment_tags") or ())
-		spec_skills = tuple(spec.get("required_skills") or ())
+		spec_caps = tuple(spec.get("required_capabilities") or ())
 		if frappe.db.exists("Service Package", pkg_name):
-			_ensure_canonical_package_tags(pkg_name, spec_tags)
-			_ensure_canonical_package_skills(pkg_name, spec_skills)
+			_ensure_canonical_package_capabilities(pkg_name, spec_caps)
 			pkg = frappe.get_doc("Service Package", pkg_name)
 		else:
 			child_items = []
@@ -1985,12 +1946,7 @@ def seed_service_packages_and_inspections(manifest: SimManifest) -> SimManifest:
 				"hourly_rate": spec["hourly_rate"],
 				"service_rate": spec.get("service_rate", 0.0),
 				"is_flat_rate": spec["is_flat_rate"],
-				"equipment_tags": [{"equipment_tag": tag} for tag in spec_tags],
-				"required_skills": [
-					{"skill": skill_name, "difficulty_level": diff_level}
-					for skill_name, diff_level in spec_skills
-					if frappe.db.exists("Technician Skill", skill_name)
-				],
+				"required_capabilities_json": format_capabilities_json(spec_caps),
 				"is_symmetrical": spec["is_symmetrical"],
 				"items": child_items,
 			})
@@ -2144,7 +2100,7 @@ def seed_catalog_manifest(
 	seed_service_packages_and_inspections(manifest)
 	seed_customers_and_vehicles(manifest, rng)
 
-	manifest.metadata["package_equipment_tags"] = {k: list(v) for k, v in PACKAGE_EQUIPMENT_TAGS.items()}
+	manifest.metadata["package_capabilities"] = {k: list(v) for k, v in PACKAGE_CAPABILITIES.items()}
 	if commit:
 		frappe.db.commit()
 	return manifest
@@ -2212,22 +2168,23 @@ def get_master_manifest(
 	for spec in _EMPLOYEES:
 		if spec["employee_name"] in emp_map:
 			manifest.techs[spec["handle"]] = emp_map[spec["employee_name"]]
-	_ensure_canonical_technician_profiles(manifest)
+	_ensure_canonical_technician_capabilities(manifest)
 
 	for lt_handle, lt_name in (("privilege", "Privilege Leave"), ("sick", "Sick Leave"), ("casual", "Casual Leave")):
 		if frappe.db.exists("Leave Type", lt_name):
 			manifest.leave_types[lt_handle] = lt_name
 
-	for handle, tag_name, _ in _EQUIPMENT_TAGS:
-		if frappe.db.exists("Equipment Tag", tag_name):
-			manifest.equipment_tags[handle] = tag_name
+	for handle, cap_name, _ in _BAY_CAPABILITIES:
+		if frappe.db.exists("Shop Capability", cap_name):
+			manifest.equipment_tags[handle] = cap_name
 
 	for spec in _SERVICE_BAYS:
 		if frappe.db.exists("Service Bay", spec["bay_name"]):
 			manifest.bays[spec["handle"]] = spec["bay_name"]
 
-	for se_type in frappe.get_all("Schedule Entry Type", pluck="name"):
-		manifest.schedule_entry_types[se_type.lower().replace(" ", "_")] = se_type
+	for se_type in STANDARD_SCHEDULE_ENTRY_TYPES:
+		key = se_type.lower().replace(" / ", "_").replace(" ", "_")
+		manifest.schedule_entry_types[key] = se_type
 
 	for handle, wh_label in _WAREHOUSES:
 		full_name = f"{wh_label} - {CANONICAL_ABBR}"
@@ -2244,8 +2201,9 @@ def get_master_manifest(
 
 	for spec in _PACKAGE_SPECS:
 		if frappe.db.exists("Service Package", spec["package_name"]):
-			_ensure_canonical_package_tags(spec["package_name"], tuple(spec.get("equipment_tags") or ()))
-			_ensure_canonical_package_skills(spec["package_name"], tuple(spec.get("required_skills") or ()))
+			_ensure_canonical_package_capabilities(
+				spec["package_name"], tuple(spec.get("required_capabilities") or ())
+			)
 			manifest.packages[spec["handle"]] = spec["package_name"]
 
 	if frappe.db.exists("Inspection Template", "Standard Vehicle Walkaround"):
@@ -2268,5 +2226,5 @@ def get_master_manifest(
 		if frappe.db.exists("Repair Vehicle", vin):
 			manifest.vehicles[vspec["handle"]] = vin
 
-	manifest.metadata["package_equipment_tags"] = {k: list(v) for k, v in PACKAGE_EQUIPMENT_TAGS.items()}
+	manifest.metadata["package_capabilities"] = {k: list(v) for k, v in PACKAGE_CAPABILITIES.items()}
 	return manifest

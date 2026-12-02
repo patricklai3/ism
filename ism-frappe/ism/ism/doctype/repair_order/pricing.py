@@ -9,7 +9,11 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from ism.api.parts import _resolve_default_warehouse as get_default_warehouse
-from ism.scheduling.capacity import format_required_tags, load_package_tags_map, parse_required_tags
+from ism.scheduling.skills import (
+	format_capabilities_json,
+	load_package_capabilities_map,
+	parse_capabilities,
+)
 
 
 def _get_default_labor_rate() -> float:
@@ -22,18 +26,17 @@ def _get_default_labor_rate() -> float:
 	return 140.0
 
 
-def _extract_package_tags(pkg: Any) -> List[str]:
-	"""Extract sorted deduplicated Equipment Tag names from a Service Package document or dict."""
-	raw_rows = getattr(pkg, "equipment_tags", None)
-	if raw_rows is None and isinstance(pkg, dict):
-		raw_rows = pkg.get("equipment_tags")
-	if raw_rows is None and getattr(pkg, "name", None):
-		return load_package_tags_map([pkg.name]).get(pkg.name, [])
-	tags = {
-		((row.get("equipment_tag") if isinstance(row, dict) else getattr(row, "equipment_tag", None)) or "").strip()
-		for row in (raw_rows or [])
-	}
-	return sorted(t for t in tags if t)
+def _extract_package_capabilities(pkg: Any) -> list[str]:
+	"""Extract sorted deduplicated Shop Capability names from a Service Package document or dict."""
+	raw_caps = getattr(pkg, "required_capabilities_json", None)
+	if raw_caps is None and isinstance(pkg, dict):
+		raw_caps = pkg.get("required_capabilities_json")
+	if raw_caps is not None:
+		return parse_capabilities(raw_caps)
+	pkg_name = pkg.get("name") if isinstance(pkg, dict) else getattr(pkg, "name", None)
+	if pkg_name:
+		return load_package_capabilities_map([str(pkg_name)]).get(str(pkg_name), [])
+	return []
 
 
 def _is_unset_scalar(val: Any) -> bool:
@@ -113,7 +116,7 @@ def _expand_package_parts(
 		parts_total += amt
 		parts_list.append({
 			"item_code": row.item_code,
-			"item_name": row.item_name or item_doc.item_name,
+			"item_name": getattr(row, "item_name", None) or item_doc.item_name,
 			"part_source": part_source,
 			"qty": qty,
 			"uom": getattr(row, "uom", None) or item_doc.stock_uom or "Nos",
@@ -185,7 +188,7 @@ def build_service_package_row_fields(
 		"parts_total": parts_total,
 		"total_amount": flt(labor_amount + parts_total, 2),
 		"is_supplement": cint(is_supplement),
-		"required_equipment_tags": format_required_tags(_extract_package_tags(pkg)),
+		"required_capabilities_json": format_capabilities_json(_extract_package_capabilities(pkg)),
 		"tesla_manual_url": getattr(pkg, "tesla_manual_url", None),
 		"advisor_notes": advisor_notes or "",
 	}
@@ -251,8 +254,8 @@ def _auto_expand_service_row(
 		s.labor_rate = row_fields["labor_rate"]
 	if cint(getattr(s, "is_flat_rate", 0)) and _is_unset_scalar(getattr(s, "labor_amount", None)):
 		s.labor_amount = row_fields["labor_amount"]
-	if _is_unset_scalar(getattr(s, "required_equipment_tags", None)) and row_fields.get("required_equipment_tags"):
-		s.required_equipment_tags = row_fields["required_equipment_tags"]
+	if _is_unset_scalar(getattr(s, "required_capabilities_json", None)) and row_fields.get("required_capabilities_json"):
+		s.required_capabilities_json = row_fields["required_capabilities_json"]
 	if _is_unset_scalar(getattr(s, "tesla_manual_url", None)) and row_fields.get("tesla_manual_url"):
 		s.tesla_manual_url = row_fields["tesla_manual_url"]
 
@@ -627,7 +630,7 @@ def duplicate_service_row_opposite_side(ro, service_row_id=None, **kwargs) -> Di
 		"parts_total": parts_total,
 		"total_amount": flt(flt(target.labor_amount) + parts_total, 2),
 		"is_supplement": is_supp,
-		"required_equipment_tags": getattr(target, "required_equipment_tags", None) or "",
+		"required_capabilities_json": getattr(target, "required_capabilities_json", None) or "[]",
 		"tesla_manual_url": target.tesla_manual_url,
 		"advisor_notes": "",
 	})
@@ -1025,13 +1028,12 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 				)
 			)
 
-	raw_tags = list(dict.fromkeys(parse_required_tags(getattr(target, "required_equipment_tags", None))))
-	valid_tags = (
-		set(frappe.get_all("Equipment Tag", filters={"name": ["in", raw_tags]}, pluck="name"))
-		if raw_tags and frappe.db.exists("DocType", "Equipment Tag")
-		else set()
+	raw_caps = parse_capabilities(getattr(target, "required_capabilities_json", None))
+	valid_caps = (
+		sorted(frappe.get_all("Shop Capability", filters={"name": ["in", raw_caps]}, pluck="name"))
+		if raw_caps and frappe.db.exists("DocType", "Shop Capability")
+		else []
 	)
-	pkg_equipment_tags = [{"equipment_tag": t} for t in raw_tags if t in valid_tags]
 
 	pkg = frappe.get_doc({
 		"doctype": "Service Package",
@@ -1040,7 +1042,7 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 		"applicable_generation": app_gen,
 		"correction_code": getattr(target, "correction_code", None),
 		"is_flat_rate": cint(getattr(target, "is_flat_rate", 0)),
-		"equipment_tags": pkg_equipment_tags,
+		"required_capabilities_json": json.dumps(valid_caps),
 		"standard_labor_hours": flt(target.labor_hours),
 		"hourly_rate": flt(target.labor_rate),
 		"service_rate": flt(target.labor_amount),
@@ -1048,7 +1050,6 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 		"items": [
 			{
 				"item_code": p.get("item_code"),
-				"item_name": p.get("item_name"),
 				"qty": flt(p.get("qty", 1.0)),
 				"rate": flt(p.get("rate", 0.0)),
 			}
@@ -1080,7 +1081,7 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 
 def fetch_service_package_details(service_package: str, side: Optional[str] = None) -> Dict[str, Any]:
 	"""Return package info and its parts list with batched stock lookup."""
-	from ism.api.parts import format_slot_label, get_items_available_stock_batch, parse_slot_number
+	from ism.api.parts import format_slot_label, get_items_available_stock_batch
 	from ism.utils.tesla_manual import (
 		detect_service_side,
 		get_category_for_correction_code,
@@ -1137,14 +1138,12 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 	for row in matching_rows:
 		row_side = getattr(row, "side", None) or "Both"
 		s_num = cint(getattr(row, "slot_number", None))
-		if s_num == 0 and getattr(row, "component_slot", None):
-			s_num = parse_slot_number(row.component_slot)
 
 		slot = format_slot_label(s_num)
 		is_def = cint(getattr(row, "is_default", 1))
 		item_doc = frappe.get_cached_doc("Item", row.item_code)
 		qty = flt(row.qty) or 1.0
-		part_source = getattr(row, "part_source", None) or getattr(item_doc, "part_source", "OEM") or "OEM"
+		part_source = getattr(item_doc, "part_source", "OEM") or "OEM"
 		if _is_customer_supplied_part(part_source):
 			part_source = "Customer Supplied"
 			rate = 0.0
@@ -1154,9 +1153,9 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 
 		part_info = {
 			"slot_number": s_num,
-			"component_slot": slot,
+			"slot_label": slot,
 			"item_code": row.item_code,
-			"item_name": row.item_name or item_doc.item_name,
+			"item_name": item_doc.item_name,
 			"part_source": part_source,
 			"part_condition": getattr(item_doc, "part_condition", "New") or "New",
 			"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
@@ -1213,26 +1212,20 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 		except Exception:
 			pass
 
-	compat_rows = [
-		{
-			"applicable_model": getattr(r, "applicable_model", "") or "",
-			"generation_name": getattr(r, "generation_name", "") or "",
-			"date_range": getattr(r, "date_range", "") or "",
-			"year_from": getattr(r, "year_from", None),
-			"month_from": getattr(r, "month_from", None),
-			"year_to": getattr(r, "year_to", None),
-			"month_to": getattr(r, "month_to", None),
-			"manual_base_url": getattr(r, "manual_base_url", "") or "",
-		}
-		for r in (getattr(pkg, "generation_compatibility", None) or [])
-	]
+	from ism.utils.tesla_manual import resolve_generation_entries
 
-	pkg_tags = _extract_package_tags(pkg)
+	compat_rows = resolve_generation_entries(
+		app_gen or "",
+		model=app_model or "",
+		manual_url=getattr(pkg, "tesla_manual_url", None) or "",
+	)
+
+	pkg_caps = _extract_package_capabilities(pkg)
 	return {
 		"package_name": title,
 		"applicable_model": app_model or "",
 		"applicable_generation": app_gen or "",
-		"generation_compatibility": compat_rows,
+		"generation_entries": compat_rows,
 		"correction_code": code,
 		"service_position": pos,
 		"is_symmetrical": is_symm,
@@ -1242,8 +1235,8 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 		"category": pkg_cat or "Maintenance",
 		"description": "",
 		"is_flat_rate": is_flat,
-		"equipment_tags": pkg_tags,
-		"required_equipment_tags": format_required_tags(pkg_tags),
+		"required_capabilities": pkg_caps,
+		"required_capabilities_json": format_capabilities_json(pkg_caps),
 		"standard_labor_hours": labor_hours,
 		"labor_hours": labor_hours,
 		"hourly_rate": hourly_rate,

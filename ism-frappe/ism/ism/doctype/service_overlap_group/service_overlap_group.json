@@ -10,8 +10,7 @@
   "group_label",
   "cb_calibration",
   "calibrated_overlap_factor",
-  "manual_overlap_factor",
-  "effective_overlap_factor"
+  "manual_overlap_factor"
  ],
  "fields": [
   {
@@ -50,16 +49,6 @@
    "fieldtype": "Float",
    "label": "Manual Overlap Factor",
    "precision": "3"
-  },
-  {
-   "default": "1.0",
-   "description": "Manual override if set (> 0), otherwise calibrated overlap factor.",
-   "fieldname": "effective_overlap_factor",
-   "fieldtype": "Float",
-   "in_list_view": 1,
-   "label": "Effective Overlap Factor",
-   "precision": "3",
-   "read_only": 1
   }
  ],
  "links": [],

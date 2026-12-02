@@ -39,14 +39,8 @@ frappe.ui.form.on('Schedule Entry', {
 	},
 
 	setup_field_visibility(frm) {
-		if (frm.doc.entry_type) {
-			frappe.db.get_value('Schedule Entry Type', frm.doc.entry_type, 'requires_repair_order', (r) => {
-				const reqd_ro = r && r.requires_repair_order;
-				frm.set_df_property('repair_order', 'reqd', reqd_ro ? 1 : 0);
-			});
-		} else {
-			frm.set_df_property('repair_order', 'reqd', 0);
-		}
+		const reqd_ro = frm.doc.entry_type === 'Repair';
+		frm.set_df_property('repair_order', 'reqd', reqd_ro ? 1 : 0);
 
 		frm.toggle_display('provisional_customer_name', !frm.doc.customer || Boolean(frm.doc.provisional_customer_name));
 		frm.toggle_display('provisional_phone', !frm.doc.customer || Boolean(frm.doc.provisional_phone));

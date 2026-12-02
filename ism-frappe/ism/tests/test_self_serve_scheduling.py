@@ -159,12 +159,13 @@ class TestSelfServeScheduling(ISMTestCase):
 		return doc
 
 	def _create_equipment_tag(self, tag_name: str):
-		if frappe.db.exists("Equipment Tag", tag_name):
+		if frappe.db.exists("Shop Capability", tag_name):
 			return tag_name
 		doc = frappe.get_doc({
-			"doctype": "Equipment Tag",
-			"tag_name": tag_name,
-			"description": "Self-serve test tag",
+			"doctype": "Shop Capability",
+			"capability_name": tag_name,
+			"applies_to": "Bay",
+			"is_active": 1,
 		}).insert(ignore_permissions=True)
 		self.track(doc)
 		return doc.name
@@ -798,17 +799,21 @@ class TestSelfServeScheduling(ISMTestCase):
 				self_serve_min_lead_time_minutes=120,
 				self_serve_horizon_days=30,
 			)
-			# Create unique equipment tag and attach ONLY to bay1 so exactly 1 bay can accept race_pkg
-			if not frappe.db.exists("Equipment Tag", unique_tag_name):
+			# Create unique capability and attach ONLY to bay1 so exactly 1 bay can accept race_pkg
+			from ism.scheduling.skills import format_capabilities_json, parse_capabilities
+
+			if not frappe.db.exists("Shop Capability", unique_tag_name):
 				created_tag = frappe.get_doc({
-					"doctype": "Equipment Tag",
-					"tag_name": unique_tag_name,
-					"description": "Concurrency race test tag",
+					"doctype": "Shop Capability",
+					"capability_name": unique_tag_name,
+					"applies_to": "Bay",
+					"is_active": 1,
 				}).insert(ignore_permissions=True)
 
 			bay_doc = frappe.get_doc("Service Bay", self.bay1)
-			if not any(row.equipment_tag == unique_tag_name for row in (bay_doc.equipment or [])):
-				bay_doc.append("equipment", {"equipment_tag": unique_tag_name})
+			existing_caps = parse_capabilities(getattr(bay_doc, "capabilities_json", None))
+			if unique_tag_name not in existing_caps:
+				bay_doc.capabilities_json = format_capabilities_json([*existing_caps, unique_tag_name])
 				bay_doc.save(ignore_permissions=True)
 				added_bay_equip = True
 
@@ -823,7 +828,7 @@ class TestSelfServeScheduling(ISMTestCase):
 				"customer_price_display_mode": "Exact Price",
 				"customer_estimate_min": 150.0,
 				"self_serve_duration_minutes": 60,
-				"equipment_tags": [{"equipment_tag": unique_tag_name}],
+				"required_capabilities_json": format_capabilities_json([unique_tag_name]),
 			}).insert(ignore_permissions=True)
 			frappe.db.commit()
 
@@ -895,13 +900,14 @@ class TestSelfServeScheduling(ISMTestCase):
 			if created_pkg and frappe.db.exists("Service Package", created_pkg.name):
 				frappe.delete_doc("Service Package", created_pkg.name, force=True, ignore_permissions=True)
 			if added_bay_equip and frappe.db.exists("Service Bay", self.bay1):
+				from ism.scheduling.skills import format_capabilities_json, parse_capabilities
+
 				bay_doc = frappe.get_doc("Service Bay", self.bay1)
-				bay_doc.equipment = [
-					row for row in (bay_doc.equipment or []) if row.equipment_tag != unique_tag_name
-				]
+				remaining = [c for c in parse_capabilities(getattr(bay_doc, "capabilities_json", None)) if c != unique_tag_name]
+				bay_doc.capabilities_json = format_capabilities_json(remaining)
 				bay_doc.save(ignore_permissions=True)
-			if created_tag and frappe.db.exists("Equipment Tag", created_tag.name):
-				frappe.delete_doc("Equipment Tag", created_tag.name, force=True, ignore_permissions=True)
+			if created_tag and frappe.db.exists("Shop Capability", created_tag.name):
+				frappe.delete_doc("Shop Capability", created_tag.name, force=True, ignore_permissions=True)
 			frappe.db.commit()
 
 	# -------------------------------------------------------------------------
@@ -1962,8 +1968,8 @@ class TestSelfServeScheduling(ISMTestCase):
 			# Part B: Stale REPEATABLE READ snapshot vs technician pool exhaustion current read
 			frappe.db.rollback()
 			pool_base = {"entry_type": "Diagnostic", "status": "Scheduled", "scheduled_date": race_date, "scheduled_time": "13:00:00", "estimated_duration": 60}
-			req_skills = frappe.get_doc({"doctype": "Schedule Entry", **pool_base})._resolve_required_skills_for_pool() or None
-			avail_count = int(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills).get("available") or 0)
+			req_caps = frappe.get_doc({"doctype": "Schedule Entry", **pool_base})._resolve_required_capabilities_for_pool() or None
+			avail_count = int(get_technician_pool_availability(race_date, "13:00:00", 60, required_capabilities=req_caps).get("available") or 0)
 			self.assertGreaterEqual(avail_count, 1)
 			for idx in range(avail_count - 1):
 				filler = frappe.get_doc({"doctype": "Schedule Entry", **pool_base, "title": f"CH587 PreFill {idx}"}).insert(ignore_permissions=True)
@@ -1973,11 +1979,11 @@ class TestSelfServeScheduling(ISMTestCase):
 			frappe.db.rollback()
 			frappe.db.get_value("Service Bay", self.bay2, "name")  # Pin REPEATABLE READ snapshot
 			created_se_names.append(_commit_in_worker({**pool_base, "title": "CH587 Last Slot"}))
-			self.assertTrue(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills, use_current_read=False)["is_available"])
+			self.assertTrue(get_technician_pool_availability(race_date, "13:00:00", 60, required_capabilities=req_caps, use_current_read=False)["is_available"])
 			with self.assertRaises((frappe.ValidationError, frappe.QueryDeadlockError)):
 				frappe.get_doc({"doctype": "Schedule Entry", **pool_base, "service_bay": self.bay2}).insert(ignore_permissions=True)
 			frappe.db.rollback()
-			self.assertFalse(get_technician_pool_availability(race_date, "13:00:00", 60, required_skills=req_skills, use_current_read=True)["is_available"])
+			self.assertFalse(get_technician_pool_availability(race_date, "13:00:00", 60, required_capabilities=req_caps, use_current_read=True)["is_available"])
 		finally:
 			frappe.db.rollback()
 			for se_name in created_se_names:

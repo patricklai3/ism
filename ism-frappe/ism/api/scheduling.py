@@ -28,7 +28,6 @@ from ism.scheduling.assignment import plan_multi_service_split, select_technicia
 from ism.scheduling.capacity import (
 	INACTIVE_WORK_STATUSES,
 	NON_BLOCKING_ENTRY_STATUSES,
-	load_package_tags_map,
 	parse_required_tags as _parse_required_tags,
 	resolve_candidate_bays,
 )
@@ -52,11 +51,14 @@ from ism.scheduling.self_serve_helpers import (
 	_is_snapshot_isolation_conflict,
 )
 from ism.scheduling.skills import (
+	get_required_capabilities_for_repair_order,
+	get_required_capabilities_for_schedule_entry,
 	get_required_skills_for_repair_order,
-	get_required_skills_for_schedule_entry,
 	is_technician_qualified,
+	learn_capabilities_for_assignment,
 	load_active_technician_profiles,
-	normalize_skill_requirements,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.slot_search import (
 	find_next_available_slot_batch,
@@ -378,7 +380,7 @@ def get_available_slots(
 	)
 
 	resolved_skills = (
-		normalize_skill_requirements(required_skills)
+		parse_capabilities(required_skills)
 		if required_skills is not None
 		else (get_required_skills_for_repair_order(clean_ro) if clean_ro else None)
 	)
@@ -474,7 +476,7 @@ def find_next_available_slot(
 	)
 
 	resolved_skills = (
-		normalize_skill_requirements(required_skills)
+		parse_capabilities(required_skills)
 		if required_skills is not None
 		else (get_required_skills_for_repair_order(clean_ro) if clean_ro else None)
 	)
@@ -637,30 +639,39 @@ def _parse_selected_services(selected_services: Any) -> List[str]:
 	return result
 
 
-def _serialize_required_skills(reqs: Sequence[tuple[str, int]]) -> Optional[str]:
-	if not reqs:
+def _serialize_required_capabilities(reqs: Sequence[str]) -> str | None:
+	caps = parse_capabilities(reqs)
+	if not caps:
 		return None
-	return json.dumps([[skill, int(diff)] for skill, diff in reqs])
+	return json.dumps(caps)
 
 
-def _resolve_allocation_required_skills(
-	required_skills: Optional[Any],
-	repair_order: Optional[str],
+def _resolve_allocation_required_capabilities(
+	required_capabilities: Any | None,
+	required_skills: Any | None,
+	repair_order: str | None,
 	selected_services: Sequence[str],
 	entry_type: str,
-) -> List[tuple[str, int]]:
-	if required_skills is not None:
-		return normalize_skill_requirements(required_skills)
+) -> tuple[list[str], list[str]]:
+	"""Return (all_required_capabilities, technician_required_capabilities) for allocation."""
+	if required_capabilities is not None or required_skills is not None:
+		combined = sorted(set(parse_capabilities(required_capabilities)) | set(parse_capabilities(required_skills)))
+		_bay_caps, tech_from_all = split_capabilities_by_target(combined)
+		explicit_tech = parse_capabilities(required_skills)
+		return combined, sorted(set(tech_from_all) | set(explicit_tech))
 	if repair_order:
-		ro_reqs = get_required_skills_for_repair_order(
+		ro_all = get_required_capabilities_for_repair_order(
 			repair_order,
 			selected_service_names=selected_services or None,
 		)
-		if ro_reqs:
-			return ro_reqs
+		if ro_all:
+			_bay_caps, ro_tech = split_capabilities_by_target(ro_all)
+			return ro_all, ro_tech
 	if entry_type:
-		return get_required_skills_for_schedule_entry({"entry_type": entry_type})
-	return []
+		et_all = get_required_capabilities_for_schedule_entry({"entry_type": entry_type})
+		_bay_caps, et_tech = split_capabilities_by_target(et_all)
+		return et_all, et_tech
+	return [], []
 
 
 def _lock_schedule_entry_row(schedule_entry_name: str) -> dict[str, Any]:
@@ -718,13 +729,12 @@ def _acquire_canonical_allocation_locks(
 
 	if frappe.db.exists("DocType", "Employee"):
 		emp = frappe.qb.DocType("Employee")
-		if cint(settings.get("enable_technician_capacity")):
-			designation = (settings.get("technician_designation") or "Technician").strip()
+		if cint(settings.get("enable_technician_capacity")) and frappe.db.has_column("Employee", "is_shop_technician"):
 			rows = (
 				frappe.qb.from_(emp)
 				.select(emp.name)
-				.where(emp.designation == designation)
 				.where(emp.status == "Active")
+				.where(emp.is_shop_technician == 1)
 				.orderby(emp.name)
 				.for_update()
 				.run(as_dict=True)
@@ -776,31 +786,15 @@ def _next_working_start_after_span(
 	return str(cur_dt), format_timedelta(cur_td)
 
 
-def _get_tags_for_ro_services(repair_order: str, service_names: Sequence[str]) -> List[str]:
+def _get_tags_for_ro_services(repair_order: str, service_names: Sequence[str]) -> list[str]:
 	if not repair_order or not service_names or not frappe.db.exists("DocType", "Repair Order Service"):
 		return []
-	fields = ["name", "service_package"]
-	if frappe.db.has_column("Repair Order Service", "required_equipment_tags"):
-		fields.append("required_equipment_tags")
-	rows = frappe.get_all(
-		"Repair Order Service",
-		filters={"parent": repair_order, "parenttype": "Repair Order", "name": ["in", list(service_names)]},
-		fields=fields,
-		ignore_permissions=True,
+	all_caps = get_required_capabilities_for_repair_order(
+		repair_order,
+		selected_service_names=list(service_names),
 	)
-	tags_set: set[str] = set()
-	pkg_names: List[str] = []
-	for r in rows:
-		raw_tags = r.get("required_equipment_tags")
-		if raw_tags:
-			tags_set.update(_parse_required_tags(raw_tags))
-		elif r.get("service_package"):
-			pkg_names.append(str(r["service_package"]).strip())
-	if pkg_names:
-		pkg_tags = load_package_tags_map(pkg_names)
-		for pkg in pkg_names:
-			tags_set.update(pkg_tags.get(pkg, ()))
-	return sorted(tags_set)
+	bay_caps, _tech_caps = split_capabilities_by_target(all_caps)
+	return bay_caps
 
 
 def _build_entry_result_dict(doc: Any, extra_warnings: Optional[Sequence[str]] = None) -> Dict[str, Any]:
@@ -829,23 +823,25 @@ def _build_entry_result_dict(doc: Any, extra_warnings: Optional[Sequence[str]] =
 
 @frappe.whitelist(methods=["POST"])
 def allocate_schedule_entry(
-	repair_order: Optional[str] = None,
+	repair_order: str | None = None,
 	entry_type: str = "Diagnostic",
 	scheduled_date: str = "",
 	scheduled_time: str = "",
-	estimated_duration: Union[int, float] = 60,
-	service_bay: Optional[str] = None,
-	assigned_technician: Optional[str] = None,
-	notes: Optional[str] = None,
-	selected_services: Optional[Union[str, List[str]]] = None,
-	schedule_entry_name: Optional[str] = None,
-	provisional_customer_name: Optional[str] = None,
-	provisional_vehicle_info: Optional[str] = None,
-	allow_technician_overlap: Union[int, bool] = 0,
-	clear_bay: Union[int, bool] = False,
-	auto_split_services: Union[int, bool] = 1,
-	required_skills: Optional[Any] = None,
-) -> Dict[str, Any]:
+	estimated_duration: int | float = 60,
+	service_bay: str | None = None,
+	assigned_technician: str | None = None,
+	notes: str | None = None,
+	selected_services: str | list[str] | None = None,
+	schedule_entry_name: str | None = None,
+	provisional_customer_name: str | None = None,
+	provisional_vehicle_info: str | None = None,
+	allow_technician_overlap: int | bool = 0,
+	clear_bay: int | bool = False,
+	auto_split_services: int | bool = 1,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
+	learn_capabilities: int | bool = False,
+) -> dict[str, Any]:
 	"""Create or update a Schedule Entry, auto-assigning a qualified technician (or splitting multi-service ROs)."""
 	clean_entry_name = _validate_optional_str(schedule_entry_name, "Schedule Entry identifier")
 	clean_entry_name = clean_entry_name.strip() if clean_entry_name is not None else None
@@ -886,6 +882,7 @@ def allocate_schedule_entry(
 	allow_overlap = _is_truthy_flag(allow_technician_overlap)
 	clear_bay_flag = _is_truthy_flag(clear_bay)
 	auto_split_flag = _is_truthy_flag(auto_split_services)
+	learn_caps_flag = _is_truthy_flag(learn_capabilities)
 
 	doc = None
 	if is_update:
@@ -934,13 +931,14 @@ def allocate_schedule_entry(
 	effective_ro = repair_order or (doc.repair_order if is_update else None)
 	scheduled_date = normalize_date(scheduled_date) or scheduled_date
 	scheduled_time = normalize_time(scheduled_time) or scheduled_time
-	resolved_skills = _resolve_allocation_required_skills(
+	resolved_all_caps, resolved_skills = _resolve_allocation_required_capabilities(
+		required_capabilities=required_capabilities,
 		required_skills=required_skills,
 		repair_order=effective_ro,
 		selected_services=parsed_services,
 		entry_type=entry_type,
 	)
-	skills_json = _serialize_required_skills(resolved_skills)
+	caps_json = _serialize_required_capabilities(resolved_all_caps)
 
 	explicit_clear_bay = clear_bay_flag or (service_bay is not None and service_bay.strip() == "")
 	resolved_bay: Optional[str] = None
@@ -1010,7 +1008,7 @@ def allocate_schedule_entry(
 		prof = load_active_technician_profiles([target_tech]).get(target_tech)
 		if prof and not is_technician_qualified(prof, resolved_skills):
 			extra_warnings.append(
-				_("Assigned technician '{0}' does not meet all required skill levels for this job (manual override).").format(
+				_("Assigned technician '{0}' does not hold all required capabilities for this job (manual override).").format(
 					target_tech
 				)
 			)
@@ -1204,9 +1202,10 @@ def allocate_schedule_entry(
 
 						for g_idx, grp in enumerate(groups):
 							grp_svcs = list(grp.get("service_names") or [])
-							grp_reqs = list(grp.get("required_skills") or [])
+							grp_reqs = list(grp.get("required_capabilities") or [])
 							grp_dur = max(15, int(grp.get("estimated_minutes") or 60))
 							grp_tags = _get_tags_for_ro_services(effective_ro, grp_svcs)
+							grp_all_caps = sorted(set(grp_reqs) | set(grp_tags))
 
 							avail_bays = get_available_bays(
 								cur_date,
@@ -1227,7 +1226,7 @@ def allocate_schedule_entry(
 								scheduled_date=cur_date,
 								scheduled_time=cur_time,
 								duration_minutes=grp_dur,
-								required_skills=grp_reqs,
+								required_capabilities=grp_reqs,
 								repair_order=effective_ro,
 								entry_type=entry_type,
 								candidate_employee_ids=active_techs,
@@ -1237,7 +1236,7 @@ def allocate_schedule_entry(
 							grp_tech = grp_sel.get("assigned_technician")
 							grp_mode = grp_sel.get("assignment_mode") or ("Auto" if grp_tech else "Unassigned")
 							grp_reason = grp_sel.get("assignment_reason") or ""
-							grp_skills_json = _serialize_required_skills(grp_reqs)
+							grp_caps_json = _serialize_required_capabilities(grp_all_caps)
 							grp_summary = _format_services_summary(grp_svcs, effective_ro)
 
 							split_doc = frappe.get_doc({
@@ -1252,7 +1251,7 @@ def allocate_schedule_entry(
 								"assignment_mode": grp_mode,
 								"assignment_locked": 0,
 								"assignment_reason": grp_reason,
-								"required_skills_json": grp_skills_json,
+								"required_capabilities_json": grp_caps_json,
 								"provisional_customer_name": provisional_customer_name or None,
 								"provisional_vehicle_info": provisional_vehicle_info or None,
 								"notes": notes or None,
@@ -1270,7 +1269,7 @@ def allocate_schedule_entry(
 
 							entry_dict = _build_entry_result_dict(split_doc)
 							entry_dict["service_names"] = grp_svcs
-							entry_dict["required_skills"] = [[s, d] for s, d in grp_reqs]
+							entry_dict["required_capabilities"] = grp_all_caps
 							split_results.append(entry_dict)
 
 							span = _calculate_working_span(
@@ -1366,8 +1365,8 @@ def allocate_schedule_entry(
 				doc.assignment_locked = assignment_locked
 			if hasattr(doc, "assignment_reason"):
 				doc.assignment_reason = assignment_reason
-			if hasattr(doc, "required_skills_json"):
-				doc.required_skills_json = skills_json
+			if hasattr(doc, "required_capabilities_json"):
+				doc.required_capabilities_json = caps_json
 			if notes is not None:
 				doc.notes = notes or None
 			if provisional_customer_name is not None:
@@ -1378,7 +1377,7 @@ def allocate_schedule_entry(
 				doc.items_summary = items_summary
 			doc.save()
 		else:
-			doc_payload: Dict[str, Any] = {
+			doc_payload: dict[str, Any] = {
 				"doctype": "Schedule Entry",
 				"repair_order": effective_ro,
 				"entry_type": entry_type,
@@ -1390,7 +1389,7 @@ def allocate_schedule_entry(
 				"assignment_mode": assignment_mode,
 				"assignment_locked": assignment_locked,
 				"assignment_reason": assignment_reason,
-				"required_skills_json": skills_json,
+				"required_capabilities_json": caps_json,
 				"provisional_customer_name": provisional_customer_name or None,
 				"provisional_vehicle_info": provisional_vehicle_info or None,
 				"notes": notes or None,
@@ -1406,6 +1405,12 @@ def allocate_schedule_entry(
 			service_names=parsed_services,
 			assigned_technician=doc.assigned_technician,
 		)
+		if learn_caps_flag and resolved_all_caps:
+			learn_capabilities_for_assignment(
+				service_bay=doc.service_bay,
+				assigned_technician=doc.assigned_technician,
+				required_capabilities=resolved_all_caps,
+			)
 	except frappe.ValidationError as exc:
 		_rollback_savepoint_safe(sp)
 		err_msg = str(exc)

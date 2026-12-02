@@ -496,10 +496,10 @@ def build_cockpit_view(
 	free_tech_hours = round(max(0.0, (total_tech_cap_min - tech_busy_total) / 60.0), 1)
 	effective_bookable_hours = round(min(free_bay_hours, free_tech_hours), 1)
 
-	# Tag utilization breakdown
+	# Capability utilization breakdown
 	tag_stats: dict[str, dict[str, Any]] = {}
 	for tag_name in ("Alignment Rack", "HV Diagnostic", "Lift"):
-		tagged_bays = [b for b in bays if tag_name in (b.get("equipment_tags") or [])]
+		tagged_bays = [b for b in bays if tag_name in (b.get("capabilities") or [])]
 		if not tagged_bays:
 			continue
 		t_cap = len(tagged_bays) * window_net_min
@@ -602,7 +602,8 @@ def build_cockpit_view(
 		bay_lanes.append({
 			"id": b_id,
 			"label": str(b.get("bay_name") or b_id),
-			"tags": list(b.get("equipment_tags") or []),
+			"tags": list(b.get("capabilities") or []),
+			"capabilities": list(b.get("capabilities") or []),
 			"utilization_pct": round(min(100.0, (b_busy / full_day_net_min) * 100.0), 1),
 			"desk_url": str(b.get("desk_url") or ""),
 			"blocks": [
@@ -618,17 +619,13 @@ def build_cockpit_view(
 		t_id = str(t.get("employee") or "")
 		t_entries = [p for p in parsed_today_entries if p["tech"] == t_id and p["status"] not in ("Cancelled", "No Show")]
 		p_row = tech_profiles.get(t_id) if isinstance(tech_profiles.get(t_id), dict) else {}
-		tier = int(t.get("assignment_tier") or p_row.get("assignment_tier") or 1)
-		if tier < 1:
-			tier = 1
-		tier_label = "Workhorse" if tier == 1 else ("Buffer" if tier == 2 else "Reserve")
+		tech_caps = list(t.get("capabilities") or p_row.get("capabilities") or [])
 		tech_lanes.append({
 			"id": t_id,
 			"label": str(t.get("employee_name") or t_id),
 			"on_leave": bool(t.get("on_leave")),
 			"utilization_pct": round(float(t.get("utilization_pct") or t.get("utilization_percent") or 0.0), 1),
-			"assignment_tier": tier,
-			"tier_label": tier_label,
+			"capabilities": tech_caps,
 			"blocks": [_build_block(p, str(p["bay"] or "No Bay")) for p in t_entries],
 		})
 

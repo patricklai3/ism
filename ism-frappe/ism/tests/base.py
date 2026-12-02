@@ -52,11 +52,8 @@ _TEARDOWN_ORDER = {
 	"Repair Vehicle": 20,
 	"Customer": 21,
 	"Supplier": 22,
-	"Technician Profile": 22,
 	"Service Bay": 23,
-	"Equipment Tag": 24,
-	"Technician Skill": 24,
-	"Schedule Entry Type": 25,
+	"Shop Capability": 24,
 	"Inspection Template": 26,
 	"Service Package": 27,
 	"Item": 28,
@@ -258,9 +255,7 @@ class ISMTestCase(unittest.TestCase):
 					continue
 				if doctype == "Service Bay" and name in CANONICAL_SERVICE_BAYS:
 					continue
-				if doctype == "Equipment Tag" and name in CANONICAL_EQUIPMENT_TAGS:
-					continue
-				if doctype == "Schedule Entry Type" and name in STANDARD_SCHEDULE_ENTRY_TYPES:
+				if doctype == "Shop Capability" and name in CANONICAL_EQUIPMENT_TAGS:
 					continue
 				try:
 					doc = frappe.get_doc(doctype, name)
@@ -292,8 +287,7 @@ class ISMTestCase(unittest.TestCase):
 			"Customer": self._teardown_customer,
 			"Supplier": self._teardown_supplier,
 			"Service Bay": self._teardown_service_bay,
-			"Equipment Tag": self._teardown_equipment_tag,
-			"Schedule Entry Type": self._teardown_schedule_entry_type,
+			"Shop Capability": self._teardown_shop_capability,
 		}
 		handler = handlers.get(doc.doctype)
 		if handler:
@@ -528,13 +522,7 @@ class ISMTestCase(unittest.TestCase):
 		self._delete_referencing_schedule_entries("service_bay", doc.name)
 		_cancel_and_delete("Service Bay", doc.name)
 
-	def _teardown_equipment_tag(self, doc):
+	def _teardown_shop_capability(self, doc):
 		if doc.name in CANONICAL_EQUIPMENT_TAGS:
 			return
-		_cancel_and_delete("Equipment Tag", doc.name)
-
-	def _teardown_schedule_entry_type(self, doc):
-		if doc.name in STANDARD_SCHEDULE_ENTRY_TYPES:
-			return
-		self._delete_referencing_schedule_entries("entry_type", doc.name)
-		_cancel_and_delete("Schedule Entry Type", doc.name)
+		_cancel_and_delete("Shop Capability", doc.name)

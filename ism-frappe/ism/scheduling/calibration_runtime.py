@@ -175,7 +175,6 @@ def get_effective_overlap_factors(group_codes: Sequence[str]) -> dict[str, float
 			"name",
 			"manual_overlap_factor",
 			"calibrated_overlap_factor",
-			"effective_overlap_factor",
 		],
 	)
 	for row in rows:
@@ -184,12 +183,9 @@ def get_effective_overlap_factors(group_codes: Sequence[str]) -> dict[str, float
 			continue
 		manual = flt(row.get("manual_overlap_factor"))
 		calibrated = flt(row.get("calibrated_overlap_factor"))
-		effective = flt(row.get("effective_overlap_factor"))
 
 		if MANUAL_ALPHA_CLAMP_MIN <= manual <= MANUAL_ALPHA_CLAMP_MAX:
 			factors[code] = manual
-		elif ALPHA_CLAMP_MIN <= effective <= ALPHA_CLAMP_MAX:
-			factors[code] = effective
 		elif ALPHA_CLAMP_MIN <= calibrated <= ALPHA_CLAMP_MAX:
 			factors[code] = calibrated
 		else:

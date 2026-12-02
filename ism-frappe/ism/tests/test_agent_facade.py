@@ -2502,7 +2502,7 @@ class TestAgentFacade(ISMTestCase):
 		self.track("Service Package", imp_old["data"]["name"])
 		self.track("Service Package", imp_new["data"]["name"])
 		self.assertEqual(imp_new["data"]["applicable_generation"], "Model 3 Jan 2024")
-		self.assertTrue(imp_new["data"]["generation_compatibility"])
+		self.assertTrue(imp_new["data"]["generation_entries"])
 
 		highland_veh = self.create_test_vehicle(
 			vin="5YJ3E1EA9RF333444",
@@ -2536,7 +2536,7 @@ class TestAgentFacade(ISMTestCase):
 			services=[align_pkg_name],
 		)
 		ro_name = self._track_quote_ro(quote_res)
-		self.assertEqual(quote_res["data"]["required_equipment_tags"], ["Alignment Rack", "Lift"])
+		self.assertEqual(quote_res["data"]["required_capabilities"], ["Alignment", "Alignment Rack", "Lift"])
 
 		target_day = add_days(today(), 5)
 		derived_slots = find_available_slots(
@@ -3452,15 +3452,10 @@ class TestAgentFacade(ISMTestCase):
 				"gender": "Male",
 				"date_of_birth": "1990-01-01",
 				"date_of_joining": "2020-01-01",
+				"is_shop_technician": 1,
+				"capabilities_json": "[]",
 			}).insert(ignore_permissions=True)
 			self.track(emp)
-			prof = frappe.get_doc({
-				"doctype": "Technician Profile",
-				"employee": emp.name,
-				"is_active": 1,
-				"assignment_tier": 1,
-			}).insert(ignore_permissions=True)
-			self.track(prof)
 			techs.append(emp.name)
 
 		tech_1, tech_2, tech_3 = techs
@@ -3494,7 +3489,7 @@ class TestAgentFacade(ISMTestCase):
 		# B is rejected because of C, so A must ALSO be rejected instead of double-booking T2.
 		with (
 			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
-			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+			patch("ism.api.agent_assignment.get_required_capabilities_for_schedule_entry", return_value=[]),
 		):
 			res_chain = apply_rebalance_assignments(
 				target_date=target_date,
@@ -3513,7 +3508,7 @@ class TestAgentFacade(ISMTestCase):
 		# Valid 2-way swap A(T1->T2), B(T2->T1) must still succeed atomically.
 		with (
 			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
-			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+			patch("ism.api.agent_assignment.get_required_capabilities_for_schedule_entry", return_value=[]),
 		):
 			res_swap = apply_rebalance_assignments(
 				target_date=target_date,
@@ -3654,7 +3649,7 @@ class TestAgentFacade(ISMTestCase):
 		self.assertIn(se_multiday.name, entries_by_name)
 		self.assertIn(se_future_blocker.name, entries_by_name)
 		self.assertEqual(entries_by_name[se_future_blocker.name]["frt_hours"], 0.0)
-		self.assertEqual(entries_by_name[se_future_blocker.name]["required_skills"], [])
+		self.assertEqual(entries_by_name[se_future_blocker.name]["required_capabilities"], [])
 		self.assertNotIn(se_future_cancelled.name, entries_by_name)
 		self.assertNotIn(se_beyond.name, entries_by_name)
 
@@ -3830,14 +3825,9 @@ class TestAgentFacade(ISMTestCase):
 		self.assertAlmostEqual(race_out["calibrated_overlap_factor"], 0.55, places=3)
 		self.assertAlmostEqual(race_out["manual_overlap_factor"], 0.68, places=3)
 		self.assertAlmostEqual(race_out["effective_overlap_factor"], 0.68, places=3)
-		db_vals = frappe.db.get_value(
-			"Service Overlap Group",
-			race_code,
-			["calibrated_overlap_factor", "effective_overlap_factor"],
-			as_dict=True,
-		)
-		self.assertAlmostEqual(db_vals["calibrated_overlap_factor"], 0.55, places=3)
-		self.assertAlmostEqual(db_vals["effective_overlap_factor"], 0.68, places=3)
+		race_reloaded = frappe.get_doc("Service Overlap Group", race_code)
+		self.assertAlmostEqual(float(race_reloaded.calibrated_overlap_factor), 0.55, places=3)
+		self.assertAlmostEqual(float(race_reloaded.effective_overlap_factor), 0.68, places=3)
 
 	def test_ch1144_get_time_calibration_inputs_bounds_truncation_and_chunking(self):
 		"""CH-1144: get_time_calibration_inputs enforces max_repair_orders bounds, sets truncated, and chunks child-table IN queries."""

@@ -528,11 +528,12 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Default Schedule Entry Type assigned to website provisional bookings (must not require a Repair Order).",
+   "default": "Diagnostic",
+   "description": "Default schedule entry type assigned to website provisional bookings (must not require a Repair Order).",
    "fieldname": "self_serve_default_entry_type",
-   "fieldtype": "Link",
+   "fieldtype": "Select",
    "label": "Self-Serve Default Entry Type",
-   "options": "Schedule Entry Type"
+   "options": "Repair\nDiagnostic\nInspection\nTire / Quick Service\nInternal Hold"
   },
   {
    "default": "120",

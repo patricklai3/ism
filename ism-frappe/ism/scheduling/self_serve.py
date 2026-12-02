@@ -32,6 +32,7 @@ from ism.scheduling.entry_queries import (
 	intervals_overlap,
 	span_datetimes,
 )
+from ism.scheduling.entry_types import entry_type_requires_repair_order, is_valid_entry_type
 from ism.scheduling.self_serve_helpers import (
 	_build_action_item_content,
 	_can_safely_restart_read_transaction,
@@ -43,9 +44,10 @@ from ism.scheduling.self_serve_helpers import (
 	_release_savepoint_safe,
 	_resolve_now,
 	_rollback_savepoint_safe,
-	_serialize_required_skills,
+	_serialize_required_capabilities,
 	_throw_self_serve_error,
 	_validate_target_slot,
+	get_required_capabilities_for_entry,
 	get_required_skills_for_entry,
 	get_required_tags_for_entry,
 	get_self_serve_policy,
@@ -59,7 +61,10 @@ from ism.scheduling.self_serve_intake import (
 	_normalize_phone_fallback as _normalize_phone_fallback,
 	normalize_provisional_intake,
 )
-from ism.scheduling.skills import normalize_skill_requirements
+from ism.scheduling.skills import (
+	has_any_configured_technician_capabilities,
+	parse_capabilities,
+)
 from ism.scheduling.time_utils import (
 	calculate_working_span,
 	effective_end_time,
@@ -259,12 +264,12 @@ def find_self_serve_slots(
 		)
 		resolved_duration = int(reqs["duration_minutes"])
 		resolved_tags = list(reqs["required_tags"])
-		resolved_skills = normalize_skill_requirements(reqs.get("required_skills"))
+		resolved_skills = parse_capabilities(reqs.get("required_skills"))
 	else:
 		resolved_duration = int(duration_minutes) if duration_minutes and int(duration_minutes) > 0 else default_diag_dur
 		resolved_tags = parse_required_tags(list(required_tags) if required_tags else None)
 		if required_skills is not None:
-			resolved_skills = normalize_skill_requirements(required_skills)
+			resolved_skills = parse_capabilities(required_skills)
 		elif exclude_entry:
 			resolved_skills = get_required_skills_for_entry(exclude_entry)
 		else:
@@ -413,16 +418,17 @@ def _lock_active_service_bays() -> List[str]:
 	return [r["name"] for r in rows]
 
 
-def _lock_active_technicians(settings: Dict[str, Any]) -> List[str]:
+def _lock_active_technicians(settings: dict[str, Any]) -> list[str]:
 	if not cint(settings.get("enable_technician_capacity")):
 		return []
-	designation = settings.get("technician_designation") or "Technician"
+	if not frappe.db.exists("DocType", "Employee") or not frappe.db.has_column("Employee", "is_shop_technician"):
+		return []
 	emp = frappe.qb.DocType("Employee")
 	rows = (
 		frappe.qb.from_(emp)
 		.select(emp.name)
-		.where(emp.designation == designation)
 		.where(emp.status == "Active")
+		.where(emp.is_shop_technician == 1)
 		.orderby(emp.name)
 		.for_update()
 		.run(as_dict=True)
@@ -564,25 +570,25 @@ def _select_available_bay_under_lock(
 
 
 def _assign_technician_under_lock(
-	active_techs: List[str],
+	active_techs: list[str],
 	iso_date: str,
 	internal_start_time: str,
 	duration_minutes: int,
 	*,
-	settings: Dict[str, Any],
-	required_skills: Optional[Sequence[Tuple[str, int]]] = None,
-	current_assigned_tech: Optional[str] = None,
+	settings: dict[str, Any],
+	required_skills: Sequence[str] | None = None,
+	current_assigned_tech: str | None = None,
 	assignment_locked: int = 0,
-	repair_order: Optional[str] = None,
-	entry_type: Optional[str] = None,
+	repair_order: str | None = None,
+	entry_type: str | None = None,
 	waiter_preference: str = "Drop-Off",
 	is_comeback: bool = False,
-	exclude_entry: Optional[str] = None,
-	holiday_fn: Optional[Callable[[Union[str, date, datetime]], bool]] = None,
-) -> Dict[str, Any]:
-	"""Verify skill-qualified technician capacity under lock and soft-assign (or retain locked tech)."""
+	exclude_entry: str | None = None,
+	holiday_fn: Callable[[str | date | datetime], bool] | None = None,
+) -> dict[str, Any]:
+	"""Verify capability-qualified technician capacity under lock and soft-assign (or retain locked tech)."""
 	enable_tech = bool(cint(settings.get("enable_technician_capacity")))
-	reqs = normalize_skill_requirements(required_skills)
+	reqs = parse_capabilities(required_skills)
 	if enable_tech and not active_techs:
 		_throw_self_serve_error(
 			_("No appointment capacity is available for the selected date and time."),
@@ -621,13 +627,10 @@ def _assign_technician_under_lock(
 			}
 
 	if enable_tech:
-		has_active_profiles = bool(
-			frappe.db.exists("DocType", "Technician Profile")
-			and frappe.db.exists("Technician Profile", {"is_active": 1})
-		)
+		has_configured_caps = has_any_configured_technician_capabilities()
 		max_unassigned = _count_max_unassigned_overlaps(span, current_blocking, holiday_fn=holiday_fn)
-		if not has_active_profiles:
-			# Fallback only when zero active Technician Profiles exist in DB (e.g., rolled-back pre-seed snapshot).
+		if reqs and not has_configured_caps:
+			# Fallback only when zero active shop technicians have capabilities configured yet.
 			free_techs = [
 				emp_id
 				for emp_id in active_techs
@@ -656,7 +659,7 @@ def _assign_technician_under_lock(
 				"assigned_technician": chosen_fallback,
 				"assignment_mode": "Auto",
 				"assignment_locked": 0,
-				"assignment_reason": "Auto-assigned (no active technician profiles configured)",
+				"assignment_reason": "Auto-assigned (no technician capabilities configured)",
 				"keep_locked": False,
 			}
 
@@ -839,7 +842,7 @@ def reschedule_self_serve_appointment(
 	)
 	required_tags = get_required_tags_for_entry(se)
 	required_skills = get_required_skills_for_entry(se)
-	skills_json = _serialize_required_skills(required_skills)
+	caps_json = _serialize_required_capabilities(get_required_capabilities_for_entry(se))
 
 	demo_active = is_demo_mode()
 
@@ -906,8 +909,8 @@ def reschedule_self_serve_appointment(
 				se.assignment_locked = cint(tech_assignment.get("assignment_locked", 0))
 			if hasattr(se, "assignment_reason"):
 				se.assignment_reason = tech_assignment.get("assignment_reason") or ""
-		if hasattr(se, "required_skills_json") and skills_json and not getattr(se, "required_skills_json", None):
-			se.required_skills_json = skills_json
+		if hasattr(se, "required_capabilities_json") and caps_json and not getattr(se, "required_capabilities_json", None):
+			se.required_capabilities_json = caps_json
 		se.reschedule_count = max(0, cint(se.reschedule_count or 0)) + 1
 
 		if reason and isinstance(reason, str) and reason.strip():
@@ -1020,21 +1023,20 @@ def create_provisional_booking(
 	offset_minutes = int(policy["customer_arrival_offset_minutes"])
 	entry_type = policy["self_serve_default_entry_type"] or "Diagnostic"
 
-	if not frappe.db.exists("Schedule Entry Type", entry_type):
+	if not is_valid_entry_type(entry_type):
 		frappe.throw(
 			_("Configured self-serve entry type '{0}' does not exist.").format(entry_type),
 			frappe.ValidationError,
 		)
-	requires_ro = cint(frappe.db.get_value("Schedule Entry Type", entry_type, "requires_repair_order") or 0)
-	if requires_ro:
+	if entry_type_requires_repair_order(entry_type):
 		frappe.throw(
 			_("Configured self-serve entry type '{0}' requires a pre-existing Repair Order.").format(entry_type),
 			frappe.ValidationError,
 		)
 
 	duration = int(reqs["duration_minutes"])
-	required_skills = normalize_skill_requirements(reqs.get("required_skills"))
-	skills_json = _serialize_required_skills(required_skills)
+	required_skills = parse_capabilities(reqs.get("required_skills"))
+	caps_json = _serialize_required_capabilities(reqs.get("required_capabilities") or [])
 	iso_date, internal_start_time, holiday_fn = _validate_target_slot(
 		target_date,
 		customer_arrival_time,
@@ -1115,7 +1117,7 @@ def create_provisional_booking(
 			"assignment_mode": tech_assignment.get("assignment_mode") or "Auto",
 			"assignment_locked": 0,
 			"assignment_reason": tech_assignment.get("assignment_reason") or "",
-			"required_skills_json": skills_json,
+			"required_capabilities_json": caps_json,
 			"booking_source": booking_source,
 			"waiter_preference": intake["waiter_preference"],
 			"reschedule_count": 0,
