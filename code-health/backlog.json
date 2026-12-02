@@ -33699,7 +33699,13 @@
       "evidence": "shop_action_item.json has no unique constraint on dedup_key; signals.py:275-313 runs unlocked get_value -> insert under REPEATABLE READ, and get_open_signals_payload (L1268-1273) never adds emitted outbox signal_keys to deduplicate duplicate outbox rows. Verifier-1 (#12) flagged safe_for_auto_fix=false because mixing session GET_LOCK with transaction InnoDB FOR UPDATE risks cross-subsystem deadlocks.",
       "proposed_fix": "Draft RFC designing deadlock-safe dedup serialization (unique active-key or locking read + hydration + 1213 retry without mid-tx GET_LOCK deadlock risk) plus outbox signal_key deduplication in get_open_signals_payload.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_board_gateways,ism.tests.test_unified_signals,ism.tests.test_board_pricing_and_cockpit,ism.tests.test_board_schema_and_projections",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T14:17:23Z",
+          "text": "Approved Option A (schema-enforced active_dedup_key unique column + post_model_sync backfill patch + insert-first savepoint DuplicateEntryError recovery + get_open_signals_payload outbox dedup; manual migration PR required, kept safe_for_auto_fix=false)"
+        }
+      ],
+      "updated_at": "2026-12-02T14:17:23Z"
     },
     {
       "id": "CH-1137",
@@ -33802,7 +33808,7 @@
       "line_hint": 720,
       "symbol": "apply_rebalance_assignments",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-12-01T22:28:05Z",
@@ -33813,7 +33819,13 @@
       "evidence": "agent_assignment.py:678-716 opens REPEATABLE READ snapshot before acquire_canonical_rebalance_locks (L720); L728-741 S-locks Schedule Entry in unsorted payload order AFTER Service Bay/Employee X-locks (violating canonical lock order), while L722-723,762,795 read profiles/leaves/skills from the stale snapshot. Verified by verifier-2 (#18).",
       "proposed_fix": "Draft RFC designing lock-first sorted Schedule Entry FOR UPDATE (including multi-day span blockers) before Service Bay/Employee locks, plus current-read LOCK IN SHARE MODE for Leave Application, Technician Profile, and Employee.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_agent_facade,ism.tests.test_mcp_protocol,ism.tests.test_auth_and_roles,ism.tests.test_tech_execution_and_isolation,ism.tests.test_monitoring_cockpit",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T14:17:23Z",
+          "text": "Approved Option A (zero pre-lock reads, single-pass canonical Schedule Entry -> Service Bay -> Employee FOR UPDATE in acquire_canonical_rebalance_locks covering requested & multi-day blockers, removal of post-lock Schedule Entry LOCK IN SHARE MODE loops, current-read leaves/profiles, ER_CHECKREAD retry, and sorted writes)"
+        }
+      ],
+      "updated_at": "2026-12-02T14:17:23Z"
     },
     {
       "id": "CH-1141",
@@ -33962,7 +33974,7 @@
       "line_hint": 270,
       "symbol": "request_booking_otp",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "small",
       "status": "open",
       "discovered_at": "2026-12-01T22:49:05Z",
@@ -33973,7 +33985,13 @@
       "evidence": "www/book.py:102-112 mints portal CSRF token and public/book/api.js sends X-Frappe-CSRF-Token, but api/booking.py:270-435 never calls enforce_portal_csrf_and_origin() in request_booking_otp or confirm_self_serve_booking. Verified by verifier-1 (#41): must explicitly catch frappe.CSRFTokenError as HTTP 403 instead of _internal_error_response() 500.",
       "proposed_fix": "Draft RFC for wiring enforce_portal_csrf_and_origin() into request_booking_otp and confirm_self_serve_booking with explicit CSRFTokenError -> 403 handling and test_booking_funnel_and_abuse.py mock request headers.",
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
-      "notes": []
+      "notes": [
+        {
+          "at": "2026-12-02T14:17:22Z",
+          "text": "Approved Option A (enforce_portal_csrf_and_origin preflight in request_booking_otp & confirm_self_serve_booking with explicit CSRFTokenError -> HTTP 403 JSON ERR_CSRF_FAILED, message_log cleanup, and mocked-request regression tests)"
+        }
+      ],
+      "updated_at": "2026-12-02T14:17:22Z"
     },
     {
       "id": "CH-1146",
@@ -33990,7 +34008,7 @@
       "line_hint": 182,
       "symbol": "verify_portal_csrf_token",
       "source": "llm-audit",
-      "safe_for_auto_fix": false,
+      "safe_for_auto_fix": true,
       "estimated_effort": "medium",
       "status": "open",
       "discovered_at": "2026-12-01T22:49:05Z",
@@ -34005,9 +34023,13 @@
         {
           "at": "2026-12-02T02:29:05Z",
           "text": "Wave 4 w4-auditor-2 + w4-verifier-1 note: also covers same-tab Customer A sign-out -> Customer B login stale cachedCsrfToken lockout in public/portal/api.js & auth.js (see code-health/rfcs/CH-1146.md)."
+        },
+        {
+          "at": "2026-12-02T14:17:23Z",
+          "text": "Approved Option A (strict session-bound verify_portal_csrf_token rejecting boot/Revoked/unbound sess tokens with 60s Rotated grace, rotated csrf_token return in portal & booking transition APIs, automatic adoption in public/portal/api.js & public/book/api.js, and updated CSRF test harnesses)"
         }
       ],
-      "updated_at": "2026-12-02T02:29:05Z"
+      "updated_at": "2026-12-02T14:17:23Z"
     },
     {
       "id": "CH-1147",
