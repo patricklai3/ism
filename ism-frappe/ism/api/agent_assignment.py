@@ -37,12 +37,13 @@ from ism.scheduling.shifts import (
 	is_interval_within_shift,
 )
 from ism.scheduling.skills import (
-	get_required_skills_for_schedule_entry,
+	get_required_capabilities_for_schedule_entry,
 	has_any_configured_technician_capabilities,
 	is_technician_qualified,
 	load_active_technician_employee_ids,
 	load_active_technician_profiles,
 	parse_weekly_schedule,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -90,13 +91,24 @@ def _resolve_rebalance_profiles(
 	Returns ``(profiles_by_emp_id, using_generalist_fallback)``. Strict binary capability enforcement
 	is active whenever at least one active shop technician has >= 1 capability configured.
 	"""
-	del emp_name_map
 	if not emp_ids:
 		return ({}, False)
 
-	profiles = load_active_technician_profiles(emp_ids)
+	profiles = dict(load_active_technician_profiles(emp_ids))
+	name_map = emp_name_map or {}
 	if not profiles:
-		return ({}, False)
+		synthesized = {
+			emp_id: {
+				"employee": emp_id,
+				"employee_name": name_map.get(emp_id) or emp_id,
+				"is_active": 1,
+				"capabilities": [],
+				"weekly_schedule": {},
+			}
+			for emp_id in emp_ids
+			if emp_id
+		}
+		return (synthesized, True)
 
 	generalist_fallback = not has_any_configured_technician_capabilities(profiles)
 	return (profiles, generalist_fallback)
@@ -461,7 +473,10 @@ def get_rebalance_inputs(
 		reqs: list[str] = []
 		if overlaps_target:
 			target_day_rows.append(row)
-			reqs = [] if generalist_fallback else get_required_skills_for_schedule_entry(row)
+			if generalist_fallback:
+				reqs = []
+			else:
+				_bay_caps, reqs = split_capabilities_by_target(get_required_capabilities_for_schedule_entry(row))
 			ro_name = (row.get("repair_order") or "").strip()
 			if ro_name and ro_name not in target_ro_names:
 				target_ro_names.append(ro_name)
@@ -782,7 +797,10 @@ def apply_rebalance_assignments(
 				continue
 
 			profile = profiles.get(to_tech)
-			reqs = [] if generalist_fallback else get_required_skills_for_schedule_entry(row)
+			if generalist_fallback:
+				reqs = []
+			else:
+				_bay_caps, reqs = split_capabilities_by_target(get_required_capabilities_for_schedule_entry(row))
 			if not profile or not is_technician_qualified(profile, reqs):
 				skipped.append({"schedule_entry": se_name, "to_tech": to_tech, "skip_reason": "unqualified"})
 				continue

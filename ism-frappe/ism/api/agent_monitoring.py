@@ -486,7 +486,11 @@ def get_cockpit_snapshot(
 		]
 		conflict_profiles = raw_profiles
 		if conflict_entries and not conflict_profiles:
-			active_emp_ids = load_active_technician_employee_ids(settings=settings)
+			active_emp_ids = list(load_active_technician_employee_ids(settings=settings))
+			for entry in conflict_entries:
+				assigned = str(entry.get("assigned_technician") or "").strip()
+				if assigned and assigned not in active_emp_ids:
+					active_emp_ids.append(assigned)
 			conflict_profiles, _using_fallback = _resolve_rebalance_profiles(active_emp_ids)
 		if conflict_entries and conflict_profiles:
 			emp_ids = sorted(conflict_profiles.keys())

@@ -1347,6 +1347,18 @@ def allocate_schedule_entry(
 					warnings=extra_warnings or None,
 				)
 
+		if learn_caps_flag and resolved_all_caps:
+			learn_bay = (
+				(None if explicit_clear_bay else (resolved_bay if resolved_bay is not None else doc.service_bay))
+				if is_update
+				else effective_bay
+			)
+			learn_capabilities_for_assignment(
+				service_bay=learn_bay,
+				assigned_technician=target_tech,
+				required_capabilities=resolved_all_caps,
+			)
+
 		if is_update:
 			if repair_order:
 				doc.repair_order = repair_order
@@ -1405,12 +1417,6 @@ def allocate_schedule_entry(
 			service_names=parsed_services,
 			assigned_technician=doc.assigned_technician,
 		)
-		if learn_caps_flag and resolved_all_caps:
-			learn_capabilities_for_assignment(
-				service_bay=doc.service_bay,
-				assigned_technician=doc.assigned_technician,
-				required_capabilities=resolved_all_caps,
-			)
 	except frappe.ValidationError as exc:
 		_rollback_savepoint_safe(sp)
 		err_msg = str(exc)
