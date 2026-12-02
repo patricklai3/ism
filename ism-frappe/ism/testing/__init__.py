@@ -6,6 +6,7 @@
 from ism.testing.builder import SimBuilder, SimContext, VALID_RO_STAGES, seed_historical_telemetry
 from ism.testing.catalog import (
 	CATALOG_SEED,
+	PACKAGE_CAPABILITIES,
 	PACKAGE_EQUIPMENT_TAGS,
 	compute_catalog_part_price,
 	generate_oem_part_number,
@@ -29,6 +30,7 @@ from ism.testing.profiles import (
 __all__ = [
 	"CATALOG_SEED",
 	"MANIFEST_SCHEMA_VERSION",
+	"PACKAGE_CAPABILITIES",
 	"PACKAGE_EQUIPMENT_TAGS",
 	"SimBuilder",
 	"SimContext",

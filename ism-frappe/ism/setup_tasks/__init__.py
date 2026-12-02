@@ -1,6 +1,7 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
+from ism.scheduling.entry_types import STANDARD_SCHEDULE_ENTRY_TYPES
 from ism.setup_tasks.fields import (
 	LEGACY_FIELDS_TO_REMOVE,
 	_ensure_custom_fields_present,
@@ -23,7 +24,6 @@ from ism.setup_tasks.payments import setup_default_modes_of_payment
 from ism.setup_tasks.seed import (
 	DEFAULT_SHOP_CAPABILITIES,
 	STANDARD_INSPECTION_ITEMS,
-	STANDARD_SCHEDULE_ENTRY_TYPES,
 	create_standard_inspection_template,
 	ensure_ism_roles,
 	seed_shop_capabilities,

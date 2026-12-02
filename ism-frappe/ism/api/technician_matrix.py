@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, today
 
-from ism.api._validation import optional_str, require_int, require_str
+from ism.api._validation import coerce_bool, optional_str, require_int, require_str
 from ism.permissions import is_manager_or_advisor, require_manager_or_advisor
 from ism.scheduling.shifts import DAY_NAMES
 from ism.scheduling.skills import (
@@ -308,13 +308,21 @@ def record_capability(
 	resource_type: str,
 	resource_name: str,
 	capability: str,
+	include_summary: Any = False,
 ) -> dict[str, Any]:
 	"""Idempotently record a binary Shop Capability on a Service Bay or shop technician Employee."""
 	require_manager_or_advisor(_("You do not have permission to record shop capabilities."))
 	res_type = require_str(resource_type, "resource_type")
 	res_name = require_str(resource_name, "resource_name")
 	cap_name = require_str(capability, "capability")
-	return _record_capability_impl(res_type, res_name, cap_name)
+	result = _record_capability_impl(res_type, res_name, cap_name)
+	if coerce_bool(include_summary):
+		caps_text = ", ".join(result.get("capabilities") or []) or "None"
+		result["summary_card"] = (
+			f"Recorded capability `{result['capability']}` on {result['resource_type']} "
+			f"`{result['resource_name']}` (capabilities: {caps_text})."
+		)
+	return result
 
 
 @frappe.whitelist(methods=["POST"])

@@ -324,12 +324,12 @@ def _migrate_ro_and_schedule_entries() -> None:
 		has_tags = frappe.db.has_column("Repair Order Service", "required_equipment_tags")
 		has_skill = frappe.db.has_column("Repair Order Service", "required_skill")
 		if has_tags or has_skill:
-			cols = ["`name`", "`required_capabilities_json`"]
+			fields = ["name", "required_capabilities_json"]
 			if has_tags:
-				cols.append("`required_equipment_tags`")
+				fields.append("required_equipment_tags")
 			if has_skill:
-				cols.append("`required_skill`")
-			rows = frappe.db.sql(f"SELECT {', '.join(cols)} FROM `tabRepair Order Service`", as_dict=True)
+				fields.append("required_skill")
+			rows = frappe.get_all("Repair Order Service", fields=fields, limit_page_length=0)
 			for row in rows:
 				caps = set(_parse_json_list(row.get("required_capabilities_json")))
 				if has_tags:

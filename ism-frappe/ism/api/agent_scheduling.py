@@ -242,6 +242,7 @@ def find_available_slots(
 	days_ahead: int = 3,
 	equipment_tags: list[str] | str | None = None,
 	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
 	service_bay: str | None = None,
 	technician: str | None = None,
 	include_summary: Any = False,
@@ -268,7 +269,12 @@ def find_available_slots(
 	cap_limit = optional_int(max_slots, "Max Slots", min_val=1, max_val=100, default=15) or 15
 	explicit_dur = optional_int(duration_minutes, "Duration Minutes", min_val=1, default=None)
 	parsed_tags = _parse_equipment_tags(equipment_tags)
-	parsed_caps = _parse_equipment_tags(capabilities)
+	parsed_caps_a = _parse_equipment_tags(capabilities)
+	parsed_caps_b = _parse_equipment_tags(required_capabilities)
+	if parsed_caps_a is None and parsed_caps_b is None:
+		parsed_caps = None
+	else:
+		parsed_caps = sorted(set(parsed_caps_a or []) | set(parsed_caps_b or []))
 
 	resolved_bay = resolve_service_bay_identifier(raw_bay) if raw_bay else None
 	resolved_tech = resolve_technician_identifier(raw_tech) if raw_tech else None
@@ -282,7 +288,12 @@ def find_available_slots(
 		estimate_meta = estimate_repair_order(repair_order)
 		dur = estimate_meta.get("total_duration_minutes", 60)
 
-	if equipment_tags is None and capabilities is None and ro_doc is not None:
+	if (
+		equipment_tags is None
+		and capabilities is None
+		and required_capabilities is None
+		and ro_doc is not None
+	):
 		derived_caps = get_required_capabilities_for_repair_order(ro_doc)
 		if derived_caps:
 			parsed_caps = derived_caps
@@ -619,10 +630,10 @@ def intake_and_find_slots(
 	vehicle_color: Optional[str] = None,
 	color: Optional[str] = None,
 	license_plate: Optional[str] = None,
-	services: Optional[Union[List[Any], str]] = None,
-	parts: Optional[Union[List[Any], str]] = None,
-	notes: Optional[str] = None,
-	concern: Optional[str] = None,
+	services: list[Any] | str | None = None,
+	parts: list[Any] | str | None = None,
+	notes: str | None = None,
+	concern: str | None = None,
 	customer_phone: Optional[str] = None,
 	customer_email: Optional[str] = None,
 	company: Optional[str] = None,
@@ -633,6 +644,7 @@ def intake_and_find_slots(
 	duration_minutes: int | None = None,
 	equipment_tags: list[str] | str | None = None,
 	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
 	service_bay: str | None = None,
 	technician: Optional[str] = None,
 	max_slots: int = 10,
@@ -681,6 +693,7 @@ def intake_and_find_slots(
 		days_ahead=span,
 		equipment_tags=equipment_tags,
 		capabilities=capabilities,
+		required_capabilities=required_capabilities,
 		service_bay=service_bay,
 		technician=technician,
 		include_resources=include_resources,
@@ -986,7 +999,7 @@ def get_tech_overview(date: Optional[str] = None, include_summary: Any = False) 
 	except Exception:
 		profiles = {}
 
-	data_payload: Dict[str, Any]
+	data_payload: dict[str, Any]
 	if isinstance(overview, dict):
 		data_payload = dict(overview)
 		tech_rows = data_payload.get("technicians")

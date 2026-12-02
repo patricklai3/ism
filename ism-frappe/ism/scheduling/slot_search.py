@@ -1,9 +1,11 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-from datetime import date, datetime, timedelta
+from __future__ import annotations
+
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from datetime import date, datetime, timedelta
+from typing import Any, Optional, Union
 
 import frappe
 from frappe import _
@@ -191,7 +193,7 @@ class _SlotSearchContext:
 		if self.tech_ids:
 			self.leaves_by_emp = fetch_leaves_by_employee(self.tech_ids, start_dt, horizon_end_dt)
 
-	def _get_base_shift(self, emp_id: str, seg_date: str) -> Optional[Dict[str, Any]]:
+	def _get_base_shift(self, emp_id: str, seg_date: str) -> dict[str, Any] | None:
 		key = (emp_id, seg_date)
 		if key not in self._base_shift_cache:
 			self._base_shift_cache[key] = get_technician_shift_window(
@@ -201,7 +203,7 @@ class _SlotSearchContext:
 			)
 		return self._base_shift_cache[key]
 
-	def _get_effective_shift(self, emp_id: str, seg_date: str) -> Optional[Dict[str, Any]]:
+	def _get_effective_shift(self, emp_id: str, seg_date: str) -> dict[str, Any] | None:
 		key = (emp_id, seg_date)
 		if key not in self._eff_shift_cache:
 			base_shift = self._get_base_shift(emp_id, seg_date)
@@ -222,13 +224,13 @@ class _SlotSearchContext:
 			exclude_entry=self.exclude_entry,
 			fields=fields,
 		)
-		match_kinds: List[Optional[str]] = [None] * len(entries)
+		match_kinds: list[str | None] = [None] * len(entries)
 		if self.vehicle_identity and entries:
 			target_id, cand_ids = resolve_conflict_identities_batch(self.vehicle_identity, entries)
 			match_kinds = [match_booking_conflict(target_id, cid) for cid in cand_ids]
 
 		for idx, entry in enumerate(entries):
-			entry_span_dt: Optional[Tuple[datetime, datetime]] = None
+			entry_span_dt: tuple[datetime, datetime] | None = None
 			bay = entry.get("service_bay")
 			if bay and bay in self._candidate_bay_set:
 				entry_span_dt = entry_datetimes(entry, is_holiday_fn=self.is_holiday)
@@ -277,12 +279,12 @@ class _SlotSearchContext:
 		self,
 		prop_start_dt: datetime,
 		prop_end_dt: datetime,
-	) -> Tuple[bool, Optional[str], Optional[str]]:
+	) -> tuple[bool, str | None, str | None]:
 		for ex_s, ex_e, entry_name in self.vehicle_intervals:
 			if intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e):
 				return False, entry_name, "vehicle"
 		if self.phone_intervals:
-			overlapping_phone_spans: List[Tuple[datetime, datetime]] = []
+			overlapping_phone_spans: list[tuple[datetime, datetime]] = []
 			first_phone_entry: Optional[str] = None
 			for ex_s, ex_e, entry_name in self.phone_intervals:
 				if intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e):
@@ -301,7 +303,7 @@ class _SlotSearchContext:
 		self,
 		prop_start_dt: datetime,
 		prop_end_dt: datetime,
-	) -> Tuple[int, bool, Optional[str], Optional[str]]:
+	) -> tuple[int, bool, str | None, str | None]:
 		if self.service_bay:
 			is_occupied = any(
 				intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e)
@@ -325,9 +327,9 @@ class _SlotSearchContext:
 
 	def _eval_tech_capacity(
 		self,
-		span: Dict[str, Any],
+		span: dict[str, Any],
 		avail_bays_count: int,
-	) -> Tuple[Optional[int], int, Optional[str], bool, Optional[str], Optional[str]]:
+	) -> tuple[int | None, int, str | None, bool, str | None, str | None]:
 		tech_available = True
 		tech_reason: Optional[str] = None
 		conflict_entry: Optional[str] = None
@@ -443,7 +445,7 @@ class _SlotSearchContext:
 		*,
 		include_all: bool = False,
 		max_slots: Optional[int] = None,
-	) -> List[Dict[str, Any]]:
+	) -> list[dict[str, Any]]:
 		"""Build available (and optional unavailable) slot dicts for one date using preloaded data."""
 		if not self.valid_hours:
 			return []
@@ -452,7 +454,7 @@ class _SlotSearchContext:
 		slot_limit = cint(max_slots) if max_slots else 0
 		step = timedelta(minutes=self.interval)
 		curr_time = self.op_start
-		slots: List[Dict[str, Any]] = []
+		slots: list[dict[str, Any]] = []
 
 		while curr_time < self.op_end:
 			if self.bs_td and self.be_td and self.bs_td <= curr_time < self.be_td:

@@ -759,6 +759,9 @@ PACKAGE_CAPABILITIES: dict[str, list[str]] = {
 	if spec.get("required_capabilities")
 }
 
+# Backward-compatible alias for Layer 1/3 helpers & external imports.
+PACKAGE_EQUIPMENT_TAGS: dict[str, list[str]] = PACKAGE_CAPABILITIES
+
 _UNDERCARRIAGE_INSPECTION_ITEMS: tuple[str, ...] = (
 	"Front Brake Pad Thickness (mm) & Rotor Runout",
 	"Rear Brake Pad Thickness (mm) & Caliper Slide Pins",
