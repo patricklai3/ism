@@ -37,6 +37,7 @@ from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_durati
 from ism.scheduling.shifts import fetch_leaves_with_period
 from ism.scheduling.skills import load_active_technician_employee_ids, load_active_technician_profiles
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
+from ism.utils.site_config import get_conf_float
 
 _ACTIVE_RO_STATUSES: Tuple[str, ...] = (
 	"Checked In",
@@ -81,7 +82,7 @@ def _resolve_next_open_date(target_date: str, holiday_list: Optional[str]) -> st
 def _load_ism_monitoring_settings() -> Dict[str, Any]:
 	shop = get_shop_settings()
 	raw_pct = 80.0
-	sigma = DEFAULT_SIGMA
+	sigma = get_conf_float("estimation_sigma", DEFAULT_SIGMA, min_value=0.01, max_value=2.0, clamp=True)
 	buffer_minutes = 0
 	default_labor_rate = 140.0
 	expiry_hours = 48
@@ -90,7 +91,6 @@ def _load_ism_monitoring_settings() -> Dict[str, Any]:
 		try:
 			doc = frappe.get_single("ISM Settings")
 			raw_pct = flt(getattr(doc, "estimation_percentile", 80.0) or 80.0)
-			sigma = flt(getattr(doc, "estimation_sigma", DEFAULT_SIGMA) or DEFAULT_SIGMA)
 			buffer_minutes = cint(getattr(doc, "buffer_padding_minutes", 0) or 0)
 			default_labor_rate = flt(getattr(doc, "default_labor_rate", 140.0) or 140.0)
 			expiry_hours = cint(getattr(doc, "authorization_token_expiry_hours", 48) or 48)

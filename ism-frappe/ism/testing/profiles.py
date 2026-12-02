@@ -157,7 +157,6 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 		"ISM Payment Transaction",
 		"Service Time Observation",
 		"Customer Portal Session",
-		"Portal OTP Challenge",
 		"SMS Audit Log",
 	):
 		if not frappe.db.exists("DocType", doctype):

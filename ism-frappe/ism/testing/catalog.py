@@ -1503,7 +1503,6 @@ def seed_accounting_and_settings(manifest: SimManifest) -> SimManifest:
 		"technician_designation": "Technician",
 		"enable_technician_capacity": 1,
 		"estimation_percentile": 80.0,
-		"estimation_sigma": 0.30,
 		"buffer_padding_minutes": 0,
 		"default_diagnostic_duration": 60,
 		"default_labor_rate": 140.0,

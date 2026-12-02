@@ -16,14 +16,9 @@ from ism.payments.contracts import (
 	SQUARE_ENV_SANDBOX,
 	SQUARE_ENVIRONMENTS,
 )
-from ism.portal.contracts import (
-	PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
-	PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS,
-)
 from ism.scheduling.time_utils import to_timedelta
 
 _DEFAULT_COUNTRY_CODE_RE = re.compile(r"^\+\d{1,3}$")
-_COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 
 
 class ISMSettings(Document):
@@ -35,9 +30,8 @@ class ISMSettings(Document):
 		self._validate_break_hours()
 		self._validate_estimation_parameters()
 		self._validate_pricing_parameters()
-		self._validate_comms_and_otp_settings()
+		self._validate_comms_settings()
 		self._validate_square_settings()
-		self._validate_customer_portal_parameters()
 		self._validate_self_serve_booking_settings()
 
 	def _normalize_sms_settings(self):
@@ -83,10 +77,6 @@ class ISMSettings(Document):
 			if self.estimation_percentile < 50.0 or self.estimation_percentile > 99.0:
 				frappe.throw(_("Estimation Percentile must be between 50% and 99%."))
 
-		if self.estimation_sigma is not None:
-			if self.estimation_sigma < 0.05 or self.estimation_sigma > 1.0:
-				frappe.throw(_("Estimation Sigma must be between 0.05 and 1.00."))
-
 		if self.buffer_padding_minutes is not None and self.buffer_padding_minutes < 0:
 			frappe.throw(_("Buffer Padding cannot be negative."))
 
@@ -97,73 +87,12 @@ class ISMSettings(Document):
 		if self.default_labor_rate is not None and flt(self.default_labor_rate) <= 0:
 			frappe.throw(_("Default Labor Rate must be greater than 0."))
 
-	def _validate_comms_and_otp_settings(self):
+	def _validate_comms_settings(self):
 		if self.sms_default_country_code is not None and str(self.sms_default_country_code).strip():
 			cc = str(self.sms_default_country_code).strip()
 			self.sms_default_country_code = cc
 			if not _DEFAULT_COUNTRY_CODE_RE.match(cc):
 				frappe.throw(_("Default Country Code must match +<1-3 digits> (e.g. +1)."))
-
-		if self.telnyx_webhook_tolerance_seconds is not None:
-			tol = cint(self.telnyx_webhook_tolerance_seconds)
-			if tol < 30 or tol > 3600:
-				frappe.throw(_("Webhook Replay Tolerance must be between 30 and 3600 seconds."))
-
-		if self.otp_code_length is not None:
-			length = cint(self.otp_code_length)
-			if length < 4 or length > 8:
-				frappe.throw(_("OTP Code Length must be between 4 and 8 digits."))
-
-		if self.otp_ttl_seconds is not None:
-			ttl = cint(self.otp_ttl_seconds)
-			if ttl < 60 or ttl > 900:
-				frappe.throw(_("OTP Expiry TTL must be between 60 and 900 seconds."))
-
-		if self.otp_resend_cooldown_seconds is not None:
-			cooldown = cint(self.otp_resend_cooldown_seconds)
-			if cooldown < 15 or cooldown > 300:
-				frappe.throw(_("OTP Resend Cooldown must be between 15 and 300 seconds."))
-
-		if self.otp_max_verify_attempts is not None:
-			max_attempts = cint(self.otp_max_verify_attempts)
-			if max_attempts < 1 or max_attempts > 10:
-				frappe.throw(_("OTP Max Verification Attempts must be between 1 and 10."))
-
-		if self.otp_lockout_seconds is not None:
-			lockout = cint(self.otp_lockout_seconds)
-			if lockout < 60 or lockout > 86400:
-				frappe.throw(_("OTP Lockout Window must be between 60 and 86400 seconds."))
-
-		if self.otp_phone_rate_limit_per_hour is not None and cint(self.otp_phone_rate_limit_per_hour) <= 0:
-			frappe.throw(_("OTP Per-Phone Rate Limit must be greater than 0."))
-
-		if self.otp_ip_rate_limit_per_hour is not None and cint(self.otp_ip_rate_limit_per_hour) <= 0:
-			frappe.throw(_("OTP Per-IP Rate Limit must be greater than 0."))
-
-		if self.portal_session_cookie_name is not None and str(self.portal_session_cookie_name).strip():
-			cookie_name = str(self.portal_session_cookie_name).strip()
-			self.portal_session_cookie_name = cookie_name
-			if not _COOKIE_NAME_RE.match(cookie_name):
-				frappe.throw(
-					_("Portal Session Cookie Name must be 3-64 characters using only letters, digits, '_' or '-'.")
-				)
-
-		if self.portal_session_ttl_days is not None:
-			ttl_days = cint(self.portal_session_ttl_days)
-			if ttl_days < 1 or ttl_days > 90:
-				frappe.throw(_("Portal Session TTL must be between 1 and 90 days."))
-
-		if (
-			self.transactional_email_rate_limit_per_hour is not None
-			and cint(self.transactional_email_rate_limit_per_hour) <= 0
-		):
-			frappe.throw(_("Transactional Email Per-Recipient Limit must be greater than 0."))
-
-		if (
-			self.transactional_email_ip_rate_limit_per_hour is not None
-			and cint(self.transactional_email_ip_rate_limit_per_hour) <= 0
-		):
-			frappe.throw(_("Transactional Email Per-IP Limit must be greater than 0."))
 
 	def _validate_square_settings(self):
 		if not self.square_environment:
@@ -242,17 +171,6 @@ class ISMSettings(Document):
 						frappe.ValidationError,
 					)
 
-	def _validate_customer_portal_parameters(self):
-		if self.portal_booking_token_ttl_days is not None:
-			ttl_days = cint(self.portal_booking_token_ttl_days)
-			if ttl_days < PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS or ttl_days > PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS:
-				frappe.throw(
-					_("Booking Portal Link TTL must be between {0} and {1} days.").format(
-						PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS, PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS
-					),
-					frappe.ValidationError,
-				)
-
 	def _validate_self_serve_booking_settings(self):
 		if self.self_serve_booking_title is not None:
 			title = str(self.self_serve_booking_title).strip()
@@ -267,16 +185,6 @@ class ISMSettings(Document):
 			max_packages = cint(self.self_serve_max_packages_per_booking)
 			if max_packages < 1 or max_packages > 10:
 				frappe.throw(_("Max Packages Per Booking must be between 1 and 10."))
-
-		if self.self_serve_booking_ip_rate_limit_per_hour is not None:
-			ip_limit = cint(self.self_serve_booking_ip_rate_limit_per_hour)
-			if ip_limit < 1 or ip_limit > 500:
-				frappe.throw(_("Self-Serve Booking IP Rate Limit must be between 1 and 500 per hour."))
-
-		if self.self_serve_booking_phone_rate_limit_per_day is not None:
-			phone_limit = cint(self.self_serve_booking_phone_rate_limit_per_day)
-			if phone_limit < 1 or phone_limit > 20:
-				frappe.throw(_("Self-Serve Booking Phone Rate Limit must be between 1 and 20 per day."))
 
 		if getattr(self, "max_concurrent_bookings_per_phone", None) is not None and str(
 			self.max_concurrent_bookings_per_phone

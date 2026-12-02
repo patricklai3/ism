@@ -76,24 +76,9 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		"sms_gateway_provider",
 		"sms_default_country_code",
 		"sms_enforce_opt_out",
-		"otp_code_length",
-		"otp_ttl_seconds",
-		"otp_resend_cooldown_seconds",
-		"otp_max_verify_attempts",
-		"otp_lockout_seconds",
-		"otp_phone_rate_limit_per_hour",
-		"otp_ip_rate_limit_per_hour",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"enable_customer_portal",
-		"portal_brand_name",
-		"portal_support_phone",
 		"portal_pickup_hours_text",
-		"portal_booking_token_ttl_days",
 		"portal_invoice_print_format",
-		"transactional_email_rate_limit_per_hour",
-		"transactional_email_ip_rate_limit_per_hour",
 		"customer_arrival_offset_minutes",
 		"reschedule_cutoff_hours",
 		"max_self_reschedules",
@@ -135,24 +120,9 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"sms_gateway_provider": "Mock (Deterministic Test)",
 			"sms_default_country_code": "+1",
 			"sms_enforce_opt_out": 1,
-			"otp_code_length": 6,
-			"otp_ttl_seconds": 300,
-			"otp_resend_cooldown_seconds": 60,
-			"otp_max_verify_attempts": 5,
-			"otp_lockout_seconds": 900,
-			"otp_phone_rate_limit_per_hour": 10,
-			"otp_ip_rate_limit_per_hour": 30,
-			"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-			"portal_session_cookie_samesite": "Lax",
-			"portal_session_secure_cookie": 1,
 			"enable_customer_portal": 1,
-			"portal_brand_name": "ISM EV Service",
-			"portal_support_phone": "416-555-0100",
 			"portal_pickup_hours_text": "Mon-Fri 8:00 AM - 6:00 PM",
-			"portal_booking_token_ttl_days": 30,
 			"portal_invoice_print_format": "Standard",
-			"transactional_email_rate_limit_per_hour": 2,
-			"transactional_email_ip_rate_limit_per_hour": 20,
 			"customer_arrival_offset_minutes": 15,
 			"reschedule_cutoff_hours": 2,
 			"max_self_reschedules": 3,
@@ -165,6 +135,19 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"square_location_id": "LMOCK00000001",
 			"square_mode_of_payment": settings.square_mode_of_payment or "Square",
 		})
+
+		conf_patcher = patch.dict(
+			frappe.conf,
+			{
+				"otp_phone_rate_limit_per_hour": 10,
+				"otp_ip_rate_limit_per_hour": 30,
+				"transactional_email_rate_limit_per_hour": 2,
+				"transactional_email_ip_rate_limit_per_hour": 20,
+			},
+			clear=False,
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 
 		self._local_sentinel = object()
 		self._saved_local_attrs = {
@@ -230,7 +213,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 
 	def _track_session_artifacts(self, phone_e164: str | None = None, ro_name: str | None = None) -> None:
 		if phone_e164:
-			for dt in ("Customer Portal Session", "Portal OTP Challenge", "SMS Audit Log"):
+			for dt in ("Customer Portal Session", "SMS Audit Log"):
 				for name in frappe.get_all(dt, filters={"phone_e164": phone_e164}, pluck="name"):
 					self.track(dt, name)
 		if ro_name:
@@ -619,7 +602,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			boot = portal_api.get_portal_bootstrap()
 			self.assertFalse(boot["authenticated"])
 			self.assertNotIn("hub", boot)
-			self.assertEqual(boot["shop"]["company_name"], "ISM EV Service")
+			self.assertTrue(boot["shop"]["company_name"])
 			boot_blob = json.dumps(boot)
 			for pii in (
 				"Secret Unauth Name 202",

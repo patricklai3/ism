@@ -224,7 +224,7 @@ class TestEstimationMath(ISMTestCase):
 	def test_tier1_f5_single_item_estimate_with_buffer(self):
 		"""F5: get_estimate adds buffer_padding_minutes from ISM Settings."""
 		self._require_service()
-		self._set_ism_settings(buffer_padding_minutes=10, estimation_percentile=0.80, estimation_sigma=0.30)
+		self._set_ism_settings(buffer_padding_minutes=10, estimation_percentile=0.80)
 		res = get_estimate(self.item_brake1, flat_rate_hours=1.0)  # Brake FRT 1.0 hr = 60m, sigma 0.20 -> P80 pure is 71
 		self.assertIsInstance(res, dict)
 		self.assertEqual(res["p_pure"], 71)
@@ -355,7 +355,7 @@ class TestEstimationMath(ISMTestCase):
 	def test_tier2_f5_missing_item_fallback_frt(self):
 		"""F5 Boundary: Missing Item in get_estimate uses fallback FRT."""
 		self._require_service()
-		self._set_ism_settings(buffer_padding_minutes=10, estimation_percentile=0.80, estimation_sigma=0.30)
+		self._set_ism_settings(buffer_padding_minutes=10, estimation_percentile=0.80)
 		res = get_estimate("NON_EXISTENT_PART_XYZ", fallback_frt=45.0, sigma=0.30)
 		# 45 min at 0.30 sigma P80 -> ceil(exp(ln(45) + 0.30*0.8416)) = 58 + 10 buffer = 68
 		self.assertIsInstance(res, dict)
@@ -528,7 +528,7 @@ class TestEstimationMath(ISMTestCase):
 	def test_estimate_repair_order_resolves_sigma_from_parts_json(self):
 		"""estimate_repair_order inspects JSON Repair Order Service.parts for item_group sigma."""
 		self._require_service()
-		self._set_ism_settings(buffer_padding_minutes=0, estimation_percentile=0.80, estimation_sigma=0.30)
+		self._set_ism_settings(buffer_padding_minutes=0, estimation_percentile=0.80)
 		ro = self.create_test_repair_order(customer=self.customer, vehicle=self.vehicle)
 		ro.append("services", {
 			"service_title": "Custom Seasonal Swap",

@@ -421,17 +421,6 @@ class TestSimulationFramework(ISMTestCase):
 		}).insert(ignore_permissions=True)
 
 		frappe.get_doc({
-			"doctype": "Portal OTP Challenge",
-			"challenge_id": f"chal-{ro_name}",
-			"purpose": "portal_login",
-			"phone_e164": "+15555550199",
-			"code_salt": "salt1234",
-			"code_hash": "1" * 64,
-			"status": "Pending",
-			"expires_at": "2026-12-31 23:59:59",
-		}).insert(ignore_permissions=True)
-
-		frappe.get_doc({
 			"doctype": "SMS Audit Log",
 			"direction": "Outbound",
 			"provider": "Mock (Deterministic Test)",
@@ -447,7 +436,6 @@ class TestSimulationFramework(ISMTestCase):
 			"Shop Board Event",
 			"ISM Payment Transaction",
 			"Customer Portal Session",
-			"Portal OTP Challenge",
 			"SMS Audit Log",
 		):
 			if frappe.db.exists("DocType", doctype):

@@ -191,21 +191,24 @@ class TestCommsSchemaAndContracts(ISMTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			bad_doc.insert(ignore_permissions=True)
 
-	def test_otp_challenge_and_portal_session_doctypes(self):
-		now = now_datetime()
-		challenge = frappe.get_doc({
-			"doctype": "Portal OTP Challenge",
-			"challenge_id": f"chal_{frappe.generate_hash(length=12)}",
-			"purpose": "portal_login",
-			"phone_e164": "+14165550199",
-			"code_salt": "a" * 32,
-			"code_hash": "b" * 64,
-			"status": "Pending",
-			"expires_at": add_to_date(now, seconds=300),
-		}).insert(ignore_permissions=True)
-		self.track(challenge)
-		self.assertEqual(challenge.status, "Pending")
+	def test_portal_session_slimmed_schema_and_redis_otp_cutover(self):
+		# Phase 5: Portal OTP Challenge DocType is removed in favor of ephemeral Redis OTP keys
+		self.assertFalse(frappe.db.exists("DocType", "Portal OTP Challenge"))
 
+		meta = frappe.get_meta("Customer Portal Session")
+		data_fields = [df.fieldname for df in meta.fields if df.fieldtype not in ("Section Break", "Column Break")]
+		self.assertEqual(len(data_fields), 13)
+		for dropped in (
+			"issued_ip",
+			"last_ip",
+			"user_agent_hash",
+			"source_otp_challenge",
+			"source_token_hash",
+			"revoked_reason",
+		):
+			self.assertNotIn(dropped, data_fields)
+
+		now = now_datetime()
 		session = frappe.get_doc({
 			"doctype": "Customer Portal Session",
 			"session_id": f"sess_{frappe.generate_hash(length=12)}",
@@ -216,37 +219,37 @@ class TestCommsSchemaAndContracts(ISMTestCase):
 			"status": "Active",
 			"issued_at": now,
 			"expires_at": add_to_date(now, days=30),
-			"source_otp_challenge": challenge.name,
 		}).insert(ignore_permissions=True)
 		self.track(session)
 		self.assertEqual(session.status, "Active")
 
 	def test_hooks_teardown_and_seed_idempotency(self):
+		from ism.comms.sessions import get_portal_session_signing_secret
+
 		daily = ism_hooks.scheduler_events.get("daily", [])
-		self.assertIn("ism.comms.otp.cleanup_expired_otp_challenges", daily)
+		self.assertNotIn("ism.comms.otp.cleanup_expired_otp_challenges", daily)
 		self.assertIn("ism.comms.sessions.cleanup_expired_portal_sessions", daily)
 		self.assertEqual(ism_hooks.default_log_clearing_doctypes.get("SMS Audit Log"), 180)
-		for dt in ("SMS Audit Log", "Portal OTP Challenge", "Customer Portal Session"):
+		for dt in ("SMS Audit Log", "Customer Portal Session"):
 			self.assertIn(dt, ism_hooks.ignore_links_on_delete)
+		self.assertNotIn("Portal OTP Challenge", ism_hooks.ignore_links_on_delete)
 
 		self.assertLess(_TEARDOWN_ORDER["Customer Portal Session"], _TEARDOWN_ORDER["Repair Order"])
-		self.assertLess(_TEARDOWN_ORDER["Portal OTP Challenge"], _TEARDOWN_ORDER["Repair Order"])
+		self.assertNotIn("Portal OTP Challenge", _TEARDOWN_ORDER)
 		self.assertLess(_TEARDOWN_ORDER["SMS Audit Log"], _TEARDOWN_ORDER["Repair Order"])
 		self.assertLess(_TEARDOWN_ORDER["SMS Opt Out"], _TEARDOWN_ORDER["Customer"])
 
-		settings = frappe.get_single("ISM Settings")
-		original_secret = settings.get_password("portal_session_signing_secret", raise_exception=False)
+		original_secret = get_portal_session_signing_secret(create_if_missing=False)
 		self.assertTrue(original_secret)
 
-		frappe.db.set_single_value("ISM Settings", {"sms_enforce_opt_out": 0, "portal_session_secure_cookie": 0})
+		frappe.db.set_single_value("ISM Settings", {"sms_enforce_opt_out": 0})
 		frappe.clear_cache(doctype="ISM Settings")
 		try:
 			setup_default_ism_settings()
 			reloaded = frappe.get_single("ISM Settings")
 			self.assertEqual(int(reloaded.sms_enforce_opt_out), 0)
-			self.assertEqual(int(reloaded.portal_session_secure_cookie), 0)
 			self.assertEqual(
-				reloaded.get_password("portal_session_signing_secret", raise_exception=False),
+				get_portal_session_signing_secret(create_if_missing=False),
 				original_secret,
 			)
 		finally:

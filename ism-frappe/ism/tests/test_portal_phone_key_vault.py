@@ -44,7 +44,6 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 	_SETTINGS_FIELDS = (
 		"sms_gateway_provider",
 		"enable_customer_portal",
-		"portal_brand_name",
 		"enable_ready_for_pickup_sms",
 		"customer_journey_demo_mode",
 	)
@@ -58,7 +57,6 @@ class TestPortalPhoneKeyVault(ISMTestCase):
 		self._update_settings({
 			"sms_gateway_provider": "Mock (Deterministic Test)",
 			"enable_customer_portal": 1,
-			"portal_brand_name": "ISM EV Service",
 			"enable_ready_for_pickup_sms": 0,
 			"customer_journey_demo_mode": 0,
 		})

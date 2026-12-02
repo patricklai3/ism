@@ -75,7 +75,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		doc = frappe.get_single("ISM Settings")
 		return {
 			"estimation_percentile": getattr(doc, "estimation_percentile", 0.80),
-			"estimation_sigma": getattr(doc, "estimation_sigma", 0.30),
 			"buffer_padding_minutes": getattr(doc, "buffer_padding_minutes", 0),
 		}
 
@@ -147,7 +146,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		calibrated packages use calibrated stats directly and ignore billing labor_hours edits."""
 		self._set_ism_settings(
 			estimation_percentile=0.80,
-			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
 		)
 
@@ -225,7 +223,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		"""Diagnostic (00xx) or exclude_from_time_calibration=1 packages never use calibrated median."""
 		self._set_ism_settings(
 			estimation_percentile=0.80,
-			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
 		)
 		diag_pkg = self._create_package(
@@ -258,7 +255,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		"""Same-corner (group, LH) jobs get alpha_g discount; opposite-side (LH + RH) stay independent."""
 		self._set_ism_settings(
 			estimation_percentile=0.80,
-			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
 		)
 		grp = self._create_overlap_group("9931", manual_factor=0.50)
@@ -356,7 +352,6 @@ class TestTimeCalibrationConsumers(ISMTestCase):
 		respects manual self_serve_duration_minutes override, and leaks zero internal fields."""
 		self._set_ism_settings(
 			estimation_percentile=0.80,
-			estimation_sigma=0.30,
 			buffer_padding_minutes=0,
 		)
 		grp = self._create_overlap_group("9932", manual_factor=0.50)

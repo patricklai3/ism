@@ -631,7 +631,7 @@ def _send_reschedule_confirmation_sms(
 	if not target_phone:
 		return False
 
-	shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Automotive"
+	shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Auto Service"
 	display_dt = (new_appointment or {}).get("display_datetime") or (
 		f"{(new_appointment or {}).get('display_date', '')} at {(new_appointment or {}).get('display_time', '')}"
 	).strip()

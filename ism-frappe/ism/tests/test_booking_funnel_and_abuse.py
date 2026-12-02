@@ -133,23 +133,9 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		"self_serve_booking_intro",
 		"self_serve_max_packages_per_booking",
 		"self_serve_require_email",
-		"self_serve_booking_ip_rate_limit_per_hour",
-		"self_serve_booking_phone_rate_limit_per_day",
-		"self_serve_honeypot_enabled",
 		"sms_gateway_provider",
 		"sms_default_country_code",
 		"sms_enforce_opt_out",
-		"otp_code_length",
-		"otp_ttl_seconds",
-		"otp_resend_cooldown_seconds",
-		"otp_max_verify_attempts",
-		"otp_lockout_seconds",
-		"otp_phone_rate_limit_per_hour",
-		"otp_ip_rate_limit_per_hour",
-		"portal_session_cookie_name",
-		"portal_session_ttl_days",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"operating_hours_start",
 		"operating_hours_end",
 		"break_start",
@@ -198,23 +184,9 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			self_serve_booking_intro="Choose your vehicle and services to book online.",
 			self_serve_max_packages_per_booking=5,
 			self_serve_require_email=0,
-			self_serve_booking_ip_rate_limit_per_hour=15,
-			self_serve_booking_phone_rate_limit_per_day=3,
-			self_serve_honeypot_enabled=1,
 			sms_gateway_provider="Mock (Deterministic Test)",
 			sms_default_country_code="+1",
 			sms_enforce_opt_out=1,
-			otp_code_length=6,
-			otp_ttl_seconds=300,
-			otp_resend_cooldown_seconds=15,
-			otp_max_verify_attempts=3,
-			otp_lockout_seconds=900,
-			otp_phone_rate_limit_per_hour=20,
-			otp_ip_rate_limit_per_hour=50,
-			portal_session_cookie_name="ism_portal_session",
-			portal_session_ttl_days=30,
-			portal_session_cookie_samesite="Lax",
-			portal_session_secure_cookie=1,
 			operating_hours_start="08:00:00",
 			operating_hours_end="17:00:00",
 			break_start="12:00:00",
@@ -233,6 +205,28 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			enable_waiter_preference=1,
 			buffer_padding_minutes=0,
 		)
+		conf_patcher = patch.dict(
+			frappe.conf,
+			{
+				"self_serve_booking_ip_rate_limit_per_hour": 15,
+				"self_serve_booking_phone_rate_limit_per_day": 3,
+				"self_serve_honeypot_enabled": 1,
+				"otp_code_length": 6,
+				"otp_ttl_seconds": 300,
+				"otp_resend_cooldown_seconds": 15,
+				"otp_max_verify_attempts": 3,
+				"otp_lockout_seconds": 900,
+				"otp_phone_rate_limit_per_hour": 20,
+				"otp_ip_rate_limit_per_hour": 50,
+				"portal_session_cookie_name": "ism_portal_session",
+				"portal_session_ttl_days": 30,
+				"portal_session_cookie_samesite": "Lax",
+				"portal_session_secure_cookie": 1,
+			},
+			clear=False,
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 
 		clear_booking_rate_limits()
 		clear_comms_rate_limits()
@@ -315,7 +309,6 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 	def _track_artifacts_for_phone(self, phone_e164: str) -> None:
 		for doctype, field in (
 			("Schedule Entry", "provisional_phone"),
-			("Portal OTP Challenge", "phone_e164"),
 			("Customer Portal Session", "phone_e164"),
 			("SMS Audit Log", "phone_e164"),
 		):
@@ -632,7 +625,9 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		)
 		self.assertGreaterEqual(len(sai_rows), 1)
 
-		# Verify P1 portal session & Link to Portal OTP Challenge.name
+		# Verify P1 portal session & ephemeral Redis OTP consumption
+		from ism.comms.otp import _get_otp_challenge_state
+
 		verified_session = verify_portal_session(cookie_value)
 		self.assertIsNotNone(verified_session)
 		self.assertEqual(verified_session.auth_method, BOOKING_SESSION_AUTH_METHOD)
@@ -641,15 +636,9 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertEqual(verified_session.phone_e164, phone_e164)
 		self.assertEqual(verified_session.customer, matched_cust.name)
 
-		challenge_doc_name = frappe.db.get_value(
-			"Portal OTP Challenge", {"challenge_id": challenge_id}, "name"
-		)
-		session_source_link = frappe.db.get_value(
-			"Customer Portal Session",
-			{"session_id": verified_session.session_id},
-			"source_otp_challenge",
-		)
-		self.assertEqual(session_source_link, challenge_doc_name)
+		otp_state = _get_otp_challenge_state(challenge_id)
+		self.assertIsNotNone(otp_state)
+		self.assertEqual(otp_state["status"], "Consumed")
 
 		# Verify confirmation SMS in Mock outbox & SMS Audit Log (7:45 AM, zero buffer/08:00/internal leaks)
 		outbox = get_mock_sms_outbox()
@@ -993,14 +982,12 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertEqual(frappe.local.response.get("http_status_code"), 409)
 		self.assertEqual(frappe.db.count("Schedule Entry", {"provisional_phone": phone_e164}), 0)
 
-		challenge_state = frappe.db.get_value(
-			"Portal OTP Challenge",
-			{"challenge_id": challenge_id},
-			["status", "consumed_at"],
-			as_dict=True,
-		)
+		from ism.comms.otp import _get_otp_challenge_state
+
+		challenge_state = _get_otp_challenge_state(challenge_id)
+		self.assertIsNotNone(challenge_state)
 		self.assertEqual(challenge_state["status"], "Verified")
-		self.assertIsNone(challenge_state["consumed_at"])
+		self.assertEqual(challenge_state["consumed_at_ts"], "")
 
 		# 4. Retry with otp_code=None on next open slot 08:45 (09:00 internal) -> succeeds!
 		retry_res = confirm_self_serve_booking(
@@ -1027,10 +1014,10 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		se = frappe.get_doc("Schedule Entry", retry_res["booking_reference"])
 		self.assertEqual(to_timedelta(se.scheduled_time), to_timedelta("09:00:00"))
 
-		consumed_after = frappe.db.get_value(
-			"Portal OTP Challenge", {"challenge_id": challenge_id}, "consumed_at"
-		)
-		self.assertIsNotNone(consumed_after)
+		consumed_state = _get_otp_challenge_state(challenge_id)
+		self.assertIsNotNone(consumed_state)
+		self.assertEqual(consumed_state["status"], "Consumed")
+		self.assertTrue(consumed_state["consumed_at_ts"])
 
 		# Verify no second OTP SMS was sent (only the 1 Booking Confirmation SMS was added)
 		otp_sms_messages = [
@@ -1302,104 +1289,104 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self._track_artifacts_for_phone(phone_dup)
 
 		# 8. Per-phone daily cap (both Redis and MariaDB authoritative enforcement)
-		self._set_ism_settings(self_serve_booking_phone_rate_limit_per_day=2)
 		phone_daily = "+14165550193"
 		clear_booking_rate_limits()
 		clear_comms_rate_limits()
 
-		# 8a. Redis-enforced daily cap
-		record_phone_daily_booking(phone_daily)
-		record_phone_daily_booking(phone_daily)
-		redis_daily_res = request_booking_otp(
-			package_ids=[self.bookable_pkg.name],
-			target_date=str(add_days(self.base_date, 2)),
-			customer_arrival_time="07:45",
-			customer_name="Daily Redis",
-			phone=phone_daily,
-			vehicle_model="Model 3",
-			vehicle_year=2023,
-			vehicle_color="Pearl White",
-			license_plate="EVTEST1",
-			form_nonce=valid_nonce,
-		)
-		self.assertFalse(redis_daily_res["success"])
-		self.assertEqual(redis_daily_res["error_code"], ERR_PHONE_DAILY_LIMIT)
-		self.assertEqual(frappe.local.response.get("http_status_code"), 429)
-
-		# 8b. MariaDB-enforced daily cap even after Redis keys are flushed
-		clear_booking_rate_limits()
-		for offset_day in (2, 3):
-			se_doc = frappe.get_doc(
-				{
-					"doctype": "Schedule Entry",
-					"entry_type": "Diagnostic",
-					"status": "Scheduled",
-					"scheduled_date": str(add_days(self.base_date, offset_day)),
-					"scheduled_time": "08:00:00",
-					"estimated_duration": 60,
-					"service_bay": self.bay1,
-					"booking_source": BOOKING_SOURCE,
-					"provisional_phone": phone_daily,
-					"provisional_customer_name": "Daily DB",
-				}
-			).insert(ignore_permissions=True)
-			self.track(se_doc)
-
-		db_daily_res = request_booking_otp(
-			package_ids=[self.bookable_pkg.name],
-			target_date=str(add_days(self.base_date, 4)),
-			customer_arrival_time="07:45",
-			customer_name="Daily DB",
-			phone=phone_daily,
-			vehicle_model="Model 3",
-			vehicle_year=2023,
-			vehicle_color="Pearl White",
-			license_plate="EVTEST1",
-			form_nonce=valid_nonce,
-		)
-		self.assertFalse(db_daily_res["success"])
-		self.assertEqual(db_daily_res["error_code"], ERR_PHONE_DAILY_LIMIT)
-		self.assertEqual(frappe.local.response.get("http_status_code"), 429)
-
-		# 9. Per-IP hourly cap -> 429 RATE_LIMITED
-		self._set_ism_settings(self_serve_booking_ip_rate_limit_per_hour=2)
-		clear_booking_rate_limits()
-		clear_comms_rate_limits()
-		frappe.local.request_ip = "203.0.113.99"
-
-		for idx in range(2):
-			phone_ip = f"+1416555017{idx}"
-			res_ok = request_booking_otp(
+		with patch.dict(frappe.conf, {"self_serve_booking_phone_rate_limit_per_day": 2}, clear=False):
+			# 8a. Redis-enforced daily cap
+			record_phone_daily_booking(phone_daily)
+			record_phone_daily_booking(phone_daily)
+			redis_daily_res = request_booking_otp(
 				package_ids=[self.bookable_pkg.name],
-				target_date=str(self.base_date),
+				target_date=str(add_days(self.base_date, 2)),
 				customer_arrival_time="07:45",
-				customer_name=f"IP User {idx}",
-				phone=phone_ip,
+				customer_name="Daily Redis",
+				phone=phone_daily,
 				vehicle_model="Model 3",
 				vehicle_year=2023,
 				vehicle_color="Pearl White",
 				license_plate="EVTEST1",
 				form_nonce=valid_nonce,
 			)
-			self.assertTrue(res_ok["success"])
-			self._track_artifacts_for_phone(phone_ip)
+			self.assertFalse(redis_daily_res["success"])
+			self.assertEqual(redis_daily_res["error_code"], ERR_PHONE_DAILY_LIMIT)
+			self.assertEqual(frappe.local.response.get("http_status_code"), 429)
 
-		res_blocked = request_booking_otp(
-			package_ids=[self.bookable_pkg.name],
-			target_date=str(self.base_date),
-			customer_arrival_time="07:45",
-			customer_name="IP User Over",
-			phone="+14165550179",
-			vehicle_model="Model 3",
-			vehicle_year=2023,
-			vehicle_color="Pearl White",
-			license_plate="EVTEST1",
-			form_nonce=valid_nonce,
-		)
-		self.assertFalse(res_blocked["success"])
-		self.assertEqual(res_blocked["error_code"], ERR_RATE_LIMITED)
-		self.assertEqual(frappe.local.response.get("http_status_code"), 429)
-		self.assertGreater(res_blocked.get("retry_after_seconds", 0), 0)
+			# 8b. MariaDB-enforced daily cap even after Redis keys are flushed
+			clear_booking_rate_limits()
+			for offset_day in (2, 3):
+				se_doc = frappe.get_doc(
+					{
+						"doctype": "Schedule Entry",
+						"entry_type": "Diagnostic",
+						"status": "Scheduled",
+						"scheduled_date": str(add_days(self.base_date, offset_day)),
+						"scheduled_time": "08:00:00",
+						"estimated_duration": 60,
+						"service_bay": self.bay1,
+						"booking_source": BOOKING_SOURCE,
+						"provisional_phone": phone_daily,
+						"provisional_customer_name": "Daily DB",
+					}
+				).insert(ignore_permissions=True)
+				self.track(se_doc)
+
+			db_daily_res = request_booking_otp(
+				package_ids=[self.bookable_pkg.name],
+				target_date=str(add_days(self.base_date, 4)),
+				customer_arrival_time="07:45",
+				customer_name="Daily DB",
+				phone=phone_daily,
+				vehicle_model="Model 3",
+				vehicle_year=2023,
+				vehicle_color="Pearl White",
+				license_plate="EVTEST1",
+				form_nonce=valid_nonce,
+			)
+			self.assertFalse(db_daily_res["success"])
+			self.assertEqual(db_daily_res["error_code"], ERR_PHONE_DAILY_LIMIT)
+			self.assertEqual(frappe.local.response.get("http_status_code"), 429)
+
+		# 9. Per-IP hourly cap -> 429 RATE_LIMITED
+		clear_booking_rate_limits()
+		clear_comms_rate_limits()
+		frappe.local.request_ip = "203.0.113.99"
+
+		with patch.dict(frappe.conf, {"self_serve_booking_ip_rate_limit_per_hour": 2}, clear=False):
+			for idx in range(2):
+				phone_ip = f"+1416555017{idx}"
+				res_ok = request_booking_otp(
+					package_ids=[self.bookable_pkg.name],
+					target_date=str(self.base_date),
+					customer_arrival_time="07:45",
+					customer_name=f"IP User {idx}",
+					phone=phone_ip,
+					vehicle_model="Model 3",
+					vehicle_year=2023,
+					vehicle_color="Pearl White",
+					license_plate="EVTEST1",
+					form_nonce=valid_nonce,
+				)
+				self.assertTrue(res_ok["success"])
+				self._track_artifacts_for_phone(phone_ip)
+
+			res_blocked = request_booking_otp(
+				package_ids=[self.bookable_pkg.name],
+				target_date=str(self.base_date),
+				customer_arrival_time="07:45",
+				customer_name="IP User Over",
+				phone="+14165550179",
+				vehicle_model="Model 3",
+				vehicle_year=2023,
+				vehicle_color="Pearl White",
+				license_plate="EVTEST1",
+				form_nonce=valid_nonce,
+			)
+			self.assertFalse(res_blocked["success"])
+			self.assertEqual(res_blocked["error_code"], ERR_RATE_LIMITED)
+			self.assertEqual(frappe.local.response.get("http_status_code"), 429)
+			self.assertGreater(res_blocked.get("retry_after_seconds", 0), 0)
 
 	def test_p4_portal_link_handoff_present_and_import_error_fallback(self) -> None:
 		# 1. P4 present: ism.portal.auth.create_booking_portal_link returns tokenized relative URL
@@ -1863,10 +1850,8 @@ class TestBookingHostedRoute(ISMTestCase):
 	_SETTINGS_FIELDS: tuple[str, ...] = (
 		"enable_self_serve_booking",
 		"sms_gateway_provider",
-		"portal_session_signing_secret",
 		"self_serve_booking_title",
 		"self_serve_booking_intro",
-		"self_serve_honeypot_enabled",
 	)
 
 	def setUp(self) -> None:
@@ -1883,11 +1868,19 @@ class TestBookingHostedRoute(ISMTestCase):
 		self._set_settings(
 			enable_self_serve_booking=1,
 			sms_gateway_provider="Mock (Deterministic Test)",
-			portal_session_signing_secret="test-p5-wave3-booking-secret-key-1234567890",
 			self_serve_booking_title="Book Your EV Service",
 			self_serve_booking_intro="Select your vehicle and drop-off time.",
-			self_serve_honeypot_enabled=1,
 		)
+		conf_patcher = patch.dict(
+			frappe.conf,
+			{
+				"portal_session_signing_secret": "test-p5-wave3-booking-secret-key-1234567890",
+				"self_serve_honeypot_enabled": 1,
+			},
+			clear=False,
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 
 	def tearDown(self) -> None:
 		self._set_settings(**self._prev_settings)

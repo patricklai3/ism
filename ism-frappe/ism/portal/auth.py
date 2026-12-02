@@ -63,6 +63,7 @@ from ism.portal.contracts import (
 	hash_portal_token,
 )
 from ism.utils.demo_mode import is_demo_mode
+from ism.utils.site_config import get_conf_int
 
 __all__ = [
 	"assert_portal_enabled",
@@ -456,10 +457,12 @@ def create_booking_portal_link(schedule_entry: str) -> str:
 	if not locked_rows:
 		frappe.throw(_("Schedule Entry {0} not found.").format(se_name), frappe.DoesNotExistError)
 
-	settings = _get_settings()
-	ttl_days = cint(getattr(settings, "portal_booking_token_ttl_days", None) or 0)
-	if ttl_days < PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS or ttl_days > PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS:
-		ttl_days = PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS
+	ttl_days = get_conf_int(
+		"portal_booking_token_ttl_days",
+		PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
+		min_value=PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS,
+		max_value=PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
+	)
 
 	raw_token = secrets.token_urlsafe(32)
 	token_hash = hash_portal_token(raw_token)
@@ -499,15 +502,11 @@ def get_public_portal_branding() -> dict[str, Any]:
 	)
 
 	company_name = (
-		(getattr(settings, "portal_brand_name", None) or "").strip()
-		or ((company_row.get("company_name") or "").strip() if company_row else "")
+		((company_row.get("company_name") or "").strip() if company_row else "")
 		or (default_company or "").strip()
-		or "ISM Automotive"
+		or "ISM Auto Service"
 	)
-	support_phone = (
-		(getattr(settings, "portal_support_phone", None) or "").strip()
-		or ((company_row.get("phone_no") or "").strip() if company_row else "")
-	)
+	support_phone = (company_row.get("phone_no") or "").strip() if company_row else ""
 	pickup_hours_text = (
 		(getattr(settings, "portal_pickup_hours_text", None) or "").strip()
 		or _format_operating_hours_fallback(settings)
@@ -1179,7 +1178,6 @@ def verify_portal_login_otp(
 				customer=primary_customer,
 				phone_e164=verified_phone,
 				schedule_entry=primary_schedule_entry,
-				source_otp_challenge=source_challenge_id,
 				client_ip=client_ip,
 				user_agent=user_agent,
 				set_response_cookie=set_response_cookie,
@@ -1191,7 +1189,6 @@ def verify_portal_login_otp(
 			customer=primary_customer,
 			phone_e164=verified_phone,
 			schedule_entry=primary_schedule_entry,
-			source_otp_challenge=source_challenge_id,
 			client_ip=client_ip,
 			user_agent=user_agent,
 			set_response_cookie=set_response_cookie,

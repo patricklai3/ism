@@ -11,7 +11,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from ism.scheduling.capacity import load_package_tags_map
-from ism.scheduling.estimation_light import estimate_total_duration
+from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_duration
 from ism.scheduling.skills import (
 	get_required_capabilities_for_packages,
 	get_required_skills_for_packages,
@@ -22,6 +22,7 @@ from ism.scheduling.calibration_runtime import (
 	resolve_package_calibrated_params,
 )
 from ism.utils.demo_mode import compute_demo_package_entry, is_demo_mode, is_demo_package_id
+from ism.utils.site_config import get_conf_float
 from ism.utils.tesla_manual import (
 	detect_service_side,
 	is_in_generation_range,
@@ -350,7 +351,9 @@ def _get_catalog_settings() -> Dict[str, Any]:
 	defaults: Dict[str, Any] = {
 		"default_labor_rate": 140.0,
 		"currency": "CAD",
-		"estimation_sigma": 0.30,
+		"estimation_sigma": get_conf_float(
+			"estimation_sigma", DEFAULT_SIGMA, min_value=0.01, max_value=2.0, clamp=True
+		),
 		"estimation_percentile": 0.80,
 		"buffer_padding_minutes": 0,
 		"default_diagnostic_duration": 60,
@@ -365,10 +368,6 @@ def _get_catalog_settings() -> Dict[str, Any]:
 	raw_rate = flt(getattr(doc, "default_labor_rate", 0) or 0)
 	if raw_rate > 0:
 		defaults["default_labor_rate"] = raw_rate
-
-	raw_sigma = getattr(doc, "estimation_sigma", None)
-	if raw_sigma is not None and flt(raw_sigma) > 0:
-		defaults["estimation_sigma"] = min(2.0, max(0.01, flt(raw_sigma)))
 
 	raw_pct = getattr(doc, "estimation_percentile", None)
 	if raw_pct is not None and flt(raw_pct) > 0:

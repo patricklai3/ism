@@ -297,7 +297,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			telnyx_api_key="KEY_TELNYX_TEST_SECRET",
 			sms_sender_id="+14165550100",
 			telnyx_webhook_public_key=raw_b64_pub,
-			telnyx_webhook_tolerance_seconds=300,
 		)
 
 		# 1. Valid Ed25519 accepted (200)
@@ -360,7 +359,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self._configure_settings(
 			sms_gateway_provider="Mock (Deterministic Test)",
 			telnyx_webhook_public_key=raw_b64_pub,
-			telnyx_webhook_tolerance_seconds=300,
 		)
 		ed_headers = _sign_ed25519(priv, raw_body, now)
 		code, resp = self._invoke_webhook(raw_body, ed_headers)

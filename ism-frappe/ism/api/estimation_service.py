@@ -23,6 +23,7 @@ from ism.scheduling.calibration_runtime import (
 	is_diagnostic_service,
 	resolve_package_calibrated_params,
 )
+from ism.utils.site_config import get_conf_float
 from ism.utils.tesla_manual import detect_service_side
 
 _MIN_PERCENTILE = 0.50
@@ -188,7 +189,13 @@ def _resolve_estimation_options(settings, kwargs: Dict[str, Any]) -> Dict[str, A
 		)
 
 	settings_sigma = float(
-		_get_numeric_setting(settings, "estimation_sigma", DEFAULT_SIGMA, min_val=_MIN_SIGMA, max_val=_MAX_SIGMA)
+		get_conf_float(
+			"estimation_sigma",
+			DEFAULT_SIGMA,
+			min_value=_MIN_SIGMA,
+			max_value=_MAX_SIGMA,
+			settings=settings,
+		)
 	)
 	raw_sigma = kwargs.get("sigma")
 	if raw_sigma is not None and raw_sigma != "":

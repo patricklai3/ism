@@ -208,7 +208,6 @@ doc_events = {
 
 scheduler_events = {
 	"daily": [
-		"ism.comms.otp.cleanup_expired_otp_challenges",
 		"ism.comms.sessions.cleanup_expired_portal_sessions",
 		"ism.portal.pin_vault.purge_stale_closed_ro_pins",
 	],
@@ -250,7 +249,6 @@ scheduler_events = {
 
 ignore_links_on_delete = [
 	"SMS Audit Log",
-	"Portal OTP Challenge",
 	"Customer Portal Session",
 ]
 

@@ -1,6 +1,8 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import hmac
@@ -14,15 +16,20 @@ from urllib.parse import urlparse
 import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime
-from frappe.utils.password import decrypt, set_encrypted_password
 
 from ism.comms.contracts import (
 	DEFAULT_PORTAL_COOKIE_NAME,
 	SESSION_AUTH_METHODS,
 	SESSION_SCOPE_TYPES,
 	PortalSessionInfo,
-	get_client_ip,
 	normalize_phone_e164,
+)
+from ism.utils.site_config import (
+	PORTAL_SESSION_SIGNING_SECRET_KEY,
+	get_conf_bool,
+	get_conf_int,
+	get_conf_str,
+	get_or_create_site_secret,
 )
 
 __all__ = [
@@ -57,102 +64,45 @@ def _get_settings(settings: Any = None) -> Any:
 
 
 def get_portal_cookie_name(settings: Any = None) -> str:
-	"""Return the configured portal session cookie name, falling back to the default."""
-	cfg = _get_settings(settings)
-	raw = getattr(cfg, "portal_session_cookie_name", None)
-	if isinstance(raw, str):
-		cleaned = raw.strip()
-		if _COOKIE_NAME_RE.match(cleaned):
-			return cleaned
-	return DEFAULT_PORTAL_COOKIE_NAME
-
-
-_SIGNING_SECRET_LOCK_TIMEOUT_SECONDS = 5
-_PASSWORD_DUMMY_MASK = "*" * 16
-
-
-def _get_signing_secret_lock_name() -> str:
-	site_name = str(getattr(frappe.local, "site", "") or "")
-	site_hash = hashlib.sha256(site_name.encode("utf-8")).hexdigest()[:16]
-	return f"ism_signing_secret:{site_hash}"
-
-
-def _read_signing_secret_from_auth() -> str | None:
-	"""Read portal_session_signing_secret from __Auth using a current read (FOR UPDATE)."""
-	rows = frappe.db.sql(
-		"""
-		SELECT `password`
-		FROM `__Auth`
-		WHERE `doctype` = %s
-			AND `name` = %s
-			AND `fieldname` = %s
-			AND `encrypted` = 1
-		LIMIT 1
-		FOR UPDATE
-		""",
-		("ISM Settings", "ISM Settings", "portal_session_signing_secret"),
-		as_dict=True,
+	"""Return the configured portal session cookie name from ``frappe.conf`` or default."""
+	return get_conf_str(
+		"portal_session_cookie_name",
+		DEFAULT_PORTAL_COOKIE_NAME,
+		pattern=_COOKIE_NAME_RE,
+		settings=settings,
 	)
-	if not rows or not rows[0].get("password"):
-		return None
-	decrypted = decrypt(rows[0]["password"])
-	if isinstance(decrypted, str) and decrypted.strip():
-		return decrypted
-	return None
+
+
+def _get_session_ttl_days(settings: Any = None) -> int:
+	return get_conf_int(
+		"portal_session_ttl_days",
+		_DEFAULT_SESSION_TTL_DAYS,
+		min_value=1,
+		max_value=90,
+		settings=settings,
+	)
+
+
+def _get_last_seen_throttle_seconds(settings: Any = None) -> int:
+	return get_conf_int(
+		"portal_session_last_seen_throttle_seconds",
+		LAST_SEEN_THROTTLE_SECONDS,
+		min_value=0,
+		settings=settings,
+	)
 
 
 def get_portal_session_signing_secret(settings: Any = None, *, create_if_missing: bool = True) -> bytes | None:
-	"""Resolve portal_session_signing_secret from ISM Settings, lazily generating if blank."""
-	cfg = _get_settings(settings)
-	secret = cfg.get_password("portal_session_signing_secret", raise_exception=False)
+	"""Resolve ``portal_session_signing_secret`` from ``frappe.conf`` / ``site_config.json`` (CH-470)."""
+	del settings  # Crypto secrets live in site_config.json, never ISM Settings / tabSingles.
+	secret = get_or_create_site_secret(
+		PORTAL_SESSION_SIGNING_SECRET_KEY,
+		lambda: secrets.token_urlsafe(48),
+		create_if_missing=create_if_missing,
+	)
 	if isinstance(secret, str) and secret.strip():
 		return secret.encode("utf-8")
-
-	if not create_if_missing:
-		return None
-
-	lock_name = _get_signing_secret_lock_name()
-	acquired = False
-	try:
-		lock_rows = frappe.db.sql(
-			"SELECT GET_LOCK(%s, %s)",
-			(lock_name, _SIGNING_SECRET_LOCK_TIMEOUT_SECONDS),
-		)
-		acquired = bool(lock_rows and lock_rows[0] and cint(lock_rows[0][0]) == 1)
-		if not acquired:
-			existing = _read_signing_secret_from_auth()
-			if existing:
-				return existing.encode("utf-8")
-			frappe.throw(_("Unable to initialize portal session signing secret. Please retry."))
-
-		existing = _read_signing_secret_from_auth()
-		if existing:
-			return existing.encode("utf-8")
-
-		generated = secrets.token_urlsafe(48)
-		set_encrypted_password(
-			"ISM Settings",
-			"ISM Settings",
-			generated,
-			fieldname="portal_session_signing_secret",
-		)
-		frappe.db.set_single_value(
-			"ISM Settings",
-			"portal_session_signing_secret",
-			_PASSWORD_DUMMY_MASK,
-			update_modified=False,
-		)
-		frappe.clear_document_cache("ISM Settings", "ISM Settings")
-		if not getattr(frappe.flags, "in_test", False):
-			# Persist cold-start signing secret before RELEASE_LOCK and across GET /book requests.
-			frappe.db.commit()  # nosemgrep
-		return generated.encode("utf-8")
-	finally:
-		if acquired:
-			try:
-				frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
-			except Exception:
-				pass
+	return None
 
 
 def _extract_request_hostname(request: Any) -> str:
@@ -213,27 +163,23 @@ def _is_loopback_http_request() -> bool:
 
 def should_use_secure_cookie(settings: Any = None) -> bool:
 	"""Return True unless portal_session_secure_cookie=0 AND the active request is loopback HTTP."""
-	cfg = _get_settings(settings)
-	raw_flag = getattr(cfg, "portal_session_secure_cookie", 1)
-	if raw_flag is None or cint(raw_flag) != 0:
+	require_secure = get_conf_bool("portal_session_secure_cookie", True, settings=settings)
+	if require_secure:
 		return True
 	return not _is_loopback_http_request()
 
 
 def _get_cookie_samesite(settings: Any = None) -> str:
-	cfg = _get_settings(settings)
-	samesite = getattr(cfg, "portal_session_cookie_samesite", "Lax")
-	return samesite if samesite in _ALLOWED_SAMESITE else "Lax"
+	return get_conf_str(
+		"portal_session_cookie_samesite",
+		"Lax",
+		allowed=_ALLOWED_SAMESITE,
+		settings=settings,
+	)
 
 
 def _hash_secret(raw_secret: str) -> str:
 	return hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
-
-
-def _short_hash(value: str | None) -> str | None:
-	if not isinstance(value, str) or not value.strip():
-		return None
-	return hashlib.sha256(value.strip().encode("utf-8")).hexdigest()[:24]
 
 
 def _sign_payload(payload: str, secret_bytes: bytes) -> str:
@@ -288,34 +234,11 @@ def _read_request_cookie(settings: Any = None) -> str | None:
 	return cookies.get(get_portal_cookie_name(settings))
 
 
-def _resolve_user_agent(user_agent: str | None) -> str | None:
-	if isinstance(user_agent, str) and user_agent.strip():
-		return user_agent.strip()
-	if user_agent is None and getattr(frappe.local, "request", None):
-		try:
-			header_ua = frappe.get_request_header("User-Agent")
-			if isinstance(header_ua, str) and header_ua.strip():
-				return header_ua.strip()
-		except Exception:
-			return None
-	return None
-
-
 def _clean_optional_str(value: str | None) -> str | None:
 	if not isinstance(value, str):
 		return None
 	cleaned = value.strip()
 	return cleaned or None
-
-
-def _resolve_otp_challenge_link(source_otp_challenge: str | None) -> str | None:
-	cleaned = _clean_optional_str(source_otp_challenge)
-	if not cleaned:
-		return None
-	if frappe.db.exists("Portal OTP Challenge", cleaned):
-		return cleaned
-	matched_name = frappe.db.get_value("Portal OTP Challenge", {"challenge_id": cleaned}, "name")
-	return matched_name or cleaned
 
 
 def _row_to_session_info(row: Any, *, cookie_value: str | None = None) -> PortalSessionInfo:
@@ -342,26 +265,22 @@ def _create_session_record(
 	phone_e164: str | None,
 	repair_order: str | None,
 	schedule_entry: str | None,
-	source_otp_challenge: str | None,
-	source_token_hash: str | None,
-	client_ip: str | None,
-	user_agent_hash: str | None,
 	set_response_cookie: bool,
 	settings: Any = None,
 ) -> PortalSessionInfo:
-	cfg = _get_settings(settings)
-	ttl_days = cint(getattr(cfg, "portal_session_ttl_days", _DEFAULT_SESSION_TTL_DAYS)) or _DEFAULT_SESSION_TTL_DAYS
+	ttl_days = _get_session_ttl_days(settings)
 	max_age_seconds = ttl_days * 86400
 
 	session_id = secrets.token_urlsafe(24)
 	raw_secret = secrets.token_urlsafe(32)
 	token_hash = _hash_secret(raw_secret)
-	secret_bytes = get_portal_session_signing_secret(cfg, create_if_missing=True)
+	secret_bytes = get_portal_session_signing_secret(settings, create_if_missing=True)
+	if not secret_bytes:
+		frappe.throw(_("Unable to initialize portal session signing secret."))
 	cookie_value = _build_signed_cookie(session_id, raw_secret, secret_bytes)
 
 	issued_dt = now_datetime()
 	expires_dt = add_to_date(issued_dt, days=ttl_days)
-	resolved_ip = get_client_ip(ip_override=client_ip)
 
 	doc = frappe.get_doc({
 		"doctype": "Customer Portal Session",
@@ -377,16 +296,11 @@ def _create_session_record(
 		"issued_at": issued_dt,
 		"expires_at": expires_dt,
 		"last_seen_at": issued_dt,
-		"issued_ip": resolved_ip,
-		"last_ip": resolved_ip,
-		"user_agent_hash": user_agent_hash,
-		"source_otp_challenge": source_otp_challenge,
-		"source_token_hash": source_token_hash,
 	})
 	doc.insert(ignore_permissions=True)
 
 	if set_response_cookie:
-		set_portal_session_cookie(cookie_value, max_age_seconds=max_age_seconds, settings=cfg)
+		set_portal_session_cookie(cookie_value, max_age_seconds=max_age_seconds, settings=settings)
 
 	return PortalSessionInfo(
 		session_id=session_id,
@@ -417,10 +331,9 @@ def set_portal_session_cookie(
 	if not cookie_manager:
 		return
 
-	cfg = _get_settings(settings)
-	cookie_name = get_portal_cookie_name(cfg)
-	is_secure = should_use_secure_cookie(cfg)
-	samesite = _get_cookie_samesite(cfg)
+	cookie_name = get_portal_cookie_name(settings)
+	is_secure = should_use_secure_cookie(settings)
+	samesite = _get_cookie_samesite(settings)
 	clamped_max_age = max(cint(max_age_seconds), 0)
 
 	cookie_kwargs: dict[str, Any] = {
@@ -445,8 +358,7 @@ def clear_portal_session_cookie(*, settings: Any = None) -> None:
 	if not cookie_manager:
 		return
 
-	cfg = _get_settings(settings)
-	cookie_name = get_portal_cookie_name(cfg)
+	cookie_name = get_portal_cookie_name(settings)
 
 	pending_cookies = getattr(cookie_manager, "cookies", None)
 	if isinstance(pending_cookies, dict):
@@ -461,8 +373,8 @@ def clear_portal_session_cookie(*, settings: Any = None) -> None:
 		"",
 		max_age=0,
 		httponly=True,
-		secure=should_use_secure_cookie(cfg),
-		samesite=_get_cookie_samesite(cfg),
+		secure=should_use_secure_cookie(settings),
+		samesite=_get_cookie_samesite(settings),
 	)
 
 
@@ -474,13 +386,13 @@ def issue_portal_session(
 	phone_e164: str | None = None,
 	repair_order: str | None = None,
 	schedule_entry: str | None = None,
-	source_otp_challenge: str | None = None,
 	source_magic_token: str | None = None,
 	client_ip: str | None = None,
 	user_agent: str | None = None,
 	set_response_cookie: bool = True,
 ) -> PortalSessionInfo:
 	"""Issue a new persistent signed portal session and persist only SHA-256(raw_secret)."""
+	del source_magic_token, client_ip, user_agent  # Write-only forensic audit columns trimmed in Phase 5.
 	if auth_method not in SESSION_AUTH_METHODS:
 		raise ValueError(f"Unsupported auth_method: {auth_method!r}")
 	if scope_type not in SESSION_SCOPE_TYPES:
@@ -500,9 +412,6 @@ def issue_portal_session(
 			"At least one binding subject (customer, phone_e164, repair_order, or schedule_entry) is required."
 		)
 
-	resolved_otp = _resolve_otp_challenge_link(source_otp_challenge)
-	resolved_ua = _resolve_user_agent(user_agent)
-
 	return _create_session_record(
 		auth_method=auth_method,
 		scope_type=scope_type,
@@ -510,10 +419,6 @@ def issue_portal_session(
 		phone_e164=clean_phone,
 		repair_order=clean_ro,
 		schedule_entry=clean_se,
-		source_otp_challenge=resolved_otp,
-		source_token_hash=_short_hash(source_magic_token),
-		client_ip=client_ip,
-		user_agent_hash=_short_hash(resolved_ua),
 		set_response_cookie=set_response_cookie,
 		settings=cfg,
 	)
@@ -526,9 +431,8 @@ def verify_portal_session(
 	required_scope_type: str | None = None,
 ) -> PortalSessionInfo | None:
 	"""Verify signed portal session cookie against DB token_hash, status, expiry, and optional scope."""
-	cfg = _get_settings()
-	token = cookie_value if cookie_value is not None else _read_request_cookie(cfg)
-	parsed = _parse_and_verify_cookie(token, cfg)
+	token = cookie_value if cookie_value is not None else _read_request_cookie()
+	parsed = _parse_and_verify_cookie(token)
 	if not parsed:
 		return None
 
@@ -572,12 +476,14 @@ def verify_portal_session(
 		return None
 
 	if touch:
+		throttle_sec = _get_last_seen_throttle_seconds()
 		last_seen_dt = get_datetime(row.last_seen_at) if row.last_seen_at else None
-		if last_seen_dt is None or (now - last_seen_dt).total_seconds() > LAST_SEEN_THROTTLE_SECONDS:
+		if last_seen_dt is None or (now - last_seen_dt).total_seconds() > throttle_sec:
 			frappe.db.set_value(
 				"Customer Portal Session",
 				row.name,
-				{"last_seen_at": now, "last_ip": get_client_ip()},
+				"last_seen_at",
+				now,
 				update_modified=False,
 			)
 
@@ -597,9 +503,8 @@ def rotate_portal_session(
 	if scope_type is not None and scope_type not in SESSION_SCOPE_TYPES:
 		raise ValueError(f"Unsupported scope_type: {scope_type!r}")
 
-	cfg = _get_settings()
-	token = cookie_value if cookie_value is not None else _read_request_cookie(cfg)
-	parsed = _parse_and_verify_cookie(token, cfg)
+	token = cookie_value if cookie_value is not None else _read_request_cookie()
+	parsed = _parse_and_verify_cookie(token)
 	if not parsed:
 		frappe.throw(_("Invalid or expired portal session."), frappe.AuthenticationError)
 
@@ -617,10 +522,7 @@ def rotate_portal_session(
 			scope_repair_order,
 			scope_schedule_entry,
 			status,
-			expires_at,
-			source_otp_challenge,
-			source_token_hash,
-			user_agent_hash
+			expires_at
 		FROM `tabCustomer Portal Session`
 		WHERE session_id = %s
 		FOR UPDATE
@@ -649,7 +551,6 @@ def rotate_portal_session(
 		{
 			"status": "Rotated",
 			"revoked_at": now,
-			"revoked_reason": "Rotated",
 		},
 		update_modified=False,
 	)
@@ -663,9 +564,6 @@ def rotate_portal_session(
 		else (row.scope_schedule_entry or None)
 	)
 
-	resolved_ua = _resolve_user_agent(None)
-	ua_hash = _short_hash(resolved_ua) if resolved_ua else (row.user_agent_hash or None)
-
 	return _create_session_record(
 		auth_method=row.auth_method,
 		scope_type=new_scope_type,
@@ -673,12 +571,7 @@ def rotate_portal_session(
 		phone_e164=row.phone_e164 or None,
 		repair_order=new_ro,
 		schedule_entry=new_se,
-		source_otp_challenge=row.source_otp_challenge or None,
-		source_token_hash=row.source_token_hash or None,
-		client_ip=None,
-		user_agent_hash=ua_hash,
 		set_response_cookie=set_response_cookie,
-		settings=cfg,
 	)
 
 
@@ -690,8 +583,7 @@ def revoke_portal_session(
 	clear_response_cookie: bool = True,
 ) -> bool:
 	"""Atomically lock and revoke a portal session by session_id or verified cookie."""
-	cfg = _get_settings()
-	clean_reason = (reason or "User signed out").strip()[:140]
+	del reason  # Write-only revocation reason column trimmed in Phase 5.
 	revoked = False
 
 	clean_sid = _clean_optional_str(session_id)
@@ -713,14 +605,13 @@ def revoke_portal_session(
 				{
 					"status": "Revoked",
 					"revoked_at": now_datetime(),
-					"revoked_reason": clean_reason,
 				},
 				update_modified=False,
 			)
 			revoked = True
 	else:
-		token = cookie_value if cookie_value is not None else _read_request_cookie(cfg)
-		parsed = _parse_and_verify_cookie(token, cfg)
+		token = cookie_value if cookie_value is not None else _read_request_cookie()
+		parsed = _parse_and_verify_cookie(token)
 		if parsed:
 			parsed_sid, raw_secret = parsed
 			rows = frappe.db.sql(
@@ -744,37 +635,35 @@ def revoke_portal_session(
 					{
 						"status": "Revoked",
 						"revoked_at": now_datetime(),
-						"revoked_reason": clean_reason,
 					},
 					update_modified=False,
 				)
 				revoked = True
 
 	if clear_response_cookie:
-		clear_portal_session_cookie(settings=cfg)
+		clear_portal_session_cookie()
 
 	return revoked
 
 
-def _bulk_revoke_rows(names: list[str], reason: str) -> int:
+def _bulk_revoke_rows(names: list[str]) -> int:
 	if not names:
 		return 0
 	now = now_datetime()
-	clean_reason = (reason or "Bulk revocation").strip()[:140]
-	placeholders = ", ".join(["%s"] * len(names))
 	frappe.db.sql(
-		f"""
+		"""
 		UPDATE `tabCustomer Portal Session`
-		SET status = 'Revoked', revoked_at = %s, revoked_reason = %s
-		WHERE name IN ({placeholders})
+		SET status = 'Revoked', revoked_at = %s
+		WHERE name IN %s
 		""",
-		(now, clean_reason, *names),
+		(now, tuple(names)),
 	)
 	return len(names)
 
 
 def revoke_all_sessions_for_phone(phone_e164: str, *, reason: str = "Bulk revocation") -> int:
 	"""Revoke all active portal sessions matching an E.164 phone number."""
+	del reason
 	cfg = _get_settings()
 	default_cc = getattr(cfg, "sms_default_country_code", None) or "+1"
 	normalized_phone = normalize_phone_e164(phone_e164, default_country_code=default_cc)
@@ -787,11 +676,12 @@ def revoke_all_sessions_for_phone(phone_e164: str, *, reason: str = "Bulk revoca
 		""",
 		(normalized_phone,),
 	)
-	return _bulk_revoke_rows(list(names), reason)
+	return _bulk_revoke_rows(list(names))
 
 
 def revoke_all_sessions_for_customer(customer: str, *, reason: str = "Bulk revocation") -> int:
 	"""Revoke all active portal sessions linked to a Customer."""
+	del reason
 	clean_customer = _clean_optional_str(customer)
 	if not clean_customer:
 		return 0
@@ -804,7 +694,7 @@ def revoke_all_sessions_for_customer(customer: str, *, reason: str = "Bulk revoc
 		""",
 		(clean_customer,),
 	)
-	return _bulk_revoke_rows(list(names), reason)
+	return _bulk_revoke_rows(list(names))
 
 
 def cleanup_expired_portal_sessions() -> int:
@@ -824,14 +714,13 @@ def cleanup_expired_portal_sessions() -> int:
 		)
 	)
 	if overdue_names:
-		placeholders = ", ".join(["%s"] * len(overdue_names))
 		frappe.db.sql(
-			f"""
+			"""
 			UPDATE `tabCustomer Portal Session`
 			SET status = 'Expired'
-			WHERE name IN ({placeholders})
+			WHERE name IN %s
 			""",
-			tuple(overdue_names),
+			(tuple(overdue_names),),
 		)
 
 	purge_names = list(
@@ -847,13 +736,12 @@ def cleanup_expired_portal_sessions() -> int:
 		)
 	)
 	if purge_names:
-		placeholders = ", ".join(["%s"] * len(purge_names))
 		frappe.db.sql(
-			f"""
+			"""
 			DELETE FROM `tabCustomer Portal Session`
-			WHERE name IN ({placeholders})
+			WHERE name IN %s
 			""",
-			tuple(purge_names),
+			(tuple(purge_names),),
 		)
 
 	return len(set(overdue_names) | set(purge_names))

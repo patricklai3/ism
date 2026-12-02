@@ -37,13 +37,7 @@ class TestPortalPagesAndSSR(ISMTestCase):
 
 	_SETTINGS_FIELDS = (
 		"enable_customer_portal",
-		"portal_brand_name",
-		"portal_support_phone",
 		"portal_pickup_hours_text",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
-		"portal_booking_token_ttl_days",
 	)
 
 	def _save_settings(self, updates: dict) -> None:
@@ -69,13 +63,7 @@ class TestPortalPagesAndSSR(ISMTestCase):
 		self._save_settings(
 			{
 				"enable_customer_portal": 1,
-				"portal_brand_name": "ISM Test Auto Clinic",
-				"portal_support_phone": "416-555-0100",
 				"portal_pickup_hours_text": "Mon-Fri 8:00 AM - 6:00 PM",
-				"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-				"portal_session_cookie_samesite": "Lax",
-				"portal_session_secure_cookie": 1,
-				"portal_booking_token_ttl_days": 30,
 			}
 		)
 		clear_portal_auth_rate_limits()
@@ -167,18 +155,23 @@ class TestPortalPagesAndSSR(ISMTestCase):
 		self._attach_request(cookie_value=None)
 		self._attach_cookie_manager()
 
+		from ism.portal.auth import get_public_portal_branding
+
+		expected_company = get_public_portal_branding()["company_name"]
+		self.assertTrue(expected_company)
+
 		with patch.object(frappe, "form_dict", frappe._dict()):
 			ctx = frappe._dict()
 			get_portal_page_context(ctx)
 			self.assertFalse(ctx.portal_boot["authenticated"])
 			self.assertIsNone(ctx.portal_boot["active_ro"])
 			self.assertIsNone(ctx.portal_boot["active_schedule_entry"])
-			self.assertEqual(ctx.portal_boot["shop"]["company_name"], "ISM Test Auto Clinic")
+			self.assertEqual(ctx.portal_boot["shop"]["company_name"], expected_company)
 
 			html = get_response_content("portal")
 
 		self.assertIn('<meta name="referrer" content="no-referrer" />', html.split("</head>", 1)[0])
-		self.assertIn("ISM Test Auto Clinic", html)
+		self.assertIn(expected_company, html)
 		self.assertIn("/assets/ism/portal/portal.css", html)
 		self.assertIn("/assets/ism/portal/app.js", html)
 		self.assertIn('name="ism-csrf-token"', html)

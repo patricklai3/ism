@@ -344,14 +344,17 @@ class TestBookableCatalog(ISMTestCase):
 		self.assertEqual(cards[pkg.name]["price_min"], 330.0)
 		self.assertEqual(cards[pkg.name]["price_display_label"], "$330.00 CAD")
 
-		# 2. Custom ISM Settings.estimation_sigma affects FRT-derived duration
-		self._set_ism_settings(estimation_sigma=0.60, estimation_percentile=80.0, buffer_padding_minutes=0)
-		reqs_high_sigma = compute_packages_booking_requirements([pkg.name])
+		# 2. Custom frappe.conf estimation_sigma override affects FRT-derived duration
+		from unittest.mock import patch
+
+		self._set_ism_settings(estimation_percentile=80.0, buffer_padding_minutes=0)
+		with patch.dict(frappe.conf, {"estimation_sigma": 0.60}, clear=False):
+			reqs_high_sigma = compute_packages_booking_requirements([pkg.name])
 		expected_high = estimate_total_duration([90.0], sigma=0.60, percentile=0.80)
 		self.assertEqual(reqs_high_sigma["duration_minutes"], expected_high)
 
-		self._set_ism_settings(estimation_sigma=0.10, estimation_percentile=80.0, buffer_padding_minutes=0)
-		reqs_low_sigma = compute_packages_booking_requirements([pkg.name])
+		with patch.dict(frappe.conf, {"estimation_sigma": 0.10}, clear=False):
+			reqs_low_sigma = compute_packages_booking_requirements([pkg.name])
 		expected_low = estimate_total_duration([90.0], sigma=0.10, percentile=0.80)
 		self.assertEqual(reqs_low_sigma["duration_minutes"], expected_low)
 		self.assertGreater(reqs_high_sigma["duration_minutes"], reqs_low_sigma["duration_minutes"])

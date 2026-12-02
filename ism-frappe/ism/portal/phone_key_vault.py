@@ -5,7 +5,7 @@
 
 Stores official Tesla driver invite URLs (``https://ts.la/...`` / ``https://*.tesla.com/...``)
 inside an RO-bound or Schedule-Entry-bound authenticated JSON envelope encrypted with
-``cryptography.fernet.Fernet`` (using ``ISM Settings.portal_pin_encryption_key``) and persisted
+``cryptography.fernet.Fernet`` (using ``portal_pin_encryption_key`` from ``site_config.json``) and persisted
 strictly in Frappe's ``__Auth`` table via ``set_encrypted_password``.
 
 Security invariants:
@@ -1376,7 +1376,7 @@ def dispatch_vehicle_release_credential_sms(
 		if not target_phone:
 			return False
 
-		shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Automotive"
+		shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Auto Service"
 		vehicle_display = (
 			format_vehicle_display(vehicle, fallback=_("your vehicle"))
 			if vehicle

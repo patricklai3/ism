@@ -172,38 +172,40 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		)
 
 	def test_ism_settings_customer_portal_schema_and_seeding(self):
+		from ism.utils.site_config import get_portal_pin_encryption_key
+
 		meta = frappe.get_meta("ISM Settings")
 		expected_fields = {
 			"sb_customer_portal": "Section Break",
 			"enable_customer_portal": "Check",
-			"portal_brand_name": "Data",
-			"portal_support_phone": "Data",
 			"portal_pickup_hours_text": "Small Text",
 			"cb_customer_portal": "Column Break",
-			"portal_booking_token_ttl_days": "Int",
 			"portal_invoice_print_format": "Data",
-			"portal_pin_encryption_key": "Password",
 			"portal_pin_prompt_disclaimer": "Small Text",
+			"portal_phone_key_disclaimer": "Small Text",
 		}
 		for fieldname, fieldtype in expected_fields.items():
 			df = meta.get_field(fieldname)
 			self.assertIsNotNone(df, f"ISM Settings missing field {fieldname}")
 			self.assertEqual(df.fieldtype, fieldtype)
 
-		pin_key_df = meta.get_field("portal_pin_encryption_key")
-		self.assertEqual(int(pin_key_df.read_only or 0), 1)
-		self.assertEqual(int(pin_key_df.no_copy or 0), 1)
+		for dropped in (
+			"portal_brand_name",
+			"portal_support_phone",
+			"portal_booking_token_ttl_days",
+			"portal_pin_encryption_key",
+		):
+			self.assertIsNone(meta.get_field(dropped), f"Phase 5 dropped {dropped} from ISM Settings")
 
 		setup_default_ism_settings()
 		settings = frappe.get_single("ISM Settings")
 		self.assertEqual(int(settings.enable_customer_portal), 1)
-		self.assertEqual(int(settings.portal_booking_token_ttl_days), PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS)
 		self.assertEqual(settings.portal_invoice_print_format, PORTAL_DEFAULT_INVOICE_PRINT_FORMAT)
 		self.assertTrue(settings.portal_pin_prompt_disclaimer)
 		self.assertEqual(settings.portal_pin_prompt_disclaimer, DEFAULT_PIN_PROMPT_DISCLAIMER)
 
-		fernet_key = settings.get_password("portal_pin_encryption_key", raise_exception=False)
-		self.assertTrue(fernet_key, "portal_pin_encryption_key must be auto-seeded")
+		fernet_key = get_portal_pin_encryption_key(create_if_missing=False)
+		self.assertTrue(fernet_key, "portal_pin_encryption_key must be auto-seeded in site_config.json")
 		cipher = Fernet(fernet_key.encode("ascii"))
 		token = cipher.encrypt(b"0427")
 		self.assertEqual(cipher.decrypt(token), b"0427")
@@ -215,25 +217,38 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		reloaded = frappe.get_single("ISM Settings")
 		self.assertEqual(int(reloaded.enable_customer_portal), 0)
 		self.assertEqual(
-			reloaded.get_password("portal_pin_encryption_key", raise_exception=False),
+			get_portal_pin_encryption_key(create_if_missing=False),
 			fernet_key,
 		)
 
-	def test_ism_settings_portal_booking_token_ttl_validation(self):
+	def test_portal_booking_token_ttl_site_config_bounds(self):
+		from unittest.mock import patch
+
+		from ism.utils.site_config import get_conf_int
+
 		for invalid_ttl in (0, -5, PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS + 1):
-			settings = frappe.new_doc("ISM Settings")
-			settings.portal_booking_token_ttl_days = invalid_ttl
-			with self.assertRaises(frappe.ValidationError, msg=f"Should reject TTL {invalid_ttl}"):
-				settings.validate()
+			with patch.dict(frappe.conf, {"portal_booking_token_ttl_days": invalid_ttl}, clear=False):
+				resolved = get_conf_int(
+					"portal_booking_token_ttl_days",
+					PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
+					min_value=PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS,
+					max_value=PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
+				)
+				self.assertEqual(resolved, PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS)
 
 		for valid_ttl in (
 			PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS,
 			PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
 			PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
 		):
-			settings = frappe.new_doc("ISM Settings")
-			settings.portal_booking_token_ttl_days = valid_ttl
-			settings.validate()
+			with patch.dict(frappe.conf, {"portal_booking_token_ttl_days": valid_ttl}, clear=False):
+				resolved = get_conf_int(
+					"portal_booking_token_ttl_days",
+					PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
+					min_value=PORTAL_BOOKING_TOKEN_TTL_MIN_DAYS,
+					max_value=PORTAL_BOOKING_TOKEN_TTL_MAX_DAYS,
+				)
+				self.assertEqual(resolved, valid_ttl)
 
 	def test_repair_order_pin_to_drive_schema(self):
 		meta = frappe.get_meta("Repair Order")
@@ -334,7 +349,7 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		self.assertIn("ism.portal.pin_vault.on_schedule_entry_update_sync_pin", se_on_update)
 
 		daily_jobs = ism_hooks.scheduler_events["daily"]
-		self.assertIn("ism.comms.otp.cleanup_expired_otp_challenges", daily_jobs)
+		self.assertNotIn("ism.comms.otp.cleanup_expired_otp_challenges", daily_jobs)
 		self.assertIn("ism.comms.sessions.cleanup_expired_portal_sessions", daily_jobs)
 		self.assertIn("ism.portal.pin_vault.purge_stale_closed_ro_pins", daily_jobs)
 

@@ -26,6 +26,7 @@ from ism.comms.contracts import (
 	normalize_inbound_sms_keyword,
 	normalize_phone_e164,
 )
+from ism.utils.site_config import get_conf_int
 
 _MAX_ERROR_MESSAGE_LEN = 500
 _DEFAULT_HELP_REPLY_TEXT = "Reply STOP to unsubscribe from SMS alerts, or call the shop for assistance."
@@ -331,7 +332,13 @@ def verify_webhook_request(
 				lower_headers[str(key).lower()] = str(val)
 
 	provider = (getattr(settings, "sms_gateway_provider", None) or "Disabled").strip()
-	tolerance = cint(getattr(settings, "telnyx_webhook_tolerance_seconds", 300)) or 300
+	tolerance = get_conf_int(
+		"telnyx_webhook_tolerance_seconds",
+		300,
+		min_value=30,
+		max_value=3600,
+		settings=settings,
+	)
 	ed25519_key = (getattr(settings, "telnyx_webhook_public_key", None) or "").strip()
 
 	ed25519_sig = lower_headers.get("telnyx-signature-ed25519")

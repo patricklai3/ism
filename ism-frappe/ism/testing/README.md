@@ -32,7 +32,7 @@ ISM uses a layered, deterministic testing and simulation stack backed by a clean
 
 - **Company & Ledger**: `company="Lightspeed EV"`, `company_abbr="LEV"`, `currency="CAD"`, `warehouse="Main Shop Stores - LEV"`, `tax_templates`: `sales_hst_13`, `purchase_hst_13` (13% HST), `price_lists`: `selling` (`Standard Selling`), `buying` (`Standard Buying`).
 - **Modes of Payment** (`modes_of_payment`): `debit_interac`, `credit_card`, `e_transfer`, `cash`, `bank_draft`, `wire_transfer` — all enabled and GL-mapped to `Operating Bank - LEV` or `Cash - LEV`.
-- **Canonical `ISM Settings`**: `08:00:00`–`17:00:00`, break `12:00:00`–`12:30:00`, `default_slot_interval=30`, `estimation_percentile=80.0`, `estimation_sigma=0.30`, `default_labor_rate=140.0`, `shop_supplies_percentage=0.0`, `shop_supplies_cap=0.0`, `cost_tolerance_percentage=10.0`, `cost_tolerance_flat_amount=20.0`.
+- **Canonical `ISM Settings`**: `08:00:00`–`17:00:00`, break `12:00:00`–`12:30:00`, `default_slot_interval=30`, `estimation_percentile=80.0`, `default_labor_rate=140.0`, `shop_supplies_percentage=0.0`, `shop_supplies_cap=0.0`, `cost_tolerance_percentage=10.0`, `cost_tolerance_flat_amount=20.0`.
 - **Workforce (`users`, `techs`, `leave_types`)**:
   - `users`: `manager` (`manager@lightspeedev.ca`), `advisor` (`advisor@lightspeedev.ca`), `parts` (`parts@lightspeedev.ca`), `tech` (`tech@lightspeedev.ca`, locked at `ISM Technician` + `Maintenance User` without `permlevel=1` write access).
   - `techs`: `marcus` (*Marcus Vance*), `elena` (*Elena Rostova*), `devon` (*Devon Brooks*), `noah` (*Noah Patel*), `inactive_tech` (*Victor Halvorsen*, `Left`).

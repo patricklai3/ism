@@ -41,25 +41,11 @@ class TestCommsSessions(ISMTestCase):
 			self.track("Customer Portal Session", name)
 		return name
 
-	def _create_otp_challenge(self, phone_e164: str = "+14165550199"):
-		doc = frappe.get_doc({
-			"doctype": "Portal OTP Challenge",
-			"challenge_id": f"chal_{frappe.generate_hash(length=12)}",
-			"purpose": "portal_login",
-			"phone_e164": phone_e164,
-			"code_salt": "a" * 32,
-			"code_hash": "b" * 64,
-			"status": "Verified",
-			"expires_at": add_to_date(now_datetime(), seconds=300),
-		}).insert(ignore_permissions=True)
-		return self.track(doc)
-
 	def test_issue_and_verify_all_auth_methods_and_secret_hashing(self):
 		customer = self.create_test_customer()
 		vehicle = self.create_test_vehicle(customer=customer.name)
 		ro = self.create_test_repair_order(customer=customer.name, vehicle=vehicle.name)
 		se = self.create_test_schedule_entry(customer=customer.name, repair_order=ro.name)
-		challenge = self._create_otp_challenge("+14165550199")
 
 		# 1. magic_link session bound to repair_order
 		raw_magic = "magic_tok_super_secret_value_98765"
@@ -96,8 +82,6 @@ class TestCommsSessions(ISMTestCase):
 		self.assertEqual(magic_doc.token_hash, expected_token_hash)
 		self.assertNotEqual(magic_doc.token_hash, raw_secret)
 		self.assertNotEqual(magic_doc.token_hash, magic_info.cookie_value)
-		self.assertEqual(magic_doc.source_token_hash, hashlib.sha256(raw_magic.encode("utf-8")).hexdigest()[:24])
-		self.assertEqual(magic_doc.user_agent_hash, hashlib.sha256(raw_ua.encode("utf-8")).hexdigest()[:24])
 		for field_val in magic_doc.as_dict().values():
 			if isinstance(field_val, str):
 				self.assertNotIn(raw_secret, field_val)
@@ -112,19 +96,16 @@ class TestCommsSessions(ISMTestCase):
 		self.assertEqual(verified_magic.repair_order, ro.name)
 		self.assertIsNone(verified_magic.cookie_value)
 
-		# 2. sms_otp session bound to customer + formatted phone + OTP challenge
+		# 2. sms_otp session bound to customer + formatted phone
 		otp_info = issue_portal_session(
 			auth_method="sms_otp",
 			scope_type="customer",
 			customer=customer.name,
 			phone_e164="(416) 555-0199",
-			source_otp_challenge=challenge.name,
 			set_response_cookie=False,
 		)
-		otp_doc_name = self._track_session(otp_info.session_id)
+		self._track_session(otp_info.session_id)
 		self.assertEqual(otp_info.phone_e164, "+14165550199")
-		otp_doc = frappe.get_doc("Customer Portal Session", otp_doc_name)
-		self.assertEqual(otp_doc.source_otp_challenge, challenge.name)
 		verified_otp = verify_portal_session(otp_info.cookie_value, required_scope_type="customer")
 		self.assertIsNotNone(verified_otp)
 		self.assertEqual(verified_otp.customer, customer.name)
@@ -192,23 +173,18 @@ class TestCommsSessions(ISMTestCase):
 		self.assertEqual(queried_session_table, [])
 
 	def test_lazy_signing_secret_generation_when_blank(self):
-		settings = frappe.get_single("ISM Settings")
-		original_secret = settings.get_password("portal_session_signing_secret", raise_exception=False)
+		from ism.utils.site_config import PORTAL_SESSION_SIGNING_SECRET_KEY
 
-		try:
-			frappe.db.sql(
-				"DELETE FROM `__Auth` WHERE doctype = 'ISM Settings' AND name = 'ISM Settings' AND fieldname = 'portal_session_signing_secret'"
-			)
-			frappe.db.set_single_value("ISM Settings", "portal_session_signing_secret", "")
-			frappe.clear_cache(doctype="ISM Settings")
-
-			reloaded = frappe.get_single("ISM Settings")
-			self.assertFalse(reloaded.get_password("portal_session_signing_secret", raise_exception=False))
-
+		persisted: dict[str, str] = {}
+		with (
+			patch.dict(frappe.conf, {PORTAL_SESSION_SIGNING_SECRET_KEY: ""}, clear=False),
+			patch("ism.utils.site_config._read_site_config_key", return_value=None),
+			patch("frappe.installer.update_site_config", side_effect=lambda k, v: persisted.__setitem__(k, v)),
+		):
 			# Unauthenticated verify returns None without throwing when secret is absent
 			self.assertIsNone(verify_portal_session("v1.abc.def.ghi"))
 
-			# Issuing lazily generates and persists a secret in ISM Settings
+			# Issuing lazily generates and persists a secret via site_config.json without touching ISM Settings
 			info = issue_portal_session(
 				auth_method="sms_otp",
 				phone_e164="+14165550166",
@@ -216,23 +192,16 @@ class TestCommsSessions(ISMTestCase):
 			)
 			self._track_session(info.session_id)
 
-			frappe.clear_cache(doctype="ISM Settings")
-			persisted = get_portal_session_signing_secret(create_if_missing=False)
-			self.assertIsNotNone(persisted)
-			self.assertGreaterEqual(len(persisted), 48)
+			resolved = get_portal_session_signing_secret(create_if_missing=False)
+			self.assertIsNotNone(resolved)
+			self.assertGreaterEqual(len(resolved), 48)
+			self.assertEqual(persisted.get(PORTAL_SESSION_SIGNING_SECRET_KEY), resolved.decode("utf-8"))
 			self.assertIsNotNone(verify_portal_session(info.cookie_value))
-		finally:
-			if original_secret:
-				restored = frappe.get_single("ISM Settings")
-				restored.portal_session_signing_secret = original_secret
-				restored.save(ignore_permissions=True)
-			frappe.clear_cache(doctype="ISM Settings")
 
 	def test_request_cookie_reading_and_throttled_last_seen_at(self):
 		info = issue_portal_session(
 			auth_method="sms_otp",
 			phone_e164="+14165550177",
-			client_ip="198.51.100.1",
 			set_response_cookie=False,
 		)
 		doc_name = self._track_session(info.session_id)
@@ -246,7 +215,7 @@ class TestCommsSessions(ISMTestCase):
 			frappe.db.get_value("Customer Portal Session", doc_name, "last_seen_at")
 		)
 
-		# Immediate verify within 300s must NOT rewrite last_seen_at or last_ip
+		# Immediate verify within 300s must NOT rewrite last_seen_at
 		with (
 			patch.object(frappe.local, "request", fake_request, create=True),
 			patch.object(frappe.local, "request_ip", "203.0.113.50", create=True),
@@ -255,11 +224,10 @@ class TestCommsSessions(ISMTestCase):
 			self.assertIsNotNone(verified)
 			self.assertEqual(verified.session_id, info.session_id)
 
-		row_after_fast = frappe.db.get_value(
-			"Customer Portal Session", doc_name, ["last_seen_at", "last_ip"], as_dict=True
+		last_seen_after_fast = get_datetime(
+			frappe.db.get_value("Customer Portal Session", doc_name, "last_seen_at")
 		)
-		self.assertEqual(get_datetime(row_after_fast.last_seen_at), initial_last_seen)
-		self.assertEqual(row_after_fast.last_ip, "198.51.100.1")
+		self.assertEqual(last_seen_after_fast, initial_last_seen)
 
 		# Backdate last_seen_at > 300s ago; touch=False still skips write, touch=True updates it
 		stale_seen = add_to_date(now_datetime(), seconds=-(LAST_SEEN_THROTTLE_SECONDS + 15))
@@ -277,11 +245,10 @@ class TestCommsSessions(ISMTestCase):
 
 			self.assertIsNotNone(verify_portal_session(touch=True))
 
-		row_after_touch = frappe.db.get_value(
-			"Customer Portal Session", doc_name, ["last_seen_at", "last_ip"], as_dict=True
+		last_seen_after_touch = get_datetime(
+			frappe.db.get_value("Customer Portal Session", doc_name, "last_seen_at")
 		)
-		self.assertGreater(get_datetime(row_after_touch.last_seen_at), get_datetime(stale_seen))
-		self.assertEqual(row_after_touch.last_ip, "203.0.113.50")
+		self.assertGreater(last_seen_after_touch, get_datetime(stale_seen))
 
 	def test_expired_session_rejected_and_lazy_marked_expired(self):
 		info = issue_portal_session(
@@ -338,13 +305,12 @@ class TestCommsSessions(ISMTestCase):
 		old_row = frappe.db.get_value(
 			"Customer Portal Session",
 			old_doc_name,
-			["status", "revoked_at", "revoked_reason", "token_hash"],
+			["status", "revoked_at", "token_hash"],
 			as_dict=True,
 		)
 		new_token_hash = frappe.db.get_value("Customer Portal Session", new_doc_name, "token_hash")
 		self.assertEqual(old_row.status, "Rotated")
 		self.assertIsNotNone(old_row.revoked_at)
-		self.assertEqual(old_row.revoked_reason, "Rotated")
 		self.assertNotEqual(old_row.token_hash, new_token_hash)
 
 		# Old cookie immediately fails verification and re-rotation
@@ -454,64 +420,57 @@ class TestCommsSessions(ISMTestCase):
 		self.assertIn("max_age", set_sig.parameters)
 		self.assertTrue(hasattr(CookieManager, "delete_cookie"))
 
-		settings = frappe.get_single("ISM Settings")
-		orig_secure = settings.portal_session_secure_cookie
-		orig_samesite = settings.portal_session_cookie_samesite
-		orig_cookie_name = settings.portal_session_cookie_name
-		orig_ttl_days = settings.portal_session_ttl_days
-
-		try:
-			# Default Secure=1, SameSite=Lax -> flush via real Frappe CookieManager to Werkzeug Response
-			real_cm = CookieManager()
-			with patch.object(frappe.local, "cookie_manager", real_cm, create=True):
-				info = issue_portal_session(
-					auth_method="sms_otp",
-					phone_e164="+14165550190",
-					set_response_cookie=True,
-				)
-				self._track_session(info.session_id)
-
-			resp = Response("ok")
-			real_cm.flush_cookies(resp)
-			set_cookie_headers = resp.headers.getlist("Set-Cookie")
-			matching = [h for h in set_cookie_headers if h.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=")]
-			self.assertEqual(len(matching), 1)
-			header = matching[0]
-			self.assertIn(info.cookie_value, header)
-			self.assertIn("HttpOnly", header)
-			self.assertIn("Secure", header)
-			self.assertIn("SameSite=Lax", header)
-			self.assertIn("Path=/", header)
-			self.assertIn(f"Max-Age={int(orig_ttl_days or 30) * 86400}", header)
-
-			# Clearing via real CookieManager emits expiring Set-Cookie
-			clear_cm = CookieManager()
-			with patch.object(frappe.local, "cookie_manager", clear_cm, create=True):
-				clear_portal_session_cookie()
-			clear_resp = Response("ok")
-			clear_cm.flush_cookies(clear_resp)
-			clear_headers = [
-				h for h in clear_resp.headers.getlist("Set-Cookie") if h.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=")
-			]
-			self.assertEqual(len(clear_headers), 1)
-			clear_header = clear_headers[0]
-			self.assertTrue(clear_header.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=;"))
-			self.assertIn("Path=/", clear_header)
-			if "Max-Age=0" not in clear_header:
-				expires_part = next(
-					(seg.strip()[8:] for seg in clear_header.split(";") if seg.strip().startswith("Expires=")),
-					None,
-				)
-				self.assertIsNotNone(expires_part, f"Expected Expires or Max-Age=0 in: {clear_header}")
-				expires_dt = parsedate_to_datetime(expires_part)
-				self.assertLess(expires_dt, datetime.now(UTC))
-
-			# Mock CookieManager assertion with SameSite=Strict and Secure matrix
-			frappe.db.set_single_value(
-				"ISM Settings",
-				{"portal_session_cookie_samesite": "Strict", "portal_session_secure_cookie": 1},
+		# Default Secure=1, SameSite=Lax -> flush via real Frappe CookieManager to Werkzeug Response
+		real_cm = CookieManager()
+		with patch.object(frappe.local, "cookie_manager", real_cm, create=True):
+			info = issue_portal_session(
+				auth_method="sms_otp",
+				phone_e164="+14165550190",
+				set_response_cookie=True,
 			)
-			frappe.clear_cache(doctype="ISM Settings")
+			self._track_session(info.session_id)
+
+		resp = Response("ok")
+		real_cm.flush_cookies(resp)
+		set_cookie_headers = resp.headers.getlist("Set-Cookie")
+		matching = [h for h in set_cookie_headers if h.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=")]
+		self.assertEqual(len(matching), 1)
+		header = matching[0]
+		self.assertIn(info.cookie_value, header)
+		self.assertIn("HttpOnly", header)
+		self.assertIn("Secure", header)
+		self.assertIn("SameSite=Lax", header)
+		self.assertIn("Path=/", header)
+		self.assertIn(f"Max-Age={30 * 86400}", header)
+
+		# Clearing via real CookieManager emits expiring Set-Cookie
+		clear_cm = CookieManager()
+		with patch.object(frappe.local, "cookie_manager", clear_cm, create=True):
+			clear_portal_session_cookie()
+		clear_resp = Response("ok")
+		clear_cm.flush_cookies(clear_resp)
+		clear_headers = [
+			h for h in clear_resp.headers.getlist("Set-Cookie") if h.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=")
+		]
+		self.assertEqual(len(clear_headers), 1)
+		clear_header = clear_headers[0]
+		self.assertTrue(clear_header.startswith(f"{DEFAULT_PORTAL_COOKIE_NAME}=;"))
+		self.assertIn("Path=/", clear_header)
+		if "Max-Age=0" not in clear_header:
+			expires_part = next(
+				(seg.strip()[8:] for seg in clear_header.split(";") if seg.strip().startswith("Expires=")),
+				None,
+			)
+			self.assertIsNotNone(expires_part, f"Expected Expires or Max-Age=0 in: {clear_header}")
+			expires_dt = parsedate_to_datetime(expires_part)
+			self.assertLess(expires_dt, datetime.now(UTC))
+
+		# Mock CookieManager assertion with SameSite=Strict and Secure matrix via frappe.conf override
+		with patch.dict(
+			frappe.conf,
+			{"portal_session_cookie_samesite": "Strict", "portal_session_secure_cookie": 1},
+			clear=False,
+		):
 			mock_cm = MagicMock()
 			with patch.object(frappe.local, "cookie_manager", mock_cm, create=True):
 				set_portal_session_cookie("v1.a.b.c", max_age_seconds=3600)
@@ -523,10 +482,8 @@ class TestCommsSessions(ISMTestCase):
 			self.assertTrue(call_kwargs["secure"])
 			self.assertEqual(call_kwargs["samesite"], "Strict")
 
-			# Secure=False ONLY when portal_session_secure_cookie=0 AND active request is loopback HTTP
-			frappe.db.set_single_value("ISM Settings", "portal_session_secure_cookie", 0)
-			frappe.clear_cache(doctype="ISM Settings")
-
+		# Secure=False ONLY when portal_session_secure_cookie=0 AND active request is loopback HTTP
+		with patch.dict(frappe.conf, {"portal_session_secure_cookie": 0}, clear=False):
 			with patch.object(frappe.local, "request", None, create=True):
 				self.assertTrue(should_use_secure_cookie())
 
@@ -563,21 +520,10 @@ class TestCommsSessions(ISMTestCase):
 			with patch.object(frappe.local, "request", non_loopback_http, create=True):
 				self.assertTrue(should_use_secure_cookie())
 
-			# Graceful no-op when cookie_manager is absent
-			with patch.object(frappe.local, "cookie_manager", None, create=True):
-				set_portal_session_cookie("v1.a.b.c", max_age_seconds=3600)
-				clear_portal_session_cookie()
-		finally:
-			frappe.db.set_single_value(
-				"ISM Settings",
-				{
-					"portal_session_secure_cookie": orig_secure,
-					"portal_session_cookie_samesite": orig_samesite or "Lax",
-					"portal_session_cookie_name": orig_cookie_name or DEFAULT_PORTAL_COOKIE_NAME,
-					"portal_session_ttl_days": orig_ttl_days or 30,
-				},
-			)
-			frappe.clear_cache(doctype="ISM Settings")
+		# Graceful no-op when cookie_manager is absent
+		with patch.object(frappe.local, "cookie_manager", None, create=True):
+			set_portal_session_cookie("v1.a.b.c", max_age_seconds=3600)
+			clear_portal_session_cookie()
 
 	def test_cleanup_expired_portal_sessions(self):
 		now = now_datetime()

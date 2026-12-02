@@ -17,7 +17,6 @@ CANONICAL_ISM_SETTINGS = {
 	"technician_designation": "Technician",
 	"enable_technician_capacity": 1,
 	"estimation_percentile": 80.0,
-	"estimation_sigma": 0.30,
 	"buffer_padding_minutes": 0,
 	"default_diagnostic_duration": 60,
 	"default_labor_rate": 140.0,
@@ -59,7 +58,6 @@ class TestISMSettings(ISMTestCase):
 		self.assertEqual(settings.technician_designation, "Technician")
 		self.assertEqual(settings.enable_technician_capacity, 1)
 		self.assertEqual(float(settings.estimation_percentile), 80.0)
-		self.assertAlmostEqual(float(settings.estimation_sigma), 0.30, places=2)
 		self.assertGreaterEqual(int(settings.buffer_padding_minutes or 0), 0)
 		self.assertEqual(settings.default_diagnostic_duration, 60)
 		self.assertAlmostEqual(float(settings.default_labor_rate), 140.0, places=2)
@@ -133,22 +131,11 @@ class TestISMSettings(ISMTestCase):
 		settings.validate()
 		self.assertEqual(settings.estimation_percentile, 85.0)
 
-	def test_validate_estimation_sigma_bounds(self):
-		"""Verify bounds checking for estimation_sigma (0.05 - 1.00)."""
+	def test_validate_estimation_buffer_and_diagnostic_bounds(self):
+		"""Verify bounds checking for buffer_padding_minutes and default_diagnostic_duration."""
 		settings = frappe.new_doc("ISM Settings")
 
-		# Lower bound (< 0.05)
-		settings.estimation_sigma = 0.02
-		with self.assertRaises(frappe.ValidationError):
-			settings.validate()
-
-		# Upper bound (> 1.00)
-		settings.estimation_sigma = 1.5
-		with self.assertRaises(frappe.ValidationError):
-			settings.validate()
-
 		# Negative buffer padding
-		settings.estimation_sigma = 0.30
 		settings.buffer_padding_minutes = -5
 		with self.assertRaises(frappe.ValidationError):
 			settings.validate()
@@ -279,50 +266,59 @@ class TestISMSettings(ISMTestCase):
 			self.assertEqual(settings.sms_gateway_provider, valid_provider)
 
 	def test_comms_and_otp_settings_defaults_and_bounds(self):
-		"""Verify seeded comms/OTP/session defaults and validation bounds on ISM Settings."""
+		"""Verify seeded SMS settings, moved frappe.conf tuning knobs, and site_config secrets."""
+		from ism.comms.sessions import get_portal_session_signing_secret
+
 		settings = frappe.get_single("ISM Settings")
 		self.assertEqual(settings.sms_default_country_code, "+1")
-		self.assertEqual(int(settings.telnyx_webhook_tolerance_seconds), 300)
 		self.assertEqual(int(settings.sms_enforce_opt_out), 1)
 		self.assertTrue(settings.sms_help_reply_text)
-		self.assertEqual(int(settings.otp_code_length), 6)
-		self.assertEqual(int(settings.otp_ttl_seconds), 300)
-		self.assertEqual(int(settings.otp_resend_cooldown_seconds), 60)
-		self.assertEqual(int(settings.otp_max_verify_attempts), 5)
-		self.assertEqual(int(settings.otp_lockout_seconds), 900)
-		self.assertEqual(int(settings.otp_phone_rate_limit_per_hour), 5)
-		self.assertEqual(int(settings.otp_ip_rate_limit_per_hour), 20)
-		self.assertEqual(settings.portal_session_cookie_name, "ism_portal_session")
-		self.assertEqual(int(settings.portal_session_ttl_days), 30)
-		self.assertEqual(settings.portal_session_cookie_samesite, "Lax")
-		self.assertEqual(int(settings.portal_session_secure_cookie), 1)
-		self.assertEqual(int(settings.transactional_email_rate_limit_per_hour), 5)
-		self.assertEqual(int(settings.transactional_email_ip_rate_limit_per_hour), 20)
-		self.assertTrue(settings.get_password("portal_session_signing_secret", raise_exception=False))
+		self.assertTrue(get_portal_session_signing_secret(create_if_missing=False))
+
+		# Phase 5 diet: internal OTP/session/email/webhook/branding/sigma/secret fields removed from ISM Settings
+		meta = frappe.get_meta("ISM Settings")
+		for dropped in (
+			"telnyx_webhook_tolerance_seconds",
+			"otp_code_length",
+			"otp_ttl_seconds",
+			"otp_resend_cooldown_seconds",
+			"otp_max_verify_attempts",
+			"otp_lockout_seconds",
+			"otp_phone_rate_limit_per_hour",
+			"otp_ip_rate_limit_per_hour",
+			"portal_session_cookie_name",
+			"portal_session_ttl_days",
+			"portal_session_signing_secret",
+			"portal_session_cookie_samesite",
+			"portal_session_secure_cookie",
+			"transactional_email_rate_limit_per_hour",
+			"transactional_email_ip_rate_limit_per_hour",
+			"estimation_sigma",
+			"self_serve_booking_ip_rate_limit_per_hour",
+			"self_serve_booking_phone_rate_limit_per_day",
+			"self_serve_honeypot_enabled",
+			"portal_brand_name",
+			"portal_support_phone",
+			"portal_booking_token_ttl_days",
+			"portal_pin_encryption_key",
+		):
+			self.assertIsNone(meta.get_field(dropped), f"Dropped field {dropped} must not exist on ISM Settings")
+
+		# Google Drive media backend fields remain retained
+		for kept in (
+			"media_storage_backend",
+			"gdrive_auth_mode",
+			"gdrive_client_id",
+			"gdrive_client_secret",
+			"gdrive_refresh_token",
+			"gdrive_service_account_json",
+			"gdrive_root_folder_id",
+		):
+			self.assertIsNotNone(meta.get_field(kept), f"Google Drive field {kept} must remain on ISM Settings")
 
 		invalid_cases = [
 			("sms_default_country_code", "1"),
 			("sms_default_country_code", "+1234"),
-			("telnyx_webhook_tolerance_seconds", 10),
-			("telnyx_webhook_tolerance_seconds", 7200),
-			("otp_code_length", 3),
-			("otp_code_length", 9),
-			("otp_ttl_seconds", 30),
-			("otp_ttl_seconds", 1200),
-			("otp_resend_cooldown_seconds", 5),
-			("otp_resend_cooldown_seconds", 600),
-			("otp_max_verify_attempts", 0),
-			("otp_max_verify_attempts", 11),
-			("otp_lockout_seconds", 30),
-			("otp_lockout_seconds", 100000),
-			("otp_phone_rate_limit_per_hour", 0),
-			("otp_ip_rate_limit_per_hour", 0),
-			("portal_session_cookie_name", "ab"),
-			("portal_session_cookie_name", "bad cookie!"),
-			("portal_session_ttl_days", 0),
-			("portal_session_ttl_days", 91),
-			("transactional_email_rate_limit_per_hour", 0),
-			("transactional_email_ip_rate_limit_per_hour", 0),
 		]
 		for fieldname, bad_val in invalid_cases:
 			doc = frappe.new_doc("ISM Settings")
@@ -339,7 +335,9 @@ class TestISMSettings(ISMTestCase):
 		doc.validate()
 
 	def test_self_serve_booking_settings_defaults_and_bounds(self):
-		"""Verify all 8 sb_self_serve_booking defaults, trimming, and validation bounds."""
+		"""Verify sb_self_serve_booking defaults, trimming, frappe.conf anti-abuse defaults, and bounds."""
+		from ism.booking.contracts import get_booking_settings
+
 		settings = frappe.get_single("ISM Settings")
 		self.assertEqual(int(settings.enable_self_serve_booking), 0)
 		self.assertEqual(settings.self_serve_booking_title, "Book Your Service Appointment")
@@ -349,9 +347,11 @@ class TestISMSettings(ISMTestCase):
 		)
 		self.assertEqual(int(settings.self_serve_max_packages_per_booking), 5)
 		self.assertEqual(int(settings.self_serve_require_email), 0)
-		self.assertEqual(int(settings.self_serve_booking_ip_rate_limit_per_hour), 15)
-		self.assertEqual(int(settings.self_serve_booking_phone_rate_limit_per_day), 3)
-		self.assertEqual(int(settings.self_serve_honeypot_enabled), 1)
+
+		booking_cfg = get_booking_settings(settings)
+		self.assertEqual(booking_cfg.ip_rate_limit_per_hour, 15)
+		self.assertEqual(booking_cfg.phone_rate_limit_per_day, 3)
+		self.assertTrue(booking_cfg.honeypot_enabled)
 
 		trimmed = frappe.new_doc("ISM Settings")
 		trimmed.self_serve_booking_title = "  Book Online  "
@@ -363,10 +363,6 @@ class TestISMSettings(ISMTestCase):
 		invalid_cases = [
 			("self_serve_max_packages_per_booking", 0),
 			("self_serve_max_packages_per_booking", 11),
-			("self_serve_booking_ip_rate_limit_per_hour", 0),
-			("self_serve_booking_ip_rate_limit_per_hour", 501),
-			("self_serve_booking_phone_rate_limit_per_day", 0),
-			("self_serve_booking_phone_rate_limit_per_day", 21),
 			("self_serve_booking_title", "x" * 141),
 		]
 		for fieldname, bad_val in invalid_cases:
@@ -377,19 +373,19 @@ class TestISMSettings(ISMTestCase):
 					doc.validate()
 
 	def test_setup_preserves_explicit_zero_self_serve_booking_flags(self):
-		"""Verify setup_default_ism_settings preserves explicit 0 for booking and honeypot flags."""
+		"""Verify setup_default_ism_settings preserves explicit 0 for booking flags."""
 		from ism.setup_tasks.seed import setup_default_ism_settings
 
 		settings = frappe.get_single("ISM Settings")
 		settings.enable_self_serve_booking = 0
-		settings.self_serve_honeypot_enabled = 0
+		settings.self_serve_require_email = 0
 		settings.save(ignore_permissions=True)
 
 		setup_default_ism_settings()
 
 		reloaded = frappe.get_single("ISM Settings")
 		self.assertEqual(int(reloaded.enable_self_serve_booking), 0)
-		self.assertEqual(int(reloaded.self_serve_honeypot_enabled), 0)
+		self.assertEqual(int(reloaded.self_serve_require_email), 0)
 
 	def test_self_serve_booking_warns_when_sms_unconfigured(self):
 		"""Verify enabling self-serve booking warns (non-blocking) when SMS is unconfigured."""

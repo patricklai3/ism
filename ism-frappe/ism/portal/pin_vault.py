@@ -4,7 +4,7 @@
 """Encrypted PIN-to-Drive vault, Seam 6 staff reveal, and auto-purge lifecycle.
 
 Stores 4-digit vehicle PINs inside an RO-bound authenticated JSON envelope
-encrypted with ``cryptography.fernet.Fernet`` (using ``ISM Settings.portal_pin_encryption_key``)
+encrypted with ``cryptography.fernet.Fernet`` (using ``portal_pin_encryption_key`` from ``site_config.json``)
 and persisted strictly in Frappe's ``__Auth`` table via ``set_encrypted_password``.
 PINs are write-only to customers, RBAC-gated and audited for shop staff, and
 automatically purged when a Repair Order reaches ``Closed / Released`` or ``Cancelled``.
@@ -47,6 +47,7 @@ from ism.portal.events import (
 	emit_portal_schedule_entry_pin_purged_event,
 	emit_portal_schedule_entry_pin_submitted_event,
 )
+from ism.utils.site_config import get_portal_pin_encryption_key
 from ism.utils.vehicle_access import (
 	get_pin_meta,
 	get_pin_status,
@@ -75,7 +76,6 @@ __all__ = [
 ]
 
 _PIN_FIELDNAME = "pin_to_drive_encrypted"
-_PASSWORD_DUMMY_MASK = "********"
 _RO_PIN_SELECT_FIELDS = (
 	"name",
 	"status",
@@ -95,39 +95,24 @@ _SE_PIN_SELECT_FIELDS = (
 
 
 def _get_pin_fernet() -> Fernet:
-	"""Read ISM Settings.portal_pin_encryption_key; lazily seed if absent in fresh test contexts."""
-	key = get_decrypted_password(
-		"ISM Settings",
-		"ISM Settings",
-		fieldname="portal_pin_encryption_key",
-		raise_exception=False,
-	)
+	"""Read ``portal_pin_encryption_key`` from ``site_config.json`` / ``frappe.conf``; bootstrap if absent."""
+	key = get_portal_pin_encryption_key(create_if_missing=True)
 	if isinstance(key, bytes):
 		key = key.decode("ascii")
 	if isinstance(key, str):
 		key = key.strip()
 
 	if not key:
-		key = Fernet.generate_key().decode("ascii")
-		set_encrypted_password(
-			"ISM Settings",
-			"ISM Settings",
-			key,
-			fieldname="portal_pin_encryption_key",
+		frappe.throw(
+			_("PIN-to-Drive encryption key is unavailable in site config."),
+			frappe.ValidationError,
 		)
-		frappe.db.set_single_value(
-			"ISM Settings",
-			"portal_pin_encryption_key",
-			_PASSWORD_DUMMY_MASK,
-			update_modified=False,
-		)
-		frappe.clear_document_cache("ISM Settings", "ISM Settings")
 
 	try:
 		return Fernet(key.encode("ascii"))
 	except Exception:
 		frappe.throw(
-			_("Invalid PIN-to-Drive encryption key configured in ISM Settings."),
+			_("Invalid PIN-to-Drive encryption key configured in site config."),
 			frappe.ValidationError,
 		)
 

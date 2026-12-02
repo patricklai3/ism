@@ -69,7 +69,6 @@ class TestSimulationFoundation(ISMTestCase):
 		self.assertEqual(str(settings.break_start), "12:00:00")
 		self.assertEqual(str(settings.break_end), "12:30:00")
 		self.assertEqual(int(settings.default_slot_interval), 30)
-		self.assertAlmostEqual(flt(settings.estimation_sigma), 0.30, places=2)
 		self.assertAlmostEqual(flt(settings.default_labor_rate), 140.0, places=2)
 		self.assertAlmostEqual(flt(settings.cost_tolerance_percentage), 10.0, places=2)
 		self.assertAlmostEqual(flt(settings.cost_tolerance_flat_amount), 20.0, places=2)

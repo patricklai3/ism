@@ -62,19 +62,12 @@ class TestCrossTrackSeams(ISMTestCase):
 		"customer_arrival_offset_minutes",
 		"sms_gateway_provider",
 		"sms_enforce_opt_out",
-		"portal_session_signing_secret",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"square_environment",
 		"square_application_id",
 		"square_location_id",
 		"self_serve_horizon_days",
 		"self_serve_min_lead_time_minutes",
 		"self_serve_max_packages_per_booking",
-		"self_serve_booking_ip_rate_limit_per_hour",
-		"self_serve_booking_phone_rate_limit_per_day",
-		"self_serve_honeypot_enabled",
 	)
 
 	def setUp(self) -> None:
@@ -98,19 +91,12 @@ class TestCrossTrackSeams(ISMTestCase):
 				"customer_arrival_offset_minutes": 15,
 				"sms_gateway_provider": "Mock (Deterministic Test)",
 				"sms_enforce_opt_out": 1,
-				"portal_session_signing_secret": "cross-track-seams-test-secret-key-0123456789abcdef",
-				"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-				"portal_session_cookie_samesite": "Lax",
-				"portal_session_secure_cookie": 1,
 				"square_environment": SQUARE_ENV_MOCK,
 				"square_application_id": "sq0idp-mock-cross-track",
 				"square_location_id": "LMOCK00000001",
 				"self_serve_horizon_days": 30,
 				"self_serve_min_lead_time_minutes": 0,
 				"self_serve_max_packages_per_booking": 5,
-				"self_serve_booking_ip_rate_limit_per_hour": 50,
-				"self_serve_booking_phone_rate_limit_per_day": 10,
-				"self_serve_honeypot_enabled": 1,
 			}
 		)
 		ensure_square_bank_account_and_mop()
@@ -558,7 +544,7 @@ class TestCrossTrackSeams(ISMTestCase):
 
 		frappe.set_user("Administrator")
 		self.track("Schedule Entry", se_name)
-		for dt in ("Customer Portal Session", "Portal OTP Challenge", "SMS Audit Log"):
+		for dt in ("Customer Portal Session", "SMS Audit Log"):
 			for n in frappe.get_all(dt, filters={"phone_e164": phone}, pluck="name"):
 				self.track(dt, n)
 

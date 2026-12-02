@@ -1,20 +1,17 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-import secrets
-
 import frappe
-from cryptography.fernet import Fernet
 
 from ism.portal.contracts import (
 	DEFAULT_PIN_PROMPT_DISCLAIMER,
-	PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
 	PORTAL_DEFAULT_INVOICE_PRINT_FORMAT,
 )
 from ism.scheduling.entry_types import (
 	LEGACY_ENTRY_TYPE_MAP,
 	is_valid_entry_type,
 )
+from ism.utils.site_config import ensure_portal_crypto_secrets
 
 STANDARD_INSPECTION_ITEMS = [
 	{"inspection_description": "Manufacturing Certification Label"},
@@ -57,31 +54,16 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("scheduling_horizon_days", 30),
 	("technician_designation", "Technician"),
 	("estimation_percentile", 80.0),
-	("estimation_sigma", 0.30),
 	("default_diagnostic_duration", 60),
 	("default_labor_rate", 140.0),
 	("sms_default_country_code", "+1"),
-	("telnyx_webhook_tolerance_seconds", 300),
 	("sms_help_reply_text", "Reply STOP to unsubscribe from SMS alerts, or call the shop for assistance."),
-	("otp_code_length", 6),
-	("otp_ttl_seconds", 300),
-	("otp_resend_cooldown_seconds", 60),
-	("otp_max_verify_attempts", 5),
-	("otp_lockout_seconds", 900),
-	("otp_phone_rate_limit_per_hour", 5),
-	("otp_ip_rate_limit_per_hour", 20),
-	("portal_session_cookie_name", "ism_portal_session"),
-	("portal_session_ttl_days", 30),
-	("portal_session_cookie_samesite", "Lax"),
-	("transactional_email_rate_limit_per_hour", 5),
-	("transactional_email_ip_rate_limit_per_hour", 20),
 	("square_environment", "Disabled"),
 	("self_serve_horizon_days", 30),
 	("media_storage_backend", "Frappe Private File"),
 	("gdrive_auth_mode", "OAuth2 Refresh Token"),
 	("media_max_audio_mb", 15),
 	("media_max_image_mb", 10),
-	("portal_booking_token_ttl_days", PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS),
 	("portal_invoice_print_format", PORTAL_DEFAULT_INVOICE_PRINT_FORMAT),
 	("portal_pin_prompt_disclaimer", DEFAULT_PIN_PROMPT_DISCLAIMER),
 	("self_serve_booking_title", "Book Your Service Appointment"),
@@ -90,8 +72,6 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 		"Select your vehicle and service package to view live drop-off times and book online.",
 	),
 	("self_serve_max_packages_per_booking", 5),
-	("self_serve_booking_ip_rate_limit_per_hour", 15),
-	("self_serve_booking_phone_rate_limit_per_day", 3),
 	("max_concurrent_bookings_per_phone", 2),
 )
 
@@ -101,7 +81,6 @@ _ISM_SETTINGS_NONE_DEFAULTS = (
 	("enable_technician_capacity", 1),
 	("buffer_padding_minutes", 0),
 	("sms_enforce_opt_out", 1),
-	("portal_session_secure_cookie", 1),
 	("customer_arrival_offset_minutes", 15),
 	("reschedule_cutoff_hours", 24),
 	("max_self_reschedules", 2),
@@ -111,7 +90,6 @@ _ISM_SETTINGS_NONE_DEFAULTS = (
 	("enable_self_serve_booking", 0),
 	("customer_journey_demo_mode", 0),
 	("self_serve_require_email", 0),
-	("self_serve_honeypot_enabled", 1),
 )
 
 
@@ -155,21 +133,10 @@ def setup_default_ism_settings():
 		settings.sms_gateway_provider = "Disabled"
 		changed = True
 
-	if not settings.portal_session_signing_secret and not settings.get_password(
-		"portal_session_signing_secret", raise_exception=False
-	):
-		settings.portal_session_signing_secret = secrets.token_urlsafe(48)
-		changed = True
-
-	if not settings.portal_pin_encryption_key and not settings.get_password(
-		"portal_pin_encryption_key", raise_exception=False
-	):
-		settings.portal_pin_encryption_key = Fernet.generate_key().decode("ascii")
-		changed = True
-
 	if changed or settings.is_new():
 		settings.save(ignore_permissions=True)
 
+	ensure_portal_crypto_secrets()
 	ensure_square_bank_account_and_mop()
 
 

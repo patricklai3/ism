@@ -30,7 +30,6 @@ __all__ = [
 
 _TEARDOWN_ORDER = {
 	"Customer Portal Session": 0,
-	"Portal OTP Challenge": 1,
 	"ISM Payment Transaction": 1,
 	"SMS Audit Log": 2,
 	"SMS Opt Out": 3,

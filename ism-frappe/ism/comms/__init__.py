@@ -33,12 +33,11 @@ from ism.comms.email_dispatch import (
 )
 from ism.comms.otp import (
 	OTP_CONSUME_GRACE_SECONDS,
-	OTP_RETENTION_DAYS,
 	check_otp_lockout,
-	cleanup_expired_otp_challenges,
 	clear_comms_rate_limits,
 	consume_verified_otp_challenge,
 	get_last_mock_otp,
+	release_consumed_otp_challenge,
 	request_sms_otp,
 	verify_sms_otp,
 )
@@ -86,7 +85,6 @@ __all__ = [
 	"LAST_SEEN_THROTTLE_SECONDS",
 	"OTP_CONSUME_GRACE_SECONDS",
 	"OTP_PURPOSES",
-	"OTP_RETENTION_DAYS",
 	"SESSION_AUTH_METHODS",
 	"SESSION_COOKIE_VERSION",
 	"SESSION_RETENTION_DAYS",
@@ -107,7 +105,6 @@ __all__ = [
 	"SMSProvider",
 	"TelnyxSMSProvider",
 	"check_otp_lockout",
-	"cleanup_expired_otp_challenges",
 	"cleanup_expired_portal_sessions",
 	"clear_comms_rate_limits",
 	"clear_email_rate_limits",
@@ -131,6 +128,7 @@ __all__ = [
 	"normalize_phone_e164",
 	"process_telnyx_webhook_event",
 	"redact_otp_body",
+	"release_consumed_otp_challenge",
 	"request_sms_otp",
 	"revoke_all_sessions_for_customer",
 	"revoke_all_sessions_for_phone",
