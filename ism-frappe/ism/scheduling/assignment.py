@@ -109,7 +109,7 @@ def sync_entry_assignment_to_related(
 	service_bay: str | None,
 	scheduled_date: str,
 ) -> None:
-	"""Sync reassigned technician to linked Repair Order Service rows, board thread, and realtime."""
+	"""Sync reassigned technician to linked Repair Order Service rows and realtime."""
 	if ro_name:
 		if (
 			frappe.db.exists("DocType", "Repair Order Service")
@@ -122,20 +122,6 @@ def sync_entry_assignment_to_related(
 				new_tech,
 				update_modified=False,
 			)
-
-		if (
-			frappe.db.exists("DocType", "Shop Board Thread")
-			and frappe.db.has_column("Shop Board Thread", "assigned_technician")
-		):
-			thread_name = frappe.db.get_value("Shop Board Thread", {"repair_order": ro_name}, "name")
-			if thread_name:
-				frappe.db.set_value(
-					"Shop Board Thread",
-					thread_name,
-					"assigned_technician",
-					new_tech,
-					update_modified=False,
-				)
 
 	try:
 		# Broadcast calendar refresh to all connected /cockpit & Calendar sessions

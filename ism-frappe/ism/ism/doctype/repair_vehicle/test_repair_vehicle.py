@@ -360,8 +360,8 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertEqual(veh.customer, co_owner.name)
 
 	def test_license_plate_normalization_display_title_and_propagation(self):
-		"""Verify plate normalization, display_title computation, and propagation to RO, SE, and Shop Board Thread."""
-		from ism.board.projections import ensure_thread_for_ro
+		"""Verify plate normalization, display_title computation, and propagation to RO, SE, and derived board thread."""
+		from ism.board.projections import ensure_thread_for_ro, get_thread_projection
 
 		cust = self.create_test_customer()
 		template = "7SAYGDEE0PF778899"  # 2023 Model Y
@@ -389,9 +389,8 @@ class TestRepairVehicle(ISMTestCase):
 			estimated_duration=60,
 		)
 		thread_key = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", thread_key)
 
-		# Update color and license plate on vehicle -> should propagate to RO, SE, and Shop Board Thread
+		# Update color and license plate on vehicle -> propagates to RO, SE, and derived board projection
 		veh.color = "Ultra Red"
 		veh.license_plate = "red 999"
 		veh.save(ignore_permissions=True)
@@ -401,11 +400,9 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "vehicle_display"), expected_updated)
 		se_title = frappe.db.get_value("Schedule Entry", se.name, "title")
 		self.assertIn(expected_updated, se_title)
-		thread_vals = frappe.db.get_value(
-			"Shop Board Thread", thread_key, ["vehicle_display", "title"], as_dict=True
-		)
-		self.assertEqual(thread_vals.vehicle_display, expected_updated)
-		self.assertIn(expected_updated, thread_vals.title)
+		thread_vals = get_thread_projection(thread_key)
+		self.assertEqual(thread_vals["vehicle_display"], expected_updated)
+		self.assertIn(expected_updated, thread_vals["title"])
 
 	def test_vehicle_generation_persistence_and_manufactured_month_redecode(self):
 		"""Verify RepairVehicle persists vehicle_generation, computes manual URL on read, and re-decodes on manufactured_month."""

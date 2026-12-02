@@ -25,6 +25,7 @@ from ism.board import cockpit_view, media_storage
 from ism.board.contracts import (
 	BOARD_STATUSES,
 	CAPTURE_LOCKED_RO_STATUSES,
+	CLOSED_RO_STATUSES,
 	parse_ro_from_thread_key,
 )
 from ism.board.gateways import (
@@ -35,6 +36,10 @@ from ism.board.gateways import (
 	resolve_actor_role,
 )
 from ism.board.projections import (
+	_fetch_ro_rows_batch,
+	_strip_internal_fields,
+	compute_thread_projections_for_ros,
+	get_thread_projection,
 	recompute_thread_projection,
 	resolve_thread_key,
 )
@@ -52,42 +57,6 @@ from ism.utils.vehicle_display import (
 	build_vehicle_display_dict,
 	get_vehicle_display_map,
 )
-
-
-def _get_event_fields() -> list[str]:
-	return [
-		"name",
-		"thread",
-		"repair_order",
-		"event_timestamp",
-		"creation",
-		"actor_type",
-		"actor_user",
-		"intent_tag",
-		"payload_type",
-		"body_text",
-		"metadata_json",
-		"media_attachments",
-		"idempotency_key",
-	]
-
-
-def _fetch_exception_counts_map(thread_keys: list[str]) -> dict[str, int]:
-	unique_keys = list(dict.fromkeys(k for k in thread_keys if k))
-	if not unique_keys:
-		return {}
-	rows = frappe.db.sql(
-		"""
-		SELECT thread, COUNT(*) AS cnt
-		FROM `tabShop Board Event`
-		WHERE thread IN %s
-		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
-		GROUP BY thread
-		""",
-		(tuple(unique_keys),),
-		as_dict=True,
-	)
-	return {str(r["thread"]): cint(r["cnt"]) for r in rows if r.get("thread")}
 
 
 def _get_ro_pin_state_safe(repair_order: str | None) -> dict[str, Any]:
@@ -267,6 +236,164 @@ def _extract_uploaded_files() -> list[tuple[str, str, bytes]]:
 	return collected
 
 
+def _find_matching_ro_names_for_query(clean_query: str) -> set[str]:
+	"""Search RO, Repair Vehicle, Schedule Entry bay, and Shop Board Event body_text for query."""
+	like_val = f"%{escape_like(clean_query)}%"
+	ro_term = clean_query[3:].strip() if clean_query.upper().startswith("RO:") else clean_query
+	ro_like_val = f"%{escape_like(ro_term or clean_query)}%"
+
+	matched: set[str] = set()
+
+	ro_matches = frappe.db.sql_list(
+		"""
+		SELECT `name`
+		FROM `tabRepair Order`
+		WHERE `name` LIKE %s
+		   OR IFNULL(`vehicle`, '') LIKE %s
+		   OR IFNULL(`vehicle_display`, '') LIKE %s
+		   OR IFNULL(`customer`, '') LIKE %s
+		LIMIT 500
+		""",
+		(ro_like_val, like_val, like_val, like_val),
+	)
+	matched.update(str(r) for r in ro_matches if r)
+
+	if frappe.db.table_exists("Repair Vehicle"):
+		veh_ro_matches = frappe.db.sql_list(
+			"""
+			SELECT ro.`name`
+			FROM `tabRepair Order` ro
+			INNER JOIN `tabRepair Vehicle` v ON v.`name` = ro.`vehicle`
+			WHERE IFNULL(v.`vin`, '') LIKE %s
+			   OR IFNULL(v.`license_plate`, '') LIKE %s
+			   OR IFNULL(v.`display_title`, '') LIKE %s
+			   OR IFNULL(v.`model`, '') LIKE %s
+			   OR IFNULL(v.`color`, '') LIKE %s
+			LIMIT 500
+			""",
+			(like_val, like_val, like_val, like_val, like_val),
+		)
+		matched.update(str(r) for r in veh_ro_matches if r)
+
+	if frappe.db.table_exists("Schedule Entry"):
+		se_matches = frappe.db.sql_list(
+			"""
+			SELECT DISTINCT `repair_order`
+			FROM `tabSchedule Entry`
+			WHERE IFNULL(`repair_order`, '') != ''
+			  AND IFNULL(`status`, '') NOT IN ('Cancelled', 'No Show')
+			  AND IFNULL(`service_bay`, '') LIKE %s
+			LIMIT 500
+			""",
+			(like_val,),
+		)
+		matched.update(str(r) for r in se_matches if r)
+
+	if frappe.db.table_exists("Shop Board Event"):
+		ev_matches = frappe.db.sql_list(
+			"""
+			SELECT DISTINCT `repair_order`
+			FROM `tabShop Board Event`
+			WHERE IFNULL(`repair_order`, '') != ''
+			  AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
+			  AND IFNULL(`body_text`, '') LIKE %s
+			LIMIT 500
+			""",
+			(like_val,),
+		)
+		matched.update(str(r) for r in ev_matches if r)
+
+	return matched
+
+
+def _matches_thread_query(proj: dict[str, Any], needle_lower: str) -> bool:
+	haystacks = (
+		proj.get("thread_key"),
+		proj.get("title"),
+		proj.get("repair_order"),
+		proj.get("vin"),
+		proj.get("vehicle_display"),
+		proj.get("license_plate"),
+		proj.get("customer"),
+		proj.get("bay"),
+		proj.get("last_event_preview"),
+	)
+	return any(needle_lower in str(val).lower() for val in haystacks if val)
+
+
+def _fetch_candidate_ros_for_list(
+	*,
+	status_upper: str,
+	clean_status: str,
+	only_assigned_emp: str | None,
+	clean_query: str | None,
+	safe_limit: int,
+) -> list[dict[str, Any]]:
+	ro = frappe.qb.DocType("Repair Order")
+	q = frappe.qb.from_(ro).select(
+		ro.name,
+		ro.customer,
+		ro.vehicle,
+		ro.vehicle_display,
+		ro.status,
+		ro.approval_status,
+		ro.manual_parts_hold,
+		ro.creation,
+		ro.modified,
+	)
+
+	if status_upper == "CLOSED":
+		q = q.where(ro.status.isin(list(CLOSED_RO_STATUSES)))
+	elif status_upper != "ALL":
+		q = q.where(ro.status.notin(list(CLOSED_RO_STATUSES)))
+		if clean_status == "BLOCKED_PARTS":
+			q = q.where((ro.status == "Waiting on Parts") | (ro.manual_parts_hold == 1))
+		elif clean_status == "NEEDS_ACTION":
+			if not frappe.db.table_exists("Shop Action Item"):
+				return []
+			action_ros = frappe.db.sql_list(
+				"""
+				SELECT DISTINCT `reference_name`
+				FROM `tabShop Action Item`
+				WHERE `reference_doctype` = 'Repair Order'
+				  AND IFNULL(`reference_name`, '') != ''
+				  AND `status` IN ('Open', 'In Progress')
+				LIMIT 500
+				"""
+			)
+			if not action_ros:
+				return []
+			q = q.where(ro.name.isin(action_ros))
+
+	if only_assigned_emp:
+		if not frappe.db.table_exists("Schedule Entry"):
+			return []
+		assigned_ros = frappe.db.sql_list(
+			"""
+			SELECT DISTINCT `repair_order`
+			FROM `tabSchedule Entry`
+			WHERE IFNULL(`repair_order`, '') != ''
+			  AND `assigned_technician` = %s
+			  AND IFNULL(`status`, '') NOT IN ('Cancelled', 'No Show')
+			LIMIT 500
+			""",
+			(only_assigned_emp,),
+		)
+		if not assigned_ros:
+			return []
+		q = q.where(ro.name.isin(assigned_ros))
+
+	if clean_query:
+		matched_ros = sorted(_find_matching_ro_names_for_query(clean_query))
+		if not matched_ros:
+			return []
+		q = q.where(ro.name.isin(matched_ros))
+
+	scan_limit = max(safe_limit * 4, 500)
+	q = q.orderby(ro.modified, order=frappe.qb.desc).limit(scan_limit)
+	return q.run(as_dict=True)
+
+
 # ---------------------------------------------------------------------------
 # Whitelisted Shop Board Endpoints (Active-RO Only)
 # ---------------------------------------------------------------------------
@@ -279,7 +406,7 @@ def list_board_threads(
 	query: str | None = None,
 	limit: int = 50,
 ) -> dict[str, Any]:
-	"""List Active-RO Shop Board Threads (REPAIR_ORDER only; defaults to status='OPEN')."""
+	"""List Active-RO Shop Board threads derived from Repair Orders (defaults to status='OPEN')."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 
@@ -288,23 +415,17 @@ def list_board_threads(
 	only_assigned = coerce_bool(assigned_only, default=False)
 	clean_query = optional_str(query, "query")
 
-	conditions: list[str] = ["IFNULL(repair_order, '') != ''"]
-	values: list[Any] = []
-
 	status_upper = clean_status.upper()
-	if status_upper != "ALL":
-		if status_upper == "OPEN":
-			conditions.append("board_status != 'CLOSED'")
-		else:
-			if clean_status not in BOARD_STATUSES:
-				frappe.throw(
-					_("Invalid status '{0}'. Expected OPEN, ALL, or one of: {1}.").format(
-						clean_status, ", ".join(BOARD_STATUSES)
-					),
-					frappe.ValidationError,
-				)
-			conditions.append("board_status = %s")
-			values.append(clean_status)
+	if status_upper not in ("ALL", "OPEN") and clean_status not in BOARD_STATUSES:
+		frappe.throw(
+			_("Invalid status '{0}'. Expected OPEN, ALL, or one of: {1}.").format(
+				clean_status, ", ".join(BOARD_STATUSES)
+			),
+			frappe.ValidationError,
+		)
+
+	eligible_ros: list[str] | None = None
+	only_assigned_emp: str | None = None
 
 	if actor_role == "TECH":
 		emp_name = get_employee_for_user(caller_user)
@@ -318,9 +439,6 @@ def list_board_threads(
 				"threads": [],
 				"count": 0,
 			}
-		placeholders = ", ".join(["%s"] * len(eligible_ros))
-		conditions.append(f"repair_order IN ({placeholders})")
-		values.extend(eligible_ros)
 	elif only_assigned:
 		emp_name = get_employee_for_user(caller_user)
 		if not emp_name:
@@ -332,58 +450,54 @@ def list_board_threads(
 				"threads": [],
 				"count": 0,
 			}
-		conditions.append("assigned_technician = %s")
-		values.append(emp_name)
+		only_assigned_emp = emp_name
 
-	has_vehicle_display_col = bool(frappe.db.has_column("Shop Board Thread", "vehicle_display"))
-	if clean_query:
-		like_val = f"%{escape_like(clean_query)}%"
-		if has_vehicle_display_col:
-			conditions.append(
-				"(thread_key LIKE %s OR title LIKE %s OR repair_order LIKE %s OR vin LIKE %s "
-				"OR vehicle_display LIKE %s OR customer LIKE %s OR bay LIKE %s OR last_event_preview LIKE %s)"
-			)
-			values.extend([like_val] * 8)
-		else:
-			conditions.append(
-				"(thread_key LIKE %s OR title LIKE %s OR repair_order LIKE %s OR vin LIKE %s "
-				"OR customer LIKE %s OR bay LIKE %s OR last_event_preview LIKE %s)"
-			)
-			values.extend([like_val] * 7)
-
-	where_sql = " AND ".join(conditions)
-	values.append(safe_limit)
-	vehicle_display_select = ", vehicle_display" if has_vehicle_display_col else ""
 	with _as_system_user():
-		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
-			f"""
-			SELECT name, thread_key, title, repair_order, vehicle, vin{vehicle_display_select}, customer,
-			       bay, assigned_technician, board_status, blocked_reason, blocked_since,
-			       open_action_count, last_event_at, last_event_preview,
-			       projection_version
-			FROM `tabShop Board Thread`
-			WHERE {where_sql}
-			ORDER BY
-			    open_action_count DESC,
-			    COALESCE(last_event_at, modified) DESC
-			LIMIT %s
-			""",
-			tuple(values),
-			as_dict=True,
-		)
-		vehicle_map = get_vehicle_display_map([r.get("vehicle") for r in rows if r.get("vehicle")])
-		exc_count_map = _fetch_exception_counts_map(
-			[r.get("thread_key") or r.get("name") for r in rows if r.get("thread_key") or r.get("name")]
+		if eligible_ros is not None:
+			ro_rows = _fetch_ro_rows_batch(eligible_ros)
+		else:
+			ro_rows = _fetch_candidate_ros_for_list(
+				status_upper=status_upper,
+				clean_status=clean_status,
+				only_assigned_emp=only_assigned_emp,
+				clean_query=clean_query,
+				safe_limit=safe_limit,
+			)
+
+		proj_map = compute_thread_projections_for_ros(
+			[str(r["name"]) for r in ro_rows if r.get("name")],
+			ro_rows=ro_rows,
 		)
 
-	threads = [
-		_serialize_thread(
-			r,
-			vehicle_map=vehicle_map,
-			exception_event_count=exc_count_map.get(str(r.get("thread_key") or r.get("name") or ""), 0),
-		)
-		for r in rows
-	]
+	needle_lower = clean_query.lower() if clean_query else ""
+	filtered: list[dict[str, Any]] = []
+	for proj in proj_map.values():
+		b_status = proj.get("board_status") or "ACTIVE"
+		if status_upper == "OPEN":
+			if b_status == "CLOSED":
+				continue
+		elif status_upper != "ALL":
+			if b_status != clean_status:
+				continue
+
+		if only_assigned_emp and proj.get("assigned_technician") != only_assigned_emp:
+			continue
+
+		if needle_lower and not _matches_thread_query(proj, needle_lower):
+			continue
+
+		filtered.append(proj)
+
+	filtered.sort(
+		key=lambda p: (
+			cint(p.get("open_action_count") or 0),
+			str(p.get("last_event_at") or p.get("_ro_modified") or ""),
+			str(p.get("repair_order") or ""),
+		),
+		reverse=True,
+	)
+
+	threads = [_serialize_thread(_strip_internal_fields(p)) for p in filtered[:safe_limit]]
 	return {
 		"ok": True,
 		"actor_role": actor_role,
@@ -401,7 +515,7 @@ def get_board_thread(
 	limit: int = 100,
 	before_event: str | None = None,
 ) -> dict[str, Any]:
-	"""Return an active-RO thread's projection, paginated chronological timeline, and PIN/Phone Key state."""
+	"""Return an active-RO thread's derived projection, paginated timeline, and PIN/Phone Key state."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	safe_limit = optional_int(limit, "limit", min_val=1, max_val=500, default=100)
@@ -412,57 +526,56 @@ def get_board_thread(
 			thread_key=optional_str(thread_key, "thread_key"),
 			repair_order=optional_str(repair_order, "repair_order"),
 		)
-		ro_candidate = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
-		assert_can_access_ro(ro_candidate, user=caller_user)
+		ro_name = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
+		assert_can_access_ro(ro_name, user=caller_user)
 
-		thread_doc = frappe.get_doc("Shop Board Thread", canonical_key)
-		if thread_doc.repair_order and thread_doc.repair_order != ro_candidate:
-			assert_can_access_ro(thread_doc.repair_order, user=caller_user)
-
-		event_fields = _get_event_fields()
-		cols_sql = ", ".join(event_fields)
-
-		conditions = [
-			"thread = %s",
-			"IFNULL(payload_type, '') != 'STATE_MUTATION'",
-		]
-		values: list[Any] = [canonical_key]
-		if clean_before:
-			ref = frappe.db.get_value(
+		ref = (
+			frappe.db.get_value(
 				"Shop Board Event",
 				clean_before,
 				["event_timestamp", "creation", "name"],
 				as_dict=True,
 			)
-			if ref:
-				conditions.append("(event_timestamp, creation, name) < (%s, %s, %s)")
-				values.extend([ref.event_timestamp, ref.creation, ref.name])
-
-		where_sql = " AND ".join(conditions)
-		values.append(safe_limit + 1)
-		raw_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
-			f"""
-			SELECT {cols_sql}
-			FROM `tabShop Board Event`
-			WHERE {where_sql}
-			ORDER BY event_timestamp DESC, creation DESC, name DESC
-			LIMIT %s
-			""",
-			tuple(values),
-			as_dict=True,
+			if clean_before
+			else None
 		)
+		if ref:
+			raw_rows = frappe.db.sql(
+				"""
+				SELECT `name`, `repair_order`, `event_timestamp`, `creation`,
+				       `actor_type`, `actor_user`, `intent_tag`, `payload_type`,
+				       `body_text`, `metadata_json`, `media_attachments`, `idempotency_key`
+				FROM `tabShop Board Event`
+				WHERE `repair_order` = %s
+				  AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
+				  AND (`event_timestamp`, `creation`, `name`) < (%s, %s, %s)
+				ORDER BY `event_timestamp` DESC, `creation` DESC, `name` DESC
+				LIMIT %s
+				""",
+				(ro_name, ref.event_timestamp, ref.creation, ref.name, safe_limit + 1),
+				as_dict=True,
+			)
+		else:
+			raw_rows = frappe.db.sql(
+				"""
+				SELECT `name`, `repair_order`, `event_timestamp`, `creation`,
+				       `actor_type`, `actor_user`, `intent_tag`, `payload_type`,
+				       `body_text`, `metadata_json`, `media_attachments`, `idempotency_key`
+				FROM `tabShop Board Event`
+				WHERE `repair_order` = %s
+				  AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
+				ORDER BY `event_timestamp` DESC, `creation` DESC, `name` DESC
+				LIMIT %s
+				""",
+				(ro_name, safe_limit + 1),
+				as_dict=True,
+			)
 
 		has_more = len(raw_rows) > safe_limit
 		page_rows = raw_rows[:safe_limit]
 		page_rows.reverse()  # Chronological ascending
 
-		thread_vehicle_map = get_vehicle_display_map([thread_doc.vehicle]) if thread_doc.vehicle else {}
-		exc_count = _fetch_exception_counts_map([canonical_key]).get(canonical_key, 0)
-		serialized_thread = _serialize_thread(
-			thread_doc,
-			vehicle_map=thread_vehicle_map,
-			exception_event_count=exc_count,
-		)
+		serialized_thread = _serialize_thread(get_thread_projection(canonical_key))
 		thread_vehicle_info = serialized_thread.get("vehicle_info")
 		events = [
 			_serialize_event(r, thread_vehicle_info=thread_vehicle_info)
@@ -470,12 +583,11 @@ def get_board_thread(
 		]
 		next_before_event = events[0]["name"] if (has_more and events) else None
 
-		ro_for_pin = thread_doc.repair_order
-		ro_summary = _get_ro_summary(ro_for_pin, include_pricing=(actor_role == "MANAGER"))
+		ro_summary = _get_ro_summary(ro_name, include_pricing=(actor_role == "MANAGER"))
 		can_post, read_only_reason = _compute_capture_lock((ro_summary or {}).get("status"))
 
-	pin_state = _get_ro_pin_state_safe(ro_for_pin)
-	phone_key_state = _get_ro_phone_key_state_safe(ro_for_pin)
+	pin_state = _get_ro_pin_state_safe(ro_name)
+	phone_key_state = _get_ro_phone_key_state_safe(ro_name)
 
 	return {
 		"ok": True,
@@ -501,7 +613,7 @@ def get_thread_delta(
 	after_event: str | None = None,
 	known_projection_version: int = 0,
 ) -> dict[str, Any]:
-	"""Return incremental events and projection state for an active-RO thread."""
+	"""Return incremental events and derived projection state for an active-RO thread."""
 	actor_role = resolve_actor_role()
 	caller_user = frappe.session.user
 	known_ver = optional_int(known_projection_version, "known_projection_version", min_val=0, default=0)
@@ -512,67 +624,66 @@ def get_thread_delta(
 			thread_key=optional_str(thread_key, "thread_key"),
 			repair_order=optional_str(repair_order, "repair_order"),
 		)
-		ro_candidate = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
-		assert_can_access_ro(ro_candidate, user=caller_user)
+		ro_name = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
+		assert_can_access_ro(ro_name, user=caller_user)
 
-		thread_doc = frappe.get_doc("Shop Board Thread", canonical_key)
-		if thread_doc.repair_order and thread_doc.repair_order != ro_candidate:
-			assert_can_access_ro(thread_doc.repair_order, user=caller_user)
-
-		event_fields = _get_event_fields()
-		cols_sql = ", ".join(event_fields)
-
-		conditions = [
-			"thread = %s",
-			"IFNULL(payload_type, '') != 'STATE_MUTATION'",
-		]
-		values: list[Any] = [canonical_key]
-		if clean_after:
-			ref = frappe.db.get_value(
+		ref = (
+			frappe.db.get_value(
 				"Shop Board Event",
 				clean_after,
 				["event_timestamp", "creation", "name"],
 				as_dict=True,
 			)
-			if ref:
-				conditions.append("(event_timestamp, creation, name) > (%s, %s, %s)")
-				values.extend([ref.event_timestamp, ref.creation, ref.name])
-
-		where_sql = " AND ".join(conditions)
-		raw_rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
-			f"""
-			SELECT {cols_sql}
-			FROM `tabShop Board Event`
-			WHERE {where_sql}
-			ORDER BY event_timestamp ASC, creation ASC, name ASC
-			LIMIT 200
-			""",
-			tuple(values),
-			as_dict=True,
+			if clean_after
+			else None
 		)
+		if ref:
+			raw_rows = frappe.db.sql(
+				"""
+				SELECT `name`, `repair_order`, `event_timestamp`, `creation`,
+				       `actor_type`, `actor_user`, `intent_tag`, `payload_type`,
+				       `body_text`, `metadata_json`, `media_attachments`, `idempotency_key`
+				FROM `tabShop Board Event`
+				WHERE `repair_order` = %s
+				  AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
+				  AND (`event_timestamp`, `creation`, `name`) > (%s, %s, %s)
+				ORDER BY `event_timestamp` ASC, `creation` ASC, `name` ASC
+				LIMIT 200
+				""",
+				(ro_name, ref.event_timestamp, ref.creation, ref.name),
+				as_dict=True,
+			)
+		else:
+			raw_rows = frappe.db.sql(
+				"""
+				SELECT `name`, `repair_order`, `event_timestamp`, `creation`,
+				       `actor_type`, `actor_user`, `intent_tag`, `payload_type`,
+				       `body_text`, `metadata_json`, `media_attachments`, `idempotency_key`
+				FROM `tabShop Board Event`
+				WHERE `repair_order` = %s
+				  AND IFNULL(`payload_type`, '') != 'STATE_MUTATION'
+				ORDER BY `event_timestamp` ASC, `creation` ASC, `name` ASC
+				LIMIT 200
+				""",
+				(ro_name,),
+				as_dict=True,
+			)
 
-		current_ver = cint(thread_doc.projection_version or 1)
-		changed = current_ver > known_ver or bool(raw_rows)
+		serialized_thread = _serialize_thread(get_thread_projection(canonical_key))
+		current_ver = cint(serialized_thread.get("projection_version") or 1)
+		changed = (current_ver != known_ver) or bool(raw_rows)
 
-		thread_vehicle_map = get_vehicle_display_map([thread_doc.vehicle]) if thread_doc.vehicle else {}
-		exc_count = _fetch_exception_counts_map([canonical_key]).get(canonical_key, 0)
-		serialized_thread = _serialize_thread(
-			thread_doc,
-			vehicle_map=thread_vehicle_map,
-			exception_event_count=exc_count,
-		)
 		thread_vehicle_info = serialized_thread.get("vehicle_info")
 		new_events = [
 			_serialize_event(r, thread_vehicle_info=thread_vehicle_info)
 			for r in raw_rows
 		]
 
-		ro_for_pin = thread_doc.repair_order
-		ro_status = frappe.db.get_value("Repair Order", ro_for_pin, "status") if ro_for_pin else None
+		ro_status = frappe.db.get_value("Repair Order", ro_name, "status") if ro_name else None
 		can_post, read_only_reason = _compute_capture_lock(ro_status)
 
-	pin_state = _get_ro_pin_state_safe(ro_for_pin)
-	phone_key_state = _get_ro_phone_key_state_safe(ro_for_pin)
+	pin_state = _get_ro_pin_state_safe(ro_name)
+	phone_key_state = _get_ro_phone_key_state_safe(ro_name)
 
 	return {
 		"ok": True,
@@ -581,6 +692,7 @@ def get_thread_delta(
 		"can_post": can_post,
 		"read_only_reason": read_only_reason,
 		"thread_key": canonical_key,
+		"thread_id": canonical_key,
 		"projection_version": current_ver,
 		"changed": changed,
 		"thread": serialized_thread,
@@ -616,33 +728,26 @@ def post_board_capture(
 			thread_key=optional_str(thread_key, "thread_key"),
 			repair_order=optional_str(repair_order, "repair_order"),
 		)
-		ro_candidate = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
-		assert_can_access_ro(ro_candidate, user=caller_user)
-
-		thread_doc = frappe.get_doc("Shop Board Thread", canonical_key)
-		if thread_doc.repair_order and thread_doc.repair_order != ro_candidate:
-			assert_can_access_ro(thread_doc.repair_order, user=caller_user)
+		ro_name = parse_ro_from_thread_key(canonical_key) or optional_str(repair_order, "repair_order")
+		assert_can_access_ro(ro_name, user=caller_user)
 
 		# Idempotency short-circuit before storing media or creating events
 		if clean_idem:
 			existing_name = frappe.db.get_value("Shop Board Event", {"idempotency_key": clean_idem}, "name")
 			if existing_name:
 				existing_doc = frappe.get_doc("Shop Board Event", existing_name)
-				existing_thread = frappe.get_doc("Shop Board Thread", existing_doc.thread)
-				if existing_thread.repair_order:
-					assert_can_access_ro(existing_thread.repair_order, user=caller_user)
+				existing_ro = existing_doc.repair_order or ro_name
+				if existing_ro:
+					assert_can_access_ro(existing_ro, user=caller_user)
+				existing_thread = _serialize_thread(get_thread_projection(existing_ro))
 				return {
 					"ok": True,
 					"duplicate": True,
 					"event": _serialize_event(existing_doc),
-					"thread": _serialize_thread(existing_thread),
+					"thread": existing_thread,
 				}
 
-		ro_status = (
-			frappe.db.get_value("Repair Order", thread_doc.repair_order, "status")
-			if thread_doc.repair_order
-			else None
-		)
+		ro_status = frappe.db.get_value("Repair Order", ro_name, "status") if ro_name else None
 		can_post, lock_reason = _compute_capture_lock(ro_status)
 		if not can_post:
 			frappe.throw(
@@ -663,8 +768,8 @@ def post_board_capture(
 				content_type=content_type,
 				data_bytes=data_bytes,
 				thread_key=canonical_key,
-				repair_order=thread_doc.repair_order,
-				thread_name=thread_doc.name,
+				repair_order=ro_name,
+				thread_name=canonical_key,
 			)
 			stored_attachments.append(stored)
 
@@ -682,8 +787,7 @@ def post_board_capture(
 			ev = frappe.get_doc(
 				{
 					"doctype": "Shop Board Event",
-					"thread": canonical_key,
-					"repair_order": thread_doc.repair_order,
+					"repair_order": ro_name,
 					"event_timestamp": now_datetime(),
 					"actor_type": actor_role,
 					"actor_user": caller_user,
@@ -713,38 +817,23 @@ def post_board_capture(
 				)
 				if existing_rows:
 					existing_row = existing_rows[0]
-					existing_thread_name = existing_row.get("thread")
-					if existing_thread_name and existing_thread_name != thread_doc.name:
-						thread_rows = frappe.db.sql(
-							"""
-							SELECT *
-							FROM `tabShop Board Thread`
-							WHERE `name` = %s
-							LIMIT 1
-							LOCK IN SHARE MODE
-							""",
-							(existing_thread_name,),
-							as_dict=True,
-						)
-						existing_thread: Any = thread_rows[0] if thread_rows else thread_doc
-					else:
-						existing_thread = thread_doc
-					existing_ro = (
-						existing_thread.get("repair_order")
-						if isinstance(existing_thread, dict)
-						else getattr(existing_thread, "repair_order", None)
-					)
+					existing_ro = existing_row.get("repair_order") or ro_name
 					if existing_ro:
 						assert_can_access_ro(existing_ro, user=caller_user)
+					existing_thread = _serialize_thread(
+						get_thread_projection(
+							existing_ro,
+							lock_in_share_mode=bool(existing_ro and existing_ro != ro_name),
+						)
+					)
 					return {
 						"ok": True,
 						"duplicate": True,
 						"event": _serialize_event(existing_row),
-						"thread": _serialize_thread(existing_thread),
+						"thread": existing_thread,
 					}
 			raise
 
-		ro_name = thread_doc.repair_order or parse_ro_from_thread_key(canonical_key)
 		if ev.actor_type == "TECH" and ro_name:
 			from ism.signals import emit_tech_capture_signal
 
@@ -755,7 +844,7 @@ def post_board_capture(
 				media_refs=stored_attachments,
 			)
 
-		projection = recompute_thread_projection(canonical_key, publish=True)
+		projection = _serialize_thread(recompute_thread_projection(canonical_key, publish=True))
 		_publish_board_event(ev)
 
 	return {
@@ -776,12 +865,12 @@ def get_media(event_name: str, file_ref: str):
 	event_row = frappe.db.get_value(
 		"Shop Board Event",
 		clean_event,
-		["name", "thread", "repair_order", "media_attachments"],
+		["name", "repair_order", "media_attachments"],
 		as_dict=True,
 	)
 	if not event_row:
 		frappe.throw(_("Board event not found."), frappe.PermissionError)
-	ro_name = event_row.repair_order or parse_ro_from_thread_key(event_row.thread)
+	ro_name = event_row.repair_order
 	assert_can_access_ro(ro_name, user=caller_user)
 
 	media_refs = _parse_json_safe(event_row.media_attachments, [])

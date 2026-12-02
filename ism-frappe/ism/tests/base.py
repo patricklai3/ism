@@ -44,7 +44,6 @@ _TEARDOWN_ORDER = {
 	"Request for Quotation": 8,
 	"Sales Order": 9,
 	"Shop Board Event": 9,
-	"Shop Board Thread": 10,
 	"Shop Health Snapshot": 10,
 	"Shop Action Item": 11,
 	"Repair Order": 13,
@@ -420,32 +419,11 @@ class ISMTestCase(unittest.TestCase):
 						pluck="name",
 					)
 				)
-				event_names.update(
-					frappe.get_all(
-						"Shop Board Event",
-						filters={"thread": f"RO:{doc.name}"},
-						pluck="name",
-					)
-				)
 				self._clear_board_event_links(event_names)
 				for ev_name in event_names:
 					_cancel_and_delete("Shop Board Event", ev_name)
 			finally:
 				frappe.flags.in_board_teardown = prev
-
-		if frappe.db.exists("DocType", "Shop Board Thread"):
-			thread_names = set(
-				frappe.get_all(
-					"Shop Board Thread",
-					filters={"repair_order": doc.name},
-					pluck="name",
-				)
-			)
-			ro_key = f"RO:{doc.name}"
-			if frappe.db.exists("Shop Board Thread", ro_key):
-				thread_names.add(ro_key)
-			for thread_name in thread_names:
-				_cancel_and_delete("Shop Board Thread", thread_name)
 
 		if frappe.db.exists("DocType", "Shop Action Item") and frappe.db.has_column("Shop Action Item", "reference_name"):
 			for sai in frappe.get_all(

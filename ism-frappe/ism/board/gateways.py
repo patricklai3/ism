@@ -11,6 +11,8 @@ from typing import Any
 import frappe
 from frappe import _
 
+from ism.board.contracts import ro_thread_key
+
 MANAGER_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager", "ISM Service Advisor"})
 ADMIN_MEDIA_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
 TECH_ROLES: frozenset[str] = frozenset({"ISM Technician"})
@@ -119,10 +121,14 @@ def _get_event_name_by_idempotency_key(
 
 
 def _publish_board_event(event_doc: Any) -> None:
+	ro_name = getattr(event_doc, "repair_order", None)
+	thread_key = ro_thread_key(str(ro_name)) if ro_name else None
 	payload = {
 		"name": event_doc.name,
-		"thread": event_doc.thread,
-		"repair_order": event_doc.repair_order,
+		"thread": thread_key,
+		"thread_id": thread_key,
+		"thread_key": thread_key,
+		"repair_order": ro_name,
 		"event_timestamp": str(event_doc.event_timestamp) if event_doc.event_timestamp else None,
 		"actor_type": event_doc.actor_type,
 		"actor_user": event_doc.actor_user,
@@ -130,13 +136,14 @@ def _publish_board_event(event_doc: Any) -> None:
 		"payload_type": event_doc.payload_type,
 		"body_text": event_doc.body_text,
 	}
-	frappe.publish_realtime(
-		"ism_board_event",
-		payload,
-		doctype="Shop Board Thread",
-		docname=event_doc.thread,
-		after_commit=True,
-	)
+	if ro_name:
+		frappe.publish_realtime(
+			"ism_board_event",
+			payload,
+			doctype="Repair Order",
+			docname=ro_name,
+			after_commit=True,
+		)
 
 
 __all__ = [

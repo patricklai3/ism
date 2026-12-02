@@ -154,7 +154,6 @@ def _reset_layer3_world(manifest: SimManifest, anchor_date: str, *, keep_histori
 
 	for doctype in (
 		"Shop Board Event",
-		"Shop Board Thread",
 		"ISM Payment Transaction",
 		"Service Time Observation",
 		"Customer Portal Session",

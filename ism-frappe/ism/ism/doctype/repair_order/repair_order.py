@@ -171,15 +171,6 @@ class RepairOrder(Document):
 				_("Only Administrators and System Managers are allowed to delete Repair Orders."),
 				frappe.PermissionError,
 			)
-		if frappe.db.exists("DocType", "Shop Board Thread"):
-			linked_threads = frappe.get_all(
-				"Shop Board Thread",
-				filters={"repair_order": self.name},
-				pluck="name",
-			)
-			for t_name in linked_threads:
-				if not frappe.db.exists("Shop Board Event", {"thread": t_name}):
-					frappe.delete_doc("Shop Board Thread", t_name, force=True, ignore_permissions=True)
 
 	def submit(self):
 		"""Save for non-submittable Repair Order to preserve API compatibility."""

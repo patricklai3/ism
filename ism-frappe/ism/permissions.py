@@ -12,8 +12,6 @@ from frappe import _
 from frappe.permissions import get_role_permissions
 from frappe.utils import cint
 
-from ism.board.contracts import parse_ro_from_thread_key
-
 MANAGER_ROLES: frozenset[str] = frozenset(
 	{"System Manager", "ISM Manager", "ISM Service Advisor", "Service Advisor"}
 )
@@ -523,39 +521,6 @@ def schedule_entry_has_permission(doc: Any, ptype: str | None = None, user: str 
 	return bool(se_name and is_schedule_entry_assigned_to_user(se_name, target_user))
 
 
-def shop_board_thread_permission_query_conditions(user: str | None = None) -> str:
-	should_scope, emp = _get_scoped_employee_for_query(user)
-	if not should_scope:
-		return ""
-	if not emp:
-		return "1=0"
-	return (
-		"EXISTS (SELECT 1 FROM `tabRepair Order` _ro "
-		"WHERE _ro.`name` = `tabShop Board Thread`.`repair_order` "
-		f"AND {_ro_eligible_sql('_ro', emp)})"
-	)
-
-
-def shop_board_thread_has_permission(doc: Any, ptype: str | None = None, user: str | None = None) -> bool:
-	_ = ptype
-	target_user = _resolve_user(user)
-	if not target_user or target_user == "Guest":
-		return False
-	if is_manager_or_advisor(target_user) or not is_technician_scoped_user(target_user):
-		return True
-	if doc is None:
-		return True
-
-	if isinstance(doc, str):
-		ro_name = frappe.db.get_value("Shop Board Thread", doc, "repair_order") or parse_ro_from_thread_key(doc)
-	else:
-		ro_name = getattr(doc, "repair_order", None) or parse_ro_from_thread_key(
-			getattr(doc, "thread_key", None) or getattr(doc, "name", None)
-		)
-
-	return bool(ro_name and is_ro_visible_to_user(ro_name, target_user))
-
-
 def shop_board_event_permission_query_conditions(user: str | None = None) -> str:
 	should_scope, emp = _get_scoped_employee_for_query(user)
 	if not should_scope:
@@ -564,9 +529,7 @@ def shop_board_event_permission_query_conditions(user: str | None = None) -> str
 		return "1=0"
 	return (
 		"EXISTS (SELECT 1 FROM `tabRepair Order` _ro "
-		"WHERE (_ro.`name` = `tabShop Board Event`.`repair_order` "
-		"OR (IFNULL(`tabShop Board Event`.`repair_order`, '') = '' "
-		"AND CONCAT('RO:', _ro.`name`) = `tabShop Board Event`.`thread`)) "
+		"WHERE _ro.`name` = `tabShop Board Event`.`repair_order` "
 		f"AND {_ro_eligible_sql('_ro', emp)})"
 	)
 
@@ -582,16 +545,9 @@ def shop_board_event_has_permission(doc: Any, ptype: str | None = None, user: st
 		return True
 
 	if isinstance(doc, str):
-		ev = frappe.db.get_value("Shop Board Event", doc, ["repair_order", "thread"], as_dict=True)
-		ro_name = (
-			(ev.get("repair_order") or parse_ro_from_thread_key(ev.get("thread")))
-			if ev
-			else None
-		)
+		ro_name = frappe.db.get_value("Shop Board Event", doc, "repair_order")
 	else:
-		ro_name = getattr(doc, "repair_order", None) or parse_ro_from_thread_key(
-			getattr(doc, "thread", None)
-		)
+		ro_name = getattr(doc, "repair_order", None)
 
 	return bool(ro_name and is_ro_visible_to_user(ro_name, target_user))
 
@@ -810,6 +766,4 @@ __all__ = [
 	"shop_action_item_permission_query_conditions",
 	"shop_board_event_has_permission",
 	"shop_board_event_permission_query_conditions",
-	"shop_board_thread_has_permission",
-	"shop_board_thread_permission_query_conditions",
 ]

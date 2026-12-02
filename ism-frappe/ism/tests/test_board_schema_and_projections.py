@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from unittest.mock import patch
 
 import frappe
@@ -20,6 +19,7 @@ from ism.board.contracts import (
 )
 from ism.board.projections import (
 	ensure_thread_for_ro,
+	get_thread_projection,
 	project_external_domain_event,
 	recompute_thread_projection,
 	resolve_thread_key,
@@ -39,11 +39,12 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		)
 		return self.create_test_repair_order(customer.name, vehicle.name, **ro_kwargs)
 
-	def _insert_event(self, thread_key, **kwargs):
+	def _insert_event(self, ro_or_thread_key: str, **kwargs):
+		ro_name = parse_ro_from_thread_key(ro_or_thread_key) or ro_or_thread_key
 		doc = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": thread_key,
+				"repair_order": ro_name,
 				"event_timestamp": now_datetime(),
 				"actor_type": kwargs.pop("actor_type", "TECH"),
 				"payload_type": kwargs.pop("payload_type", "TEXT"),
@@ -52,18 +53,6 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 			}
 		).insert(ignore_permissions=True)
 		return self.track(doc)
-
-	def _create_supplier(self, suffix: str) -> str:
-		sup_name = f"BoardClearingSup-{suffix}-{frappe.generate_hash(length=5)}"
-		sup = frappe.get_doc(
-			{
-				"doctype": "Supplier",
-				"supplier_name": sup_name,
-				"supplier_group": frappe.db.get_value("Supplier Group", {}, "name") or "All Supplier Groups",
-			}
-		).insert(ignore_permissions=True)
-		self.track(sup)
-		return sup.name
 
 	def test_contracts_and_thread_keys(self):
 		self.assertEqual(THREAD_TYPES, ("REPAIR_ORDER",))
@@ -80,60 +69,52 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		with self.assertRaises(BoardContractError):
 			ro_thread_key("   ")
 
-	def test_reject_legacy_singletons_and_validate_active_ro_threads(self):
+	def test_reject_legacy_singletons_and_verify_shop_board_thread_absent(self):
 		# Legacy singleton keys must be rejected by resolve_thread_key
 		for legacy_key in ("SHOP:INTAKE", "SHOP:AP_RECEIVING", "SHOP:DISPATCH", "INTAKE"):
 			with self.assertRaises(BoardContractError):
 				resolve_thread_key(thread_key=legacy_key)
 
-		# ShopBoardThread.validate() must reject empty repair_order
-		with self.assertRaises(frappe.ValidationError):
+		# Phase 4: Shop Board Thread DocType & table are eliminated
+		self.assertFalse(frappe.db.exists("DocType", "Shop Board Thread"))
+		self.assertFalse(frappe.db.table_exists("Shop Board Thread"))
+		self.assertFalse(frappe.db.has_column("Shop Board Event", "thread"))
+
+		# Shop Board Event requires repair_order
+		with self.assertRaises((frappe.MandatoryError, frappe.ValidationError)):
 			frappe.get_doc(
 				{
-					"doctype": "Shop Board Thread",
-					"thread_key": "SHOP:INTAKE",
-					"title": "Legacy Intake",
+					"doctype": "Shop Board Event",
+					"actor_type": "TECH",
+					"payload_type": "TEXT",
+					"body_text": "Missing RO link",
 				}
 			).insert(ignore_permissions=True)
 
-		with self.assertRaises(frappe.ValidationError):
-			frappe.get_doc(
-				{
-					"doctype": "Shop Board Thread",
-					"thread_key": "RO:ORPHAN-NO-RO",
-					"repair_order": None,
-					"title": "Missing RO Link",
-				}
-			).insert(ignore_permissions=True)
-
-	def test_auto_provision_on_ro_insert_and_resolve_thread_key(self):
+	def test_derived_projection_on_ro_insert_and_resolve_thread_key(self):
 		ro = self._create_ro()
 		expected_key = ro_thread_key(ro.name)
-		self.assertTrue(frappe.db.exists("Shop Board Thread", expected_key))
+		self.assertFalse(frappe.db.table_exists("Shop Board Thread"))
 
-		thread = frappe.get_doc("Shop Board Thread", expected_key)
-		self.assertEqual(thread.repair_order, ro.name)
-		self.assertEqual(thread.customer, ro.customer)
-		self.assertEqual(thread.vehicle, ro.vehicle)
-		self.assertEqual(thread.board_status, "ACTIVE")
-		self.assertIn(ro.name, thread.title)
+		proj = get_thread_projection(expected_key)
+		self.assertEqual(proj["thread_key"], expected_key)
+		self.assertEqual(proj["thread_id"], expected_key)
+		self.assertEqual(proj["repair_order"], ro.name)
+		self.assertEqual(proj["customer"], ro.customer)
+		self.assertEqual(proj["vehicle"], ro.vehicle)
+		self.assertEqual(proj["board_status"], "ACTIVE")
+		self.assertIn(ro.name, proj["title"])
 
 		# resolve_thread_key accepts canonical key, bare RO name, and repair_order kwarg
 		self.assertEqual(resolve_thread_key(thread_key=expected_key), expected_key)
 		self.assertEqual(resolve_thread_key(thread_key=ro.name), expected_key)
 		self.assertEqual(resolve_thread_key(repair_order=ro.name), expected_key)
-
-		# Lazy ensure works if thread was missing
-		frappe.delete_doc("Shop Board Thread", expected_key, force=True, ignore_permissions=True)
-		self.assertFalse(frappe.db.exists("Shop Board Thread", expected_key))
 		self.assertEqual(ensure_thread_for_ro(ro.name), expected_key)
-		self.assertTrue(frappe.db.exists("Shop Board Thread", expected_key))
 
 	def test_event_immutability_and_trash_guard(self):
 		ro = self._create_ro()
-		thread_key = ro_thread_key(ro.name)
 		ev = self._insert_event(
-			thread_key,
+			ro.name,
 			body_text="Original capture text",
 			idempotency_key=f"idem-{frappe.generate_hash(length=8)}",
 			payload_type="TEXT",
@@ -158,7 +139,7 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.assertEqual(ev.intent_tag, "BLOCKER")
 		self.assertEqual(ev.body_text, "Original capture text")
 
-	def test_projection_state_transitions_and_blocked_since_preservation(self):
+	def test_derived_projection_state_transitions_and_blocked_since(self):
 		ro = self._create_ro()
 		thread_key = ro_thread_key(ro.name)
 
@@ -173,20 +154,13 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.assertEqual(proj_wait["board_status"], "WAITING_CUSTOMER")
 		self.assertIsNotNone(proj_wait["blocked_since"])
 
-		# Backdate blocked_since to verify preservation across continuous blocked states
-		anchor_blocked = now_datetime() - timedelta(hours=2)
-		frappe.db.set_value("Shop Board Thread", thread_key, "blocked_since", anchor_blocked)
-
-		# 3. Transition to BLOCKED_PARTS via manual_parts_hold -> preserves blocked_since
+		# 3. Transition to BLOCKED_PARTS via manual_parts_hold
 		ro.db_set("manual_parts_hold", 1)
 		proj_parts = recompute_thread_projection(thread_key, publish=False)
 		self.assertEqual(proj_parts["board_status"], "BLOCKED_PARTS")
-		self.assertEqual(
-			str(frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since"))[:19],
-			str(anchor_blocked)[:19],
-		)
+		self.assertIsNotNone(proj_parts["blocked_since"])
 
-		# 4. Clear parts hold, add open Shop Action Item -> NEEDS_ACTION & preserves blocked_since
+		# 4. Clear parts hold, add open Shop Action Item -> NEEDS_ACTION
 		ro.db_set("manual_parts_hold", 0)
 		sai_name = create_shop_action_item(
 			title="Order Front Left Control Arm",
@@ -200,10 +174,7 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		proj_action = recompute_thread_projection(thread_key, publish=False)
 		self.assertEqual(proj_action["board_status"], "NEEDS_ACTION")
 		self.assertEqual(proj_action["open_action_count"], 1)
-		self.assertEqual(
-			str(frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since"))[:19],
-			str(anchor_blocked)[:19],
-		)
+		self.assertIsNotNone(proj_action["blocked_since"])
 
 		# 5. Resolve Shop Action Item and clear approval -> ACTIVE & clears blocked_since
 		sai_doc = frappe.get_doc("Shop Action Item", sai_name)
@@ -241,23 +212,27 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 			se.notes = "Updated bay assignment"
 			se.save(ignore_permissions=True)
 
-			thread = frappe.get_doc("Shop Board Thread", thread_key)
-			self.assertEqual(thread.bay, bay)
-			self.assertEqual(thread.assigned_technician, tech)
-			self.assertIn(bay, thread.title)
+			proj = get_thread_projection(thread_key)
+			self.assertEqual(proj["bay"], bay)
+			self.assertEqual(proj["assigned_technician"], tech)
+			self.assertIn(bay, proj["title"])
 
 			rt_events = [call.args[0] for call in mock_rt.call_args_list]
 			self.assertIn("ism_board_projection", rt_events)
 			self.assertIn("ism_board_thread_summary", rt_events)
 			for call in mock_rt.call_args_list:
-				if call.args[0] in ("ism_board_projection", "ism_board_thread_summary"):
+				if call.args[0] == "ism_board_projection":
+					self.assertEqual(call.kwargs.get("doctype"), "Repair Order")
+					self.assertEqual(call.kwargs.get("docname"), ro.name)
+					self.assertTrue(call.kwargs.get("after_commit"))
+				if call.args[0] == "ism_board_thread_summary":
 					self.assertTrue(call.kwargs.get("after_commit"))
 
-	def test_board_thread_list_detail_and_event_vehicle_display(self):
-		"""Board thread title, list_threads, get_thread, and event metadata include year, color, model, plate & vehicle_info."""
+	def test_board_thread_list_detail_delta_and_event_vehicle_display(self):
+		"""Derived board thread list, detail, delta, and event metadata include vehicle_info & thread_id."""
 		import json
 
-		from ism.api.board import get_board_thread, list_board_threads
+		from ism.api.board import get_board_thread, get_thread_delta, list_board_threads
 		from ism.ism.doctype.repair_vehicle.vin_decoder import compute_vin_check_digit
 
 		cust = self.create_test_customer()
@@ -271,13 +246,13 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		)
 		ro = self.create_test_repair_order(customer=cust.name, vehicle=veh.name, odometer_in=19000)
 		thread_key = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", thread_key)
 
 		expected_display = "2023 Pearl White Model Y (BRD 404)"
 		listed = list_board_threads(query=ro.name)
 		threads = listed.get("threads") or []
 		row = next((t for t in threads if t.get("thread_key") == thread_key), None)
 		self.assertIsNotNone(row)
+		self.assertEqual(row.get("thread_id"), thread_key)
 		self.assertIn(expected_display, row.get("title", ""))
 		self.assertEqual(row.get("vehicle_display"), expected_display)
 		self.assertEqual(row["vehicle_info"]["color"], "Pearl White")
@@ -285,10 +260,24 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 
 		detail = get_board_thread(thread_key=thread_key)
 		thread_obj = detail["thread"]
+		self.assertEqual(thread_obj.get("thread_id"), thread_key)
 		self.assertIn(expected_display, thread_obj.get("title", ""))
 		self.assertEqual(thread_obj.get("vehicle_display"), expected_display)
 		self.assertEqual(thread_obj["vehicle_info"]["display"], expected_display)
 		self.assertEqual(thread_obj["vehicle_info"]["compact_display"], "Pearl White Model Y")
+
+		# Delta with matching projection_version reports changed=False; after RO change reports changed=True
+		initial_ver = thread_obj["projection_version"]
+		delta_same = get_thread_delta(thread_key=thread_key, known_projection_version=initial_ver)
+		self.assertFalse(delta_same["changed"])
+		self.assertEqual(delta_same["projection_version"], initial_ver)
+		self.assertEqual(delta_same["thread_id"], thread_key)
+
+		ro.db_set("manual_parts_hold", 1)
+		delta_changed = get_thread_delta(thread_key=thread_key, known_projection_version=initial_ver)
+		self.assertTrue(delta_changed["changed"])
+		self.assertNotEqual(delta_changed["projection_version"], initial_ver)
+		self.assertEqual(delta_changed["thread"]["board_status"], "BLOCKED_PARTS")
 
 		ev_name = project_external_domain_event(
 			"portal_pin_submitted",
@@ -304,70 +293,17 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.assertEqual(meta.get("license_plate"), "BRD 404")
 		self.assertEqual(meta["vehicle_info"]["display"], expected_display)
 
-	def test_recompute_thread_projection_locks_thread_row_for_update(self):
-		"""CH-507: recompute_thread_projection acquires FOR UPDATE row lock and increments from locked row."""
-		ro = self._create_ro(approval_status="Approved")
-		frappe.db.set_value("Repair Order", ro.name, "status", "Waiting on Parts", update_modified=False)
-		thread_key = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", thread_key)
-
-		earlier_blocked_since = now_datetime() - timedelta(hours=2)
-		frappe.db.set_value(
-			"Shop Board Thread",
-			thread_key,
-			{
-				"projection_version": 7,
-				"board_status": "BLOCKED_PARTS",
-				"blocked_since": earlier_blocked_since,
-			},
-			update_modified=False,
-		)
-
-		real_sql = frappe.db.sql
-		lock_calls: list[tuple[str, object]] = []
-
-		def _spy_sql(query, values=None, *args, **kwargs):
-			if (
-				isinstance(query, str)
-				and "FOR UPDATE" in query.upper()
-				and "PROJECTION_VERSION" in query.upper()
-				and "tabShop Board Thread" in query
-			):
-				lock_calls.append((query, values))
-			return real_sql(query, values, *args, **kwargs)
-
-		with patch.object(frappe.db, "sql", side_effect=_spy_sql):
-			projection = recompute_thread_projection(thread_key, publish=False)
-
-		self.assertEqual(len(lock_calls), 1, "Expected FOR UPDATE lock query on tabShop Board Thread")
-		self.assertEqual(lock_calls[0][1], (thread_key,))
-		self.assertEqual(projection["projection_version"], 8)
-		self.assertEqual(projection["board_status"], "BLOCKED_PARTS")
-		self.assertEqual(
-			frappe.db.get_value("Shop Board Thread", thread_key, "projection_version"),
-			8,
-		)
-		db_blocked_since = frappe.db.get_value("Shop Board Thread", thread_key, "blocked_since")
-		self.assertEqual(str(db_blocked_since)[:19], str(earlier_blocked_since)[:19])
-
-	def test_recompute_thread_projection_uses_locking_reads_after_for_update(self):
-		"""CH-1016: After FOR UPDATE on thread, read events and Repair Order with LOCK IN SHARE MODE."""
+	def test_recompute_thread_projection_is_lock_free_and_zero_thread_table(self):
+		"""Phase 4 (CH-1136): derived projection takes ZERO FOR UPDATE / LOCK IN SHARE MODE locks."""
 		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
 		thread_key = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", thread_key)
 
-		ev = frappe.get_doc(
-			{
-				"doctype": "Shop Board Event",
-				"thread": thread_key,
-				"repair_order": ro.name,
-				"payload_type": "TEXT",
-				"body_text": "Verify brake line torque",
-				"event_timestamp": now_datetime(),
-			}
+		ev = self._insert_event(
+			ro.name,
+			payload_type="TEXT",
+			body_text="Verify brake line torque",
 		)
-		ev.insert(ignore_permissions=True)
-		self.track("Shop Board Event", ev.name)
+		self.assertTrue(ev.name)
 		sai_name = create_shop_action_item(
 			title="Verify brake line torque",
 			category="Shop Floor Discrepancy",
@@ -379,49 +315,48 @@ class TestBoardSchemaAndProjections(ISMTestCase):
 		self.track("Shop Action Item", sai_name)
 
 		real_sql = frappe.db.sql
-		ordered_queries: list[str] = []
+		executed_queries: list[str] = []
 
 		def _spy_sql(query, values=None, *args, **kwargs):
 			if isinstance(query, str):
-				q_upper = query.upper()
-				if "FOR UPDATE" in q_upper or "LOCK IN SHARE MODE" in q_upper:
-					ordered_queries.append(query)
+				executed_queries.append(query)
 			return real_sql(query, values, *args, **kwargs)
 
 		with patch.object(frappe.db, "sql", side_effect=_spy_sql):
 			projection = recompute_thread_projection(thread_key, publish=False)
 
 		self.assertEqual(projection["open_action_count"], 1)
+		self.assertEqual(projection["exception_event_count"], 1)
 		self.assertEqual(projection["board_status"], "NEEDS_ACTION")
 		self.assertEqual(projection["last_event_preview"], "Verify brake line torque")
+		self.assertEqual(projection["thread_id"], thread_key)
 
-		self.assertGreaterEqual(len(ordered_queries), 4)
-		thread_lock_q = ordered_queries[0]
-		self.assertIn("tabShop Board Thread", thread_lock_q)
-		self.assertIn("FOR UPDATE", thread_lock_q.upper())
-		self.assertIn("repair_order", thread_lock_q.lower())
-		self.assertIn("title", thread_lock_q.lower())
+		lock_queries = [
+			q
+			for q in executed_queries
+			if "FOR UPDATE" in q.upper() or "LOCK IN SHARE MODE" in q.upper()
+		]
+		self.assertEqual(lock_queries, [], f"Expected lock-free derived projection, got: {lock_queries}")
+		thread_table_queries = [q for q in executed_queries if "tabShop Board Thread" in q]
+		self.assertEqual(thread_table_queries, [])
 
-		share_queries = ordered_queries[1:]
-		event_share_queries = [
-			q for q in share_queries if "tabShop Board Event" in q and "LOCK IN SHARE MODE" in q.upper()
-		]
-		ro_share_queries = [
-			q for q in share_queries if "tabRepair Order" in q and "LOCK IN SHARE MODE" in q.upper()
-		]
-		self.assertGreaterEqual(len(event_share_queries), 1)
-		self.assertGreaterEqual(len(ro_share_queries), 1)
+	def test_phase4_drop_shop_board_thread_patch_is_idempotent(self):
+		"""Phase 4 migration patch safely re-runs when Shop Board Thread is already eliminated."""
+		from ism.patches.v1_0 import phase4_drop_shop_board_thread
+
+		phase4_drop_shop_board_thread.execute()
+		phase4_drop_shop_board_thread.execute()
+		self.assertFalse(frappe.db.exists("DocType", "Shop Board Thread"))
+		self.assertFalse(frappe.db.table_exists("Shop Board Thread"))
+		self.assertFalse(frappe.db.has_column("Shop Board Event", "thread"))
 
 	def test_project_external_domain_event_duplicate_entry_uses_locking_current_read(self):
 		"""CH-1134: project_external_domain_event recovers event name via LOCK IN SHARE MODE."""
 		ro = self._create_ro(status="Authorized - In Progress", approval_status="Approved")
-		tkey = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", tkey)
 
 		idem_key = f"ch1134-proj-{frappe.generate_hash(length=8)}"
 		existing = self._insert_event(
-			tkey,
-			repair_order=ro.name,
+			ro.name,
 			actor_type="SYSTEM",
 			payload_type="STATE_MUTATION",
 			body_text="Concurrent domain event",

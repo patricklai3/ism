@@ -324,14 +324,9 @@ class TestUnifiedSignals(ISMTestCase):
 		)
 
 		# 1. tech_capture via emit_tech_capture_signal
-		from ism.board.projections import ensure_thread_for_ro
-
-		tkey = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", tkey)
 		board_ev = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey,
 				"repair_order": ro.name,
 				"actor_type": "TECH",
 				"actor_user": "Administrator",

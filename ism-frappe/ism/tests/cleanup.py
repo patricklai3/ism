@@ -460,20 +460,7 @@ def _cleanup_repair_orders(test_ros, log, errors):
 				event_names = set(
 					frappe.get_all("Shop Board Event", filters={"repair_order": ro_name}, pluck="name")
 				)
-				event_names.update(
-					frappe.get_all("Shop Board Event", filters={"thread": f"RO:{ro_name}"}, pluck="name")
-				)
 				_unlink_and_delete_board_events(event_names, log, errors)
-
-			if frappe.db.exists("DocType", "Shop Board Thread"):
-				thread_names = set(
-					frappe.get_all("Shop Board Thread", filters={"repair_order": ro_name}, pluck="name")
-				)
-				ro_key = f"RO:{ro_name}"
-				if frappe.db.exists("Shop Board Thread", ro_key):
-					thread_names.add(ro_key)
-				for thread_name in thread_names:
-					_delete_doc_safe("Shop Board Thread", thread_name, log, errors)
 
 			doc = frappe.get_doc("Repair Order", ro_name)
 			if doc.sales_invoice:

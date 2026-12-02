@@ -581,12 +581,12 @@ class TestCrossTrackSeams(ISMTestCase):
 				"name",
 			)
 		)
-		self.assertFalse(frappe.db.exists("Shop Board Thread", "SHOP:INTAKE"))
+		self.assertFalse(frappe.db.table_exists("Shop Board Thread"))
 
 		# 2. P4 quote approval + PIN submit + repeat PIN opt-out -> Shop Action Items in /cockpit,
 		# ZERO routine STATE_MUTATION events on RO:<id> and ZERO items in /board Action Feed
 		ro, customer, _ = self._create_ro(phone="+14165550905", email="seam5pin@example.test")
-		tkey = ensure_thread_for_ro(ro.name)
+		ensure_thread_for_ro(ro.name)
 		svc_name = ro.services[0].name
 
 		cm = self._attach_portal_request()
@@ -611,14 +611,14 @@ class TestCrossTrackSeams(ISMTestCase):
 		)
 		portal_api.submit_pin_to_drive(repair_order=ro.name, pin="1357")
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
 		# Repeat PIN opt-out edits the existing open Shop Action Item -> still ZERO board events
 		portal_api.opt_out_pin_to_drive(repair_order=ro.name)
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
@@ -634,7 +634,7 @@ class TestCrossTrackSeams(ISMTestCase):
 
 		pin_sai = next(r for r in ro_sais if "pin" in (r["dedup_key"] or "").lower())
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "payload_type": "STATE_MUTATION"}),
 			0,
 		)
 
@@ -642,7 +642,7 @@ class TestCrossTrackSeams(ISMTestCase):
 		pin_doc = frappe.get_doc("Shop Action Item", pin_sai["name"])
 		pin_doc.save(ignore_permissions=True)
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
@@ -651,7 +651,7 @@ class TestCrossTrackSeams(ISMTestCase):
 		self.assertFalse(hasattr(board_api, "list_board_action_feed"))
 		self.assertFalse(hasattr(board_api, "sync_cockpit_action"))
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 

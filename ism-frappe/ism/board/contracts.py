@@ -69,7 +69,6 @@ AI_STATUSES: tuple[str, ...] = (
 )
 
 IMMUTABLE_EVENT_FIELDS: tuple[str, ...] = (
-	"thread",
 	"repair_order",
 	"actor_type",
 	"actor_user",

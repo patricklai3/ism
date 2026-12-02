@@ -13,3 +13,4 @@ ism.patches.v1_0.consolidate_service_package_equipment_tags
 ism.patches.v1_0.phase1_schema_hygiene_cleanup
 ism.patches.v1_0.phase2_capabilities_and_scheduling_diet
 ism.patches.v1_0.phase3_ro_vehicle_payment_slimming
+ism.patches.v1_0.phase4_drop_shop_board_thread

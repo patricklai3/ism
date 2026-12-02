@@ -17,7 +17,7 @@ from werkzeug.datastructures import FileStorage, ImmutableMultiDict
 
 from ism.api import board as board_api
 from ism.api.agent_serializers import build_ro_urls
-from ism.board.contracts import BoardContractError, ro_thread_key
+from ism.board.contracts import BoardContractError, parse_ro_from_thread_key
 from ism.board.projections import ensure_thread_for_ro, recompute_thread_projection
 from ism.ism.doctype.shop_action_item.shop_action_item import create_shop_action_item
 from ism.tests.base import ISMTestCase
@@ -89,10 +89,11 @@ class TestBoardGateways(ISMTestCase):
 		return ro, customer, vehicle
 
 	def _insert_capture_event(self, thread_key: str, text: str = "Tech capture") -> object:
+		ro_name = parse_ro_from_thread_key(thread_key) or thread_key
 		ev = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": thread_key,
+				"repair_order": ro_name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "TECH",
 				"actor_user": frappe.session.user,
@@ -103,14 +104,13 @@ class TestBoardGateways(ISMTestCase):
 		return self.track(ev)
 
 	def _track_ro_board_artifacts(self, ro_name: str) -> None:
-		tkey = ro_thread_key(ro_name)
 		for sai_name in frappe.get_all(
 			"Shop Action Item",
 			filters={"reference_doctype": "Repair Order", "reference_name": ro_name},
 			pluck="name",
 		):
 			self.track("Shop Action Item", sai_name)
-		for ev_name in frappe.get_all("Shop Board Event", filters={"thread": tkey}, pluck="name"):
+		for ev_name in frappe.get_all("Shop Board Event", filters={"repair_order": ro_name}, pluck="name"):
 			self.track("Shop Board Event", ev_name)
 
 	def test_removed_endpoints_and_modules_absent(self):
@@ -431,7 +431,7 @@ class TestBoardGateways(ISMTestCase):
 		ro_allowed, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
 		ro_forbidden, _, _ = self._create_ro(approved=True, status="Authorized - In Progress")
 		tkey_allowed = ensure_thread_for_ro(ro_allowed.name)
-		tkey_forbidden = ensure_thread_for_ro(ro_forbidden.name)
+		ensure_thread_for_ro(ro_forbidden.name)
 		self.create_test_schedule_entry(
 			repair_order=ro_allowed.name,
 			assigned_technician=tech_emp.name,
@@ -442,7 +442,6 @@ class TestBoardGateways(ISMTestCase):
 		ev_forbidden = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey_forbidden,
 				"repair_order": ro_forbidden.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "MANAGER",
@@ -458,7 +457,6 @@ class TestBoardGateways(ISMTestCase):
 		ev_allowed = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey_allowed,
 				"repair_order": ro_allowed.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "TECH",
@@ -637,7 +635,7 @@ class TestBoardGateways(ISMTestCase):
 			assigned_technician=tech_emp.name,
 			status="Confirmed",
 		)
-		tkey = ensure_thread_for_ro(ro.name)
+		ensure_thread_for_ro(ro.name)
 
 		sai = frappe.get_doc(
 			{
@@ -657,7 +655,6 @@ class TestBoardGateways(ISMTestCase):
 		board_ev = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey,
 				"repair_order": ro.name,
 				"actor_type": "SYSTEM",
 				"actor_user": "Administrator",
@@ -948,14 +945,11 @@ class TestBoardGateways(ISMTestCase):
 		ro_b, _, _ = self._create_ro(approved=True)
 		tkey_a = ensure_thread_for_ro(ro_a.name)
 		tkey_b = ensure_thread_for_ro(ro_b.name)
-		self.track("Shop Board Thread", tkey_a)
-		self.track("Shop Board Thread", tkey_b)
 
 		idem_key = f"ch1134-capture-{frappe.generate_hash(length=8)}"
 		existing = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey_a,
 				"repair_order": ro_a.name,
 				"event_timestamp": now_datetime(),
 				"actor_type": "MANAGER",
@@ -1006,20 +1000,18 @@ class TestBoardGateways(ISMTestCase):
 		self.assertTrue(same_thread_res["duplicate"])
 		self.assertEqual(same_thread_res["event"]["name"], existing.name)
 		self.assertEqual(same_thread_res["event"]["body_text"], "Original concurrent capture")
+		self.assertEqual(same_thread_res["event"]["thread"], tkey_a)
+		self.assertEqual(same_thread_res["event"]["thread_id"], tkey_a)
 		self.assertEqual(same_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertEqual(same_thread_res["thread"]["thread_id"], tkey_a)
 		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
 
-		# Cross-thread duplicate must also read the existing thread via LOCK IN SHARE MODE
+		# Cross-thread duplicate derives the existing RO projection via LOCK IN SHARE MODE on tabRepair Order
 		lock_queries.clear()
-
-		def _stale_cross_thread_get_doc(*args, **kwargs):
-			if len(args) >= 2 and args[0] == "Shop Board Thread" and args[1] == tkey_a:
-				raise frappe.DoesNotExistError(f"Stale snapshot cannot see {args[1]}")
-			return _stale_get_doc(*args, **kwargs)
 
 		with (
 			patch.object(frappe.db, "get_value", side_effect=_stale_get_value),
-			patch.object(frappe, "get_doc", side_effect=_stale_cross_thread_get_doc),
+			patch.object(frappe, "get_doc", side_effect=_stale_get_doc),
 			patch.object(frappe.db, "sql", side_effect=_spy_sql),
 		):
 			cross_thread_res = board_api.post_board_capture(
@@ -1032,5 +1024,7 @@ class TestBoardGateways(ISMTestCase):
 		self.assertTrue(cross_thread_res["duplicate"])
 		self.assertEqual(cross_thread_res["event"]["name"], existing.name)
 		self.assertEqual(cross_thread_res["thread"]["thread_key"], tkey_a)
+		self.assertEqual(cross_thread_res["thread"]["thread_id"], tkey_a)
 		self.assertTrue(any("tabShop Board Event" in q for q in lock_queries))
-		self.assertTrue(any("tabShop Board Thread" in q for q in lock_queries))
+		self.assertTrue(any("tabRepair Order" in q for q in lock_queries))
+		self.assertFalse(any("tabShop Board Thread" in q for q in lock_queries))

@@ -218,6 +218,7 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 		ro_row = next(r for r in view["ro_rows"] if r["name"] == "RO-DEADLIFT")
 		self.assertEqual(ro_row["board_status"], "NEEDS_ACTION")
 		self.assertEqual(ro_row["open_action_count"], 1)
+		self.assertEqual(ro_row["thread_id"], "RO:RO-DEADLIFT")
 		self.assertEqual(ro_row["board_url"], "/tech?ro=RO-DEADLIFT&view=board")
 
 		se1 = next(b for b in view["swimlane"]["bay_lanes"][0]["blocks"] if b["name"] == "SE-001")

@@ -1071,11 +1071,8 @@ class TestRepairOrder(ISMTestCase):
 		finally:
 			frappe.set_user(orig_user)
 
-		# Administrator should be able to delete successfully (clean up auto-projected board thread first)
+		# Administrator should be able to delete successfully
 		frappe.set_user("Administrator")
-		if frappe.db.table_exists("Shop Board Thread"):
-			for tname in frappe.get_all("Shop Board Thread", filters={"repair_order": ro.name}, pluck="name"):
-				frappe.delete_doc("Shop Board Thread", tname, force=True, ignore_permissions=True)
 		frappe.delete_doc("Repair Order", ro.name)
 		self.assertFalse(frappe.db.exists("Repair Order", ro.name))
 

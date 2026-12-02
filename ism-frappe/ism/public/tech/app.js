@@ -2070,13 +2070,22 @@ function init() {
 		sitename: boot.sitename,
 		socketioPort: boot.socketio_port,
 		onBoardEvent: (payload) => {
-			if (state.activeView === "BOARD" && payload.thread === state.boardThreadKey) {
+			const evtKey =
+				payload.thread ||
+				payload.thread_id ||
+				payload.thread_key ||
+				(payload.repair_order ? `RO:${payload.repair_order}` : null);
+			if (state.activeView === "BOARD" && evtKey === state.boardThreadKey) {
 				syncBoardDelta();
 			}
 			refreshJobsQueue({ silent: true });
 		},
 		onProjection: (payload) => {
-			if (state.activeView === "BOARD" && payload.thread_key === state.boardThreadKey) {
+			const projKey =
+				payload.thread_key ||
+				payload.thread_id ||
+				(payload.repair_order ? `RO:${payload.repair_order}` : null);
+			if (state.activeView === "BOARD" && projKey === state.boardThreadKey) {
 				state.boardThread = { ...(state.boardThread || {}), ...payload };
 				renderLayer3Header();
 			}

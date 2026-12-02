@@ -28,6 +28,7 @@ from ism.api._validation import (
 )
 from ism.board.contracts import CAPTURE_LOCKED_RO_STATUSES, ro_thread_key
 from ism.board.gateways import _as_system_user, resolve_actor_role
+from ism.board.projections import compute_thread_projections_for_ros
 from ism.ism.doctype.repair_order.pricing import assert_ro_not_terminal
 from ism.permissions import (
 	TECH_VISIBLE_APPROVAL_STATUSES,
@@ -361,36 +362,12 @@ def _fetch_ro_service_counts(ro_names: list[str]) -> dict[str, tuple[int, int, i
 def _fetch_thread_and_message_maps(ro_names: list[str]) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
 	if not ro_names:
 		return {}, {}
-	thread_keys = [ro_thread_key(ro_id) for ro_id in ro_names]
-	thread_rows = frappe.get_all(
-		"Shop Board Thread",
-		filters={"thread_key": ["in", thread_keys]},
-		fields=[
-			"thread_key",
-			"repair_order",
-			"board_status",
-			"blocked_reason",
-			"blocked_since",
-			"open_action_count",
-			"last_event_preview",
-			"last_event_at",
-		],
-	)
-	thread_map = {str(r["repair_order"]): r for r in thread_rows if r.get("repair_order")}
-
-	msg_rows = frappe.db.sql(
-		"""
-		SELECT thread, COUNT(*) AS cnt
-		FROM `tabShop Board Event`
-		WHERE thread IN %s
-		  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
-		GROUP BY thread
-		""",
-		(tuple(thread_keys),),
-		as_dict=True,
-	)
-	msg_map = {str(r["thread"]): cint(r["cnt"]) for r in msg_rows if r.get("thread")}
-	return thread_map, msg_map
+	proj_map = compute_thread_projections_for_ros(ro_names)
+	msg_map = {
+		ro_thread_key(ro_id): cint(proj.get("exception_event_count") or 0)
+		for ro_id, proj in proj_map.items()
+	}
+	return proj_map, msg_map
 
 
 def _fetch_vehicle_map(vehicle_names: list[str]) -> dict[str, dict[str, Any]]:
@@ -578,6 +555,7 @@ def list_my_jobs(
 			"parked_at": str(ro["parked_at"]) if ro.get("parked_at") else None,
 			"has_pin": bool(ro.get("pin_status") == "Provided"),
 			"thread_key": t_key,
+			"thread_id": t_key,
 			"board_status": t_row.get("board_status") or "ACTIVE",
 			"open_exception_count": cint(t_row.get("open_action_count") or 0),
 			"board_message_count": cint(msg_map.get(t_key, 0)),
@@ -660,34 +638,8 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 		sched = _fetch_ro_schedule_map([ro.name]).get(ro.name) or {}
 
 		t_key = ro_thread_key(ro.name)
-		t_row = (
-			frappe.db.get_value(
-				"Shop Board Thread",
-				t_key,
-				[
-					"board_status",
-					"blocked_reason",
-					"blocked_since",
-					"open_action_count",
-					"last_event_preview",
-					"last_event_at",
-				],
-				as_dict=True,
-			)
-			if frappe.db.exists("Shop Board Thread", t_key)
-			else None
-		)
-		msg_count = cint(
-			frappe.db.sql(
-				"""
-				SELECT COUNT(*)
-				FROM `tabShop Board Event`
-				WHERE thread = %s
-				  AND IFNULL(payload_type, '') != 'STATE_MUTATION'
-				""",
-				(t_key,),
-			)[0][0]
-		)
+		t_row = compute_thread_projections_for_ros([ro.name]).get(ro.name) or {}
+		msg_count = cint(t_row.get("exception_event_count") or 0)
 
 		unique_part_codes: list[str] = []
 		seen_part_codes: set[str] = set()
@@ -780,13 +732,14 @@ def get_tech_repair_order(repair_order: str) -> dict[str, Any]:
 	can_post, read_only_reason = _compute_capture_lock(ro.status)
 	exception_summary = {
 		"thread_key": t_key,
-		"board_status": (t_row.board_status if t_row else None) or "ACTIVE",
-		"blocked_reason": (t_row.blocked_reason if t_row else None) or "",
-		"blocked_since": str(t_row.blocked_since) if (t_row and t_row.blocked_since) else None,
-		"open_action_count": cint(t_row.open_action_count) if t_row else 0,
+		"thread_id": t_key,
+		"board_status": t_row.get("board_status") or "ACTIVE",
+		"blocked_reason": t_row.get("blocked_reason") or "",
+		"blocked_since": str(t_row["blocked_since"]) if t_row.get("blocked_since") else None,
+		"open_action_count": cint(t_row.get("open_action_count") or 0),
 		"message_count": msg_count,
-		"last_message_preview": (t_row.last_event_preview if t_row else None) or "",
-		"last_message_at": str(t_row.last_event_at) if (t_row and t_row.last_event_at) else None,
+		"last_message_preview": t_row.get("last_event_preview") or "",
+		"last_message_at": str(t_row["last_event_at"]) if t_row.get("last_event_at") else None,
 		"can_post": can_post,
 		"read_only_reason": read_only_reason,
 	}

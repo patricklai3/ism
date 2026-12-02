@@ -1,7 +1,7 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Wire-format serializers for Shop Board threads & events."""
+"""Wire-format serializers for derived Active-RO Shop Board threads & events."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from frappe.utils import cint
 
+from ism.board.contracts import parse_ro_from_thread_key, ro_thread_key
 from ism.utils.vehicle_display import build_vehicle_display_dict, get_vehicle_display_map
 
 
@@ -34,13 +35,16 @@ def _serialize_thread(
 	exception_event_count: int | None = None,
 ) -> dict[str, Any]:
 	get = row.get if isinstance(row, dict) else lambda k, d=None: getattr(row, k, d)
-	thread_key = get("thread_key") or get("name")
-	ro_name = get("repair_order")
+	raw_key = get("thread_key") or get("thread_id") or get("name")
+	ro_name = get("repair_order") or parse_ro_from_thread_key(raw_key)
+	thread_key = raw_key or (ro_thread_key(ro_name) if ro_name else None)
 	vehicle_name = get("vehicle")
 	vin = get("vin")
 	stored_display = get("vehicle_display")
-	v_info: dict[str, Any] | None = None
-	if vehicle_name:
+	v_info: dict[str, Any] | None = (
+		get("vehicle_info") if isinstance(get("vehicle_info"), dict) else None
+	)
+	if not v_info and vehicle_name:
 		if vehicle_map is not None:
 			v_info = vehicle_map.get(vehicle_name)
 		else:
@@ -60,6 +64,7 @@ def _serialize_thread(
 	return {
 		"name": thread_key,
 		"thread_key": thread_key,
+		"thread_id": thread_key,
 		"title": get("title"),
 		"repair_order": ro_name,
 		"vehicle": vehicle_name,
@@ -93,6 +98,12 @@ def _serialize_event(
 ) -> dict[str, Any]:
 	get = row.get if isinstance(row, dict) else lambda k, d=None: getattr(row, k, d)
 	ev_name = get("name")
+	ro_name = get("repair_order")
+	computed_thread = (
+		ro_thread_key(str(ro_name))
+		if ro_name
+		else (get("thread_id") or get("thread"))
+	)
 	raw_media = _parse_json_safe(get("media_attachments"), [])
 	media_list: list[dict[str, Any]] = []
 	if isinstance(raw_media, list):
@@ -111,7 +122,7 @@ def _serialize_event(
 	payload_type = get("payload_type")
 	metadata = _parse_json_safe(get("metadata_json"), {})
 	if isinstance(metadata, dict) and thread_vehicle_info and (
-		metadata.get("vin") or metadata.get("repair_order") or get("repair_order")
+		metadata.get("vin") or metadata.get("repair_order") or ro_name
 	):
 		metadata = dict(metadata)
 		metadata.setdefault("vehicle_display", thread_vehicle_info.get("display") or "")
@@ -124,8 +135,9 @@ def _serialize_event(
 
 	return {
 		"name": ev_name,
-		"thread": get("thread"),
-		"repair_order": get("repair_order"),
+		"thread": computed_thread,
+		"thread_id": computed_thread,
+		"repair_order": ro_name,
 		"event_timestamp": str(get("event_timestamp")) if get("event_timestamp") else None,
 		"actor_type": get("actor_type"),
 		"actor_user": get("actor_user"),

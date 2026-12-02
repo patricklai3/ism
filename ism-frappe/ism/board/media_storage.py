@@ -747,22 +747,22 @@ class FrappePrivateFileBackend:
 		repair_order: str | None = None,
 		thread_name: str | None = None,
 	) -> dict[str, Any]:
-		"""Persist media as a private Frappe File attached to Repair Order or Shop Board Thread."""
+		"""Persist media as a private Frappe File attached to Repair Order when present."""
 		from frappe.utils.file_manager import save_file
+
+		from ism.board.contracts import parse_ro_from_thread_key
 
 		attached_dt: str | None = None
 		attached_dn: str | None = None
 
-		if repair_order and frappe.db.exists("Repair Order", repair_order):
+		ro_candidate = (
+			repair_order
+			or parse_ro_from_thread_key(thread_name)
+			or parse_ro_from_thread_key(thread_key)
+		)
+		if ro_candidate and frappe.db.exists("Repair Order", ro_candidate):
 			attached_dt = "Repair Order"
-			attached_dn = repair_order
-		elif (
-			thread_name
-			and frappe.db.exists("DocType", "Shop Board Thread")
-			and frappe.db.exists("Shop Board Thread", thread_name)
-		):
-			attached_dt = "Shop Board Thread"
-			attached_dn = thread_name
+			attached_dn = ro_candidate
 
 		stored_fname = f"{validated['file_ref']}_{validated['filename']}"
 		file_doc = save_file(

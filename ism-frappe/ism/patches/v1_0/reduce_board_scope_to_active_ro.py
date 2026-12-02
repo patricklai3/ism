@@ -59,6 +59,7 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 		return
 
 	has_thread_type_col = has_threads and frappe.db.has_column("Shop Board Thread", "thread_type")
+	has_event_thread_col = has_events and frappe.db.has_column("Shop Board Event", "thread")
 	has_event_thread_type_col = has_events and frappe.db.has_column("Shop Board Event", "thread_type")
 	has_parent_event_col = has_events and frappe.db.has_column("Shop Board Event", "parent_event")
 
@@ -83,7 +84,7 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 			)
 
 	if has_events:
-		if legacy_threads and has_event_thread_type_col:
+		if legacy_threads and has_event_thread_col and has_event_thread_type_col:
 			legacy_events = frappe.db.sql_list(
 				"""
 				SELECT `name`
@@ -93,7 +94,7 @@ def _prune_legacy_non_ro_threads_and_events() -> None:
 				""",
 				(tuple(legacy_threads),),
 			)
-		elif legacy_threads:
+		elif legacy_threads and has_event_thread_col:
 			legacy_events = frappe.db.sql_list(
 				"""
 				SELECT `name`

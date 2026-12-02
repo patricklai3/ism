@@ -21,14 +21,15 @@ class ShopBoardEvent(Document):
 		if isinstance(self.idempotency_key, str):
 			self.idempotency_key = self.idempotency_key.strip() or None
 
-		if self.thread and not self.repair_order:
-			ro_name = frappe.db.get_value("Shop Board Thread", self.thread, "repair_order")
-			if ro_name:
-				self.repair_order = ro_name
-
 	def validate(self):
 		if isinstance(self.idempotency_key, str):
 			self.idempotency_key = self.idempotency_key.strip() or None
+
+		if not self.repair_order:
+			frappe.throw(
+				_("Repair Order is required for Shop Board Event."),
+				frappe.MandatoryError,
+			)
 
 		if not self.event_timestamp:
 			self.event_timestamp = now_datetime()

@@ -141,29 +141,6 @@ class RepairVehicle(Document):
 					if se.title != new_title:
 						frappe.db.set_value("Schedule Entry", se.name, "title", new_title, update_modified=False)
 
-		if frappe.db.table_exists("Shop Board Thread"):
-			has_vd_col = frappe.db.has_column("Shop Board Thread", "vehicle_display")
-			thread_fields = ["name", "repair_order", "bay", "title"]
-			if has_vd_col:
-				thread_fields.append("vehicle_display")
-			threads = frappe.get_all(
-				"Shop Board Thread",
-				filters={"vehicle": self.name},
-				fields=thread_fields,
-				ignore_permissions=True,
-			)
-			for thread in threads:
-				updates = {}
-				if has_vd_col and thread.get("vehicle_display") != new_display:
-					updates["vehicle_display"] = new_display
-				if thread.get("repair_order"):
-					title_parts = [p for p in (thread.get("repair_order"), new_display, thread.get("bay")) if p]
-					new_thread_title = " · ".join(title_parts)[:140]
-					if thread.get("title") != new_thread_title:
-						updates["title"] = new_thread_title
-				if updates:
-					frappe.db.set_value("Shop Board Thread", thread["name"], updates, update_modified=False)
-
 	def normalize_vin(self):
 		if self.vin:
 			normalized = normalize_vin_string(self.vin)

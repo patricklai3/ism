@@ -19,7 +19,9 @@ from ism.board.projections import recompute_thread_projection
 
 
 def _fallback_recompute_thread(thread_key: str) -> None:
-	"""Direct SQL projection recompute fallback if a thread's Repair Order no longer exists."""
+	"""Direct SQL projection recompute fallback if a legacy Shop Board Thread table still exists."""
+	if not frappe.db.table_exists("Shop Board Thread") or not frappe.db.has_column("Shop Board Event", "thread"):
+		return
 	event_fields = ["event_timestamp", "body_text", "payload_type"]
 	if frappe.db.has_column("Shop Board Event", "transcript"):
 		event_fields.append("transcript")
@@ -67,28 +69,47 @@ def _fallback_recompute_thread(thread_key: str) -> None:
 
 
 def execute() -> None:
-	if not frappe.db.table_exists("Shop Board Event") or not frappe.db.table_exists("Shop Board Thread"):
+	if not frappe.db.table_exists("Shop Board Event"):
 		return
 
-	rows = frappe.db.sql(
-		"""
-		SELECT `name`, `thread`
-		FROM `tabShop Board Event`
-		WHERE `actor_type` = 'SYSTEM'
-		  AND `payload_type` = 'STATE_MUTATION'
-		  AND (
-			  IFNULL(`idempotency_key`, '') LIKE %(prefix)s
-			  OR IFNULL(`intent_tag`, '') = 'shop_action_item'
-		  )
-		""",
-		{"prefix": "action_item:%"},
-		as_dict=True,
-	)
+	has_thread_col = frappe.db.has_column("Shop Board Event", "thread")
+	has_thread_table = frappe.db.table_exists("Shop Board Thread")
+
+	if has_thread_col:
+		rows = frappe.db.sql(
+			"""
+			SELECT `name`, `thread`
+			FROM `tabShop Board Event`
+			WHERE `actor_type` = 'SYSTEM'
+			  AND `payload_type` = 'STATE_MUTATION'
+			  AND (
+				  IFNULL(`idempotency_key`, '') LIKE %(prefix)s
+				  OR IFNULL(`intent_tag`, '') = 'shop_action_item'
+			  )
+			""",
+			{"prefix": "action_item:%"},
+			as_dict=True,
+		)
+	else:
+		rows = frappe.db.sql(
+			"""
+			SELECT `name`, `repair_order`
+			FROM `tabShop Board Event`
+			WHERE `actor_type` = 'SYSTEM'
+			  AND `payload_type` = 'STATE_MUTATION'
+			  AND (
+				  IFNULL(`idempotency_key`, '') LIKE %(prefix)s
+				  OR IFNULL(`intent_tag`, '') = 'shop_action_item'
+			  )
+			""",
+			{"prefix": "action_item:%"},
+			as_dict=True,
+		)
 	if not rows:
 		return
 
 	event_names = tuple(row["name"] for row in rows if row.get("name"))
-	affected_threads = sorted({row["thread"] for row in rows if row.get("thread")})
+	affected_threads = sorted({row["thread"] for row in rows if row.get("thread")}) if has_thread_col else []
 	if not event_names:
 		return
 
@@ -120,10 +141,11 @@ def execute() -> None:
 		{"names": event_names},
 	)
 
-	for thread_key in affected_threads:
-		if not frappe.db.exists("Shop Board Thread", thread_key):
-			continue
-		try:
-			recompute_thread_projection(thread_key, publish=False)
-		except Exception:
-			_fallback_recompute_thread(thread_key)
+	if has_thread_table:
+		for thread_key in affected_threads:
+			if not frappe.db.exists("Shop Board Thread", thread_key):
+				continue
+			try:
+				recompute_thread_projection(thread_key, publish=False)
+			except Exception:
+				_fallback_recompute_thread(thread_key)

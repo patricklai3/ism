@@ -378,24 +378,12 @@ class TestSimulationFramework(ISMTestCase):
 		ro_name = m_eval.resolve("ros.unscheduled_ro")
 		ro_doc = frappe.get_doc("Repair Order", ro_name)
 
-		thread_key = f"ro:{ro_name}"
-		if frappe.db.exists("Shop Board Thread", thread_key):
-			thread = frappe.get_doc("Shop Board Thread", thread_key)
-		else:
-			thread = frappe.get_doc({
-				"doctype": "Shop Board Thread",
-				"thread_key": thread_key,
-				"title": f"Board thread for {ro_name}",
-				"scope_type": "Repair Order",
-				"repair_order": ro_name,
-			}).insert(ignore_permissions=True)
-
 		event = frappe.get_doc({
 			"doctype": "Shop Board Event",
-			"thread": thread.name,
-			"event_type": "advisor_note",
-			"summary": "Orphaned board event check",
 			"repair_order": ro_name,
+			"actor_type": "MANAGER",
+			"payload_type": "TEXT",
+			"body_text": "Orphaned board event check",
 		}).insert(ignore_permissions=True)
 
 		frappe.get_doc({
@@ -457,7 +445,6 @@ class TestSimulationFramework(ISMTestCase):
 		for doctype in (
 			"Shop Action Item",
 			"Shop Board Event",
-			"Shop Board Thread",
 			"ISM Payment Transaction",
 			"Customer Portal Session",
 			"Portal OTP Challenge",

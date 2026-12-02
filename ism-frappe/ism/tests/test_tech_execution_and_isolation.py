@@ -312,7 +312,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			with self.assertRaises(frappe.PermissionError):
 				board_api.post_board_capture(repair_order=blocked_ro, text="Blocked", metadata={"skip_ai": True})
 
-		self.assertFalse(frappe.has_permission("Shop Board Thread", "read", doc=tkey_b))
+		self.assertFalse(frappe.db.exists("DocType", "Shop Board Thread"))
 		self.assertFalse(frappe.has_permission("Shop Board Event", "read", doc=ev_b_name))
 
 		with self.assertRaises(frappe.PermissionError):
@@ -495,7 +495,7 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			self.track(sai)
 
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "payload_type": "STATE_MUTATION"}),
 			0,
 		)
 
@@ -505,7 +505,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 		frappe.set_user("Administrator")
 		human_ev = frappe.get_doc({
 			"doctype": "Shop Board Event",
-			"thread": tkey,
 			"repair_order": ro.name,
 			"actor_type": "TECH",
 			"intent_tag": "BLOCKER",
@@ -516,7 +515,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 
 		legacy_ev = frappe.get_doc({
 			"doctype": "Shop Board Event",
-			"thread": tkey,
 			"repair_order": ro.name,
 			"actor_type": "SYSTEM",
 			"intent_tag": "shop_action_item",
@@ -525,7 +523,6 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 			"idempotency_key": f"action_item:legacy-{frappe.generate_hash(length=6)}",
 		}).insert(ignore_permissions=True)
 		self.track(legacy_ev)
-		frappe.db.set_value("Shop Board Thread", tkey, "last_event_preview", "Customer Approved Estimate", update_modified=False)
 
 		# Execute cleanup patch twice (must be idempotent)
 		prune_routine_board_system_events.execute()
@@ -533,8 +530,8 @@ class TestTechExecutionAndIsolation(ISMTestCase):
 
 		self.assertFalse(frappe.db.exists("Shop Board Event", legacy_ev.name))
 		self.assertTrue(frappe.db.exists("Shop Board Event", human_ev.name))
-		recompute_thread_projection(tkey, publish=False)
-		preview = frappe.db.get_value("Shop Board Thread", tkey, "last_event_preview")
+		proj = recompute_thread_projection(tkey, publish=False)
+		preview = proj.get("last_event_preview")
 		self.assertIn("Stripped caliper bolt", preview or "")
 
 	def test_tech_ssr_headers_assets_unlinked_boot_and_se_redirect(self):
