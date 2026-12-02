@@ -118,28 +118,37 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertIn("17 characters", short_vin["error"])
 
 	def test_vehicle_search_and_intelligence_summary(self):
-		"""Verify indexed vehicle search, multi-customer lookup, service history, and deferred summary."""
+		"""Verify indexed vehicle search, primary owner lookup, service history, and deferred summary."""
 		cust1 = self.create_test_customer(f"{TEST_PREFIX}IntelPrimary")
-		cust2 = self.create_test_customer(f"{TEST_PREFIX}IntelSecondary")
 		vehicle = self.create_test_vehicle(
 			vin="5YJ3E1EBXNF556677",
 			customer=cust1.name,
 			license_plate="EV 8821",
 		)
-		vehicle.add_customer(cust2.name, relationship="Co-Owner")
-		vehicle.append("deferred_services", {
-			"job_title": "Front Control Arm Bushing",
-			"estimated_amount": 650.0,
-			"status": "Open Recommendation",
-			"safety_hazard": 1,
-		})
-		vehicle.append("deferred_services", {
-			"job_title": "Wiper Blades",
-			"estimated_amount": 75.0,
-			"status": "Completed Later",
-			"safety_hazard": 0,
-		})
-		vehicle.save(ignore_permissions=True)
+
+		prior_ro = self.create_test_repair_order(
+			customer=cust1.name,
+			vehicle=vehicle.name,
+			services=[
+				{
+					"service_title": "Front Control Arm Bushing",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"safety_hazard": 1,
+					"labor_hours": 1.0,
+					"labor_rate": 650.0,
+				},
+				{
+					"service_title": "Wiper Blades",
+					"status": "Declined",
+					"deferred_status": "Completed",
+					"safety_hazard": 0,
+					"labor_hours": 1.0,
+					"labor_rate": 75.0,
+				},
+			],
+		)
+		self.assertTrue(prior_ro.name)
 
 		ro = self.create_test_repair_order(customer=cust1.name, vehicle=vehicle.name)
 		ro.append("services", {
@@ -155,20 +164,21 @@ class TestRepairVehicle(ISMTestCase):
 		by_vin = build_vehicle_search_results(query="556677")
 		self.assertTrue(any(r["name"] == vehicle.name for r in by_vin))
 
-		by_co_owner = build_vehicle_search_results(customer=cust2.name)
-		self.assertTrue(any(r["name"] == vehicle.name for r in by_co_owner))
+		by_owner = build_vehicle_search_results(customer=cust1.name)
+		self.assertTrue(any(r["name"] == vehicle.name for r in by_owner))
 
 		by_plate = build_vehicle_search_results(query="EV 8821")
 		self.assertTrue(any(r["name"] == vehicle.name for r in by_plate))
 
 		intel = build_vehicle_intelligence("EV8821")
 		self.assertEqual(intel["vehicle"]["name"], vehicle.name)
-		self.assertEqual(len(intel["owners"]), 2)
-		self.assertEqual(len(intel["service_history"]), 1)
-		self.assertEqual(intel["service_history"][0]["name"], ro.name)
-		self.assertEqual(flt(intel["service_history"][0]["labor_total"]), 150.0)
-		self.assertEqual(flt(intel["service_history"][0]["parts_total"]), 0.0)
-		self.assertEqual(intel["service_history"][0]["services"][0]["service_title"], "Four-Wheel Alignment")
+		self.assertEqual(len(intel["owners"]), 1)
+		self.assertEqual(intel["owners"][0]["customer"], cust1.name)
+		ro_hist = next((h for h in intel["service_history"] if h["name"] == ro.name), None)
+		self.assertIsNotNone(ro_hist)
+		self.assertEqual(flt(ro_hist["labor_total"]), 150.0)
+		self.assertEqual(flt(ro_hist["parts_total"]), 0.0)
+		self.assertEqual(ro_hist["services"][0]["service_title"], "Four-Wheel Alignment")
 		self.assertEqual(intel["deferred_services"]["open_count"], 1)
 		self.assertEqual(intel["deferred_services"]["total_count"], 2)
 		self.assertEqual(intel["deferred_services"]["safety_hazard_count"], 1)

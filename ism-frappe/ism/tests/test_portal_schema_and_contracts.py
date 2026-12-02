@@ -240,7 +240,7 @@ class TestPortalSchemaAndContracts(ISMTestCase):
 		field_names = [df.fieldname for df in meta.fields]
 		self.assertLess(field_names.index("tab_workshop"), field_names.index("sec_vehicle_access"))
 		self.assertLess(field_names.index("sec_bay"), field_names.index("sec_vehicle_access"))
-		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("sec_schedule_allocations"))
+		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("sec_time"))
 		self.assertLess(field_names.index("sec_vehicle_access"), field_names.index("tab_billing"))
 		# Phase 3 slimmed deposit_request_* off Repair Order onto ISM Payment Transaction
 		self.assertNotIn("sec_deposit_request", field_names)

@@ -672,23 +672,48 @@ class TestTeslaIntegration(ISMTestCase):
 			model_year="2022",
 			manufactured_month="05/22",
 		)
-		veh.append("deferred_services", {
-			"job_title": "Brake Fluid Flush",
-			"estimated_amount": 180.0,
-			"status": "Open Recommendation",
-			"safety_hazard": 1,
-		})
-		veh.save(ignore_permissions=True)
+		prior_ro = self.create_test_repair_order(
+			customer=cust1.name,
+			vehicle=veh.name,
+			services=[
+				{
+					"service_title": "Brake Fluid Flush",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"safety_hazard": 1,
+					"labor_hours": 1.5,
+					"labor_rate": 120.0,
+				}
+			],
+		)
+		self.assertTrue(prior_ro.name)
 
-		linked = link_vehicle_customer(vehicle="TESLA-99", customer=cust2.name, relationship="Spouse")
-		self.assertEqual(len(linked["owners"]), 2)
+		# Secondary driver link with is_primary=False preserves primary owner and creates ERPNext Contact
+		sec_linked = link_vehicle_customer(
+			vehicle="TESLA-99",
+			customer=cust2.name,
+			is_primary=False,
+			relationship="Spouse",
+			contact_name="Spouse Driver",
+			contact_phone="+14165550191",
+		)
+		if sec_linked.get("contact"):
+			self.track("Contact", sec_linked["contact"])
+		self.assertEqual(sec_linked["primary_customer"], cust1.name)
+		self.assertEqual(len(sec_linked["owners"]), 1)
+
+		# Primary owner reassignment updates Repair Vehicle.customer cleanly
+		linked = link_vehicle_customer(vehicle="TESLA-99", customer=cust2.name, is_primary=True, relationship="Primary Owner")
+		self.assertEqual(linked["primary_customer"], cust2.name)
+		self.assertEqual(len(linked["owners"]), 1)
 
 		matches = search_vehicles(query="TESLA-99", customer=cust2.name)
 		self.assertTrue(any(m["name"] == veh.name for m in matches))
 
 		intel = get_vehicle_intelligence(veh.vin)
 		self.assertEqual(intel["vehicle"]["vin"], veh.vin)
-		self.assertEqual(len(intel["owners"]), 2)
+		self.assertEqual(len(intel["owners"]), 1)
+		self.assertEqual(intel["owners"][0]["customer"], cust2.name)
 		self.assertEqual(intel["deferred_services"]["open_count"], 1)
 		self.assertEqual(intel["deferred_services"]["safety_hazard_count"], 1)
 		self.assertEqual(flt(intel["deferred_services"]["open_estimated_total"]), 180.0)

@@ -1110,7 +1110,6 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		sh = {"title": xss, "asset_version": "abc12345", "user_full_name": xss, "actor_role": xss}
 		portal_ctx = {"csrf_token": xss, "asset_version": "abc12345", "branding": frappe._dict(company_name=xss), "portal_boot": frappe._dict(token_error=xss), "portal_boot_json": encoded, "approval_data": frappe._dict(valid=True, already_submitted=False, company=frappe._dict(company_name=xss), repair_order=frappe._dict(name=xss), vehicle=frappe._dict(model_year=xss, color=xss, model=xss, license_plate=xss, vin=xss, display=xss))}
 		for tpl_path, ctx in (
-			(app_dir / "www" / "board.html", {**sh, "authorized": False, "error_message": xss, "can_access_cockpit": False, "boot_json": encoded}),
 			(app_dir / "www" / "tech.html", {**sh, "authorized": False, "error_message": xss, "can_manage": False, "can_access_cockpit": False, "boot_json": encoded}),
 			(app_dir / "www" / "cockpit.html", {**sh, "user_role_label": xss, "cockpit_boot_json": encoded}),
 			(app_dir / "www" / "book.html", {**sh, "csrf_token": xss, "boot_config_json": encoded, "boot_config": frappe._dict(enabled=True, demo_mode=False, intro=xss, honeypot_field=xss, shop=frappe._dict(name=xss, phone=xss, email=xss))}),

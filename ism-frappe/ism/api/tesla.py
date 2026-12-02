@@ -499,7 +499,7 @@ def link_vehicle_customer(
 
 	has_secondary_contact = bool(contact_name or contact_phone or contact_email)
 	primary_flag = _coerce_bool(is_primary)
-	if primary_flag or not vdoc.customer or not has_secondary_contact:
+	if primary_flag or not vdoc.customer:
 		vdoc.add_customer(
 			customer=customer,
 			is_primary=True,

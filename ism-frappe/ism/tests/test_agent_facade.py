@@ -594,17 +594,21 @@ class TestAgentFacade(ISMTestCase):
 
 	def test_chunk2_floor_supplements_deferred_and_action_items(self):
 		"""Verify deferred service discovery/intake, opposite-side duplication, supplements, service completion, bay park, and shop action items."""
-		veh_doc = frappe.get_doc("Repair Vehicle", self.vehicle_vin)
-		veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": "Cabin Air Filter Replacement",
-				"estimated_amount": 95.0,
-				"status": "Open Recommendation",
-				"decline_reason": "Recommended during previous inspection",
-			},
+		prior_ro = self.create_test_repair_order(
+			customer=self.customer,
+			vehicle=self.vehicle_vin,
+			odometer_in=41500,
+			services=[
+				{
+					"service_title": "Cabin Air Filter Replacement",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"labor_hours": 0.5,
+					"labor_rate": 190.0,
+				}
+			],
 		)
-		veh_doc.save(ignore_permissions=True)
+		self.assertTrue(prior_ro.name)
 
 		# 1. Deferred discovery standalone + surfaced automatically inside create_quote
 		def_res = get_deferred_services(vehicle=self.vehicle_vin)
@@ -1135,18 +1139,32 @@ class TestAgentFacade(ISMTestCase):
 		co_owner = self.create_test_customer(f"{TEST_PREFIX}CoOwner")
 		veh = self.create_test_vehicle(vin="5YJ3E1EBXNF888123", customer=self.customer, license_plate="FAC-888")
 
-		linked = link_vehicle_customer(
+		linked_sec = link_vehicle_customer(
 			vehicle=veh.name,
 			customer=co_owner.name,
 			is_primary=False,
 			relationship="Fleet Driver",
+			contact_name="Fleet Driver",
+			contact_phone="+14165550192",
 			include_summary=True,
 		)
-		self.assertTrue(linked["success"])
-		self.assertEqual(linked["data"]["primary_customer"], self.customer)
-		owner_ids = {o["customer"] for o in linked["data"]["owners"]}
-		self.assertIn(co_owner.name, owner_ids)
-		self.assertIn("summary_card", linked)
+		self.assertTrue(linked_sec["success"])
+		if linked_sec["data"].get("contact"):
+			self.track("Contact", linked_sec["data"]["contact"])
+		self.assertEqual(linked_sec["data"]["primary_customer"], self.customer)
+		self.assertEqual([o["customer"] for o in linked_sec["data"]["owners"]], [self.customer])
+		self.assertIn("summary_card", linked_sec)
+
+		linked_primary = link_vehicle_customer(
+			vehicle=veh.name,
+			customer=co_owner.name,
+			is_primary=True,
+			relationship="Primary Owner",
+			include_summary=True,
+		)
+		self.assertTrue(linked_primary["success"])
+		self.assertEqual(linked_primary["data"]["primary_customer"], co_owner.name)
+		self.assertEqual([o["customer"] for o in linked_primary["data"]["owners"]], [co_owner.name])
 
 		searched = search_vehicles(query="FAC-888", customer=co_owner.name, model="Model 3")
 		self.assertTrue(searched["success"])
@@ -1157,7 +1175,8 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(intel["success"])
 		self.assertEqual(intel["data"]["vehicle"]["name"], veh.name)
 		self.assertEqual(intel["data"]["vin_decode"]["model"], "Model 3")
-		self.assertGreaterEqual(len(intel["data"]["owners"]), 2)
+		self.assertEqual(len(intel["data"]["owners"]), 1)
+		self.assertEqual(intel["data"]["owners"][0]["customer"], co_owner.name)
 		self.assertIn("deferred_services", intel["data"])
 		self.assertIn("summary_card", intel)
 
