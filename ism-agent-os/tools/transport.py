@@ -18,8 +18,49 @@ from .config import IsmConfig
 _DEFAULT_URLOPEN = urllib.request.urlopen
 _LOGGER = logging.getLogger(__name__)
 _MAX_POOL_PER_HOST = 8
+_DEFAULT_MAX_RESPONSE_BYTES = 50 * 1024 * 1024
 _METHOD_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
 _SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "x-frappe-site-name"})
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+	parsed = urllib.parse.urlsplit(url)
+	scheme = parsed.scheme.lower()
+	host = (parsed.hostname or "").lower()
+	port = parsed.port
+	if port is None:
+		if scheme == "https":
+			port = 443
+		elif scheme == "http":
+			port = 80
+	return (scheme, host, port)
+
+
+class _FrappeCrossOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+	"""Strip Frappe auth and site headers when following a 3xx redirect to a different origin."""
+
+	def redirect_request(
+		self,
+		req: urllib.request.Request,
+		fp: Any,
+		code: int,
+		msg: str,
+		headers: Any,
+		newurl: str,
+	) -> urllib.request.Request | None:
+		new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+		if new_req is None:
+			return None
+		resolved_new = urllib.parse.urljoin(req.full_url, newurl)
+		if _url_origin(req.full_url) != _url_origin(resolved_new):
+			for hdr in list(new_req.headers.keys()):
+				if hdr.lower() in _SENSITIVE_REDIRECT_HEADERS:
+					new_req.headers.pop(hdr, None)
+			for hdr in list(new_req.unredirected_hdrs.keys()):
+				if hdr.lower() in _SENSITIVE_REDIRECT_HEADERS:
+					new_req.unredirected_hdrs.pop(hdr, None)
+		return new_req
 
 
 class IsmApiError(Exception):
@@ -38,6 +79,7 @@ class FrappeTransport:
 		self.config = config
 		self._pool_lock = threading.Lock()
 		self._pool: dict[tuple[str, str, int], list[http.client.HTTPConnection]] = {}
+		self._bytes_opener = urllib.request.build_opener(_FrappeCrossOriginRedirectHandler)
 
 	def close(self) -> None:
 		"""Close all pooled HTTP(S) keep-alive connections."""
@@ -263,9 +305,13 @@ class FrappeTransport:
 		*,
 		accept: str = "*/*",
 		retryable: bool | None = None,
+		max_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
 	) -> tuple[bytes, dict[str, str]]:
 		"""Send an authenticated HTTP request returning raw bytes and lowercased response headers."""
 		safe_url = _sanitize_url_for_log(url)
+		cap = int(max_bytes)
+		if cap <= 0:
+			raise IsmApiError("Invalid max_bytes limit.", status_code=400)
 		try:
 			parsed = urllib.parse.urlsplit(url)
 		except ValueError as exc:
@@ -289,13 +335,22 @@ class FrappeTransport:
 		verb = http_method.upper()
 		is_retryable = verb in _SAFE_HTTP_METHODS if retryable is None else bool(retryable)
 		req = urllib.request.Request(url, headers=headers, method=verb)
+		open_fn = self._bytes_opener.open if urllib.request.urlopen is _DEFAULT_URLOPEN else urllib.request.urlopen
 		max_attempts = 2 if is_retryable else 1
 		for attempt in range(max_attempts):
 			try:
-				with urllib.request.urlopen(req, timeout=self.config.timeout) as resp:
+				with open_fn(req, timeout=self.config.timeout) as resp:
 					raw_headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
-					return resp.read(), raw_headers
-			except http.client.RemoteDisconnected as exc:
+					raw_bytes = resp.read(cap + 1)
+					if len(raw_bytes) > cap:
+						raise IsmApiError(
+							f"Response from {safe_url} exceeded maximum size of {cap} bytes.",
+							status_code=413,
+						)
+					return raw_bytes, raw_headers
+			except IsmApiError:
+				raise
+			except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
 				if attempt + 1 < max_attempts:
 					continue
 				raise IsmApiError(f"Connection closed by {safe_url}: {exc}", status_code=503) from exc
@@ -304,6 +359,8 @@ class FrappeTransport:
 				raise IsmApiError(_format_http_error(exc.code, raw_err), status_code=exc.code, details=raw_err) from exc
 			except urllib.error.URLError as exc:
 				raise IsmApiError(f"Connection failed to {safe_url}: {exc.reason}", status_code=503) from exc
+			except (TimeoutError, OSError, http.client.HTTPException) as exc:
+				raise IsmApiError(f"Connection failed to {safe_url}: {exc}", status_code=503) from exc
 		return b"", {}
 
 

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -24,6 +28,7 @@ from paperclip.bridge.paperclip_client import (
 	PaperclipApiError,
 	PaperclipClient,
 	PaperclipConfig,
+	_CrossOriginAuthStripRedirectHandler,
 )
 from tools.actor_policy import ContextFirewallError
 from tools.event_poller import bind_ticket, resolve_ticket
@@ -462,6 +467,97 @@ class TestPaperclipHandoff(unittest.TestCase):
 		headers = client._headers()
 		self.assertEqual(headers["Authorization"], "Bearer tok-1")
 		self.assertEqual(headers["X-Paperclip-Run-Id"], "run-99")
+
+	def test_paperclip_client_retry_semantics_exception_wrapping_and_redirect_auth_strip(self) -> None:
+		class _FakeResp:
+			def __init__(self, body: bytes, status: int = 200) -> None:
+				self._body = body
+				self.status = status
+
+			def read(self) -> bytes:
+				return self._body
+
+			def __enter__(self):
+				return self
+
+			def __exit__(self, *_args: object) -> None:
+				return None
+
+		client = PaperclipClient(PaperclipConfig(url="http://localhost:3100", api_token="secret-tok", max_retries=2))
+
+		# Non-idempotent POST (create_issue) must NOT retry on 503
+		err_503 = urllib.error.HTTPError(
+			"http://localhost:3100/api/companies/co-1/issues",
+			503,
+			"Service Unavailable",
+			{},
+			io.BytesIO(b'{"error":"busy"}'),
+		)
+		with (
+			patch("urllib.request.urlopen", side_effect=err_503) as mock_open,
+			patch("time.sleep"),
+			self.assertRaises(PaperclipApiError) as ctx,
+		):
+			client.create_issue("co-1", {"title": "New task"})
+		self.assertEqual(ctx.exception.status_code, 503)
+		self.assertEqual(mock_open.call_count, 1)
+
+		# Safe GET retries on transient HTTPException / TimeoutError and succeeds
+		calls = [
+			http.client.RemoteDisconnected("closed"),
+			TimeoutError("timed out"),
+			_FakeResp(b'{"ok":true}'),
+		]
+		with patch("urllib.request.urlopen", side_effect=calls) as mock_open, patch("time.sleep"):
+			res = client.health()
+		self.assertEqual(res, {"ok": True})
+		self.assertEqual(mock_open.call_count, 3)
+
+		# create_interaction retries ONLY when idempotencyKey is provided
+		idem_calls = [
+			http.client.HTTPException("reset"),
+			_FakeResp(b'{"id":"int-1"}'),
+		]
+		with patch("urllib.request.urlopen", side_effect=idem_calls) as mock_open, patch("time.sleep"):
+			res_idem = client.create_interaction("iss-1", {"idempotencyKey": "k-1", "kind": "ask_user_questions"})
+		self.assertEqual(res_idem["id"], "int-1")
+		self.assertEqual(mock_open.call_count, 2)
+
+		with (
+			patch("urllib.request.urlopen", side_effect=http.client.HTTPException("reset")) as mock_open,
+			patch("time.sleep"),
+			self.assertRaises(PaperclipApiError),
+		):
+			client.create_interaction("iss-1", {"kind": "ask_user_questions"})
+		self.assertEqual(mock_open.call_count, 1)
+
+		# Invalid JSON body is wrapped into PaperclipApiError (and not retried on POST)
+		with (
+			patch("urllib.request.urlopen", return_value=_FakeResp(b"<html>bad gateway</html>")) as mock_open,
+			patch("time.sleep"),
+			self.assertRaises(PaperclipApiError) as ctx_json,
+		):
+			client.add_comment("iss-1", "hello")
+		self.assertIn("invalid JSON", str(ctx_json.exception))
+		self.assertEqual(mock_open.call_count, 1)
+
+		# Cross-origin redirect strips Authorization; same-origin preserves it
+		handler = _CrossOriginAuthStripRedirectHandler()
+		orig_req = urllib.request.Request(
+			"http://localhost:3100/api/health",
+			headers={"Authorization": "Bearer secret-tok", "Accept": "application/json"},
+			method="GET",
+		)
+		cross_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://evil.example/steal")
+		self.assertIsNotNone(cross_req)
+		assert cross_req is not None
+		self.assertIsNone(cross_req.get_header("Authorization"))
+		self.assertEqual(cross_req.get_header("Accept"), "application/json")
+
+		same_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "http://localhost:3100/api/v2/health")
+		self.assertIsNotNone(same_req)
+		assert same_req is not None
+		self.assertEqual(same_req.get_header("Authorization"), "Bearer secret-tok")
 
 
 if __name__ == "__main__":

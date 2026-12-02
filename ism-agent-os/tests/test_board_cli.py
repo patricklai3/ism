@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -31,8 +33,10 @@ class _FakeHttpResponse:
 		self.status = status
 		self.headers = dict(headers or {})
 
-	def read(self) -> bytes:
-		return self._raw
+	def read(self, amt: int | None = None) -> bytes:
+		if amt is None or amt < 0:
+			return self._raw
+		return self._raw[:amt]
 
 	def __enter__(self) -> _FakeHttpResponse:
 		return self
@@ -189,6 +193,74 @@ class TestBoardAndSignalClientMethods(unittest.TestCase):
 			self.assertIn("/api/method/ism.api.board.get_media?", req_obj.full_url)
 			self.assertIn("event_name=BE-0042", req_obj.full_url)
 			self.assertIn("file_ref=ref%2F123", req_obj.full_url)
+
+	def test_download_board_media_disambiguates_colliding_filenames(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			dest = Path(tmp) / "RO-1" / "BE-0050"
+			blobs = [b"FIRST-IMG", b"SECOND-IMG", b"THIRD-IMG"]
+			responses = [
+				_FakeHttpResponse(blob, headers={"Content-Type": "image/jpeg"})
+				for blob in blobs
+			]
+			with patch("urllib.request.urlopen", side_effect=responses):
+				p1 = self.client.download_board_media("BE-0050", "ref/1", dest_dir=dest, filename="image.jpg")
+				p2 = self.client.download_board_media("BE-0050", "ref/2", dest_dir=dest, filename="image.jpg")
+				p3 = self.client.download_board_media("BE-0050", "ref/3", dest_dir=dest, filename="image.jpg")
+
+			self.assertEqual([p1.name, p2.name, p3.name], ["image.jpg", "image_2.jpg", "image_3.jpg"])
+			self.assertEqual(p1.read_bytes(), b"FIRST-IMG")
+			self.assertEqual(p2.read_bytes(), b"SECOND-IMG")
+			self.assertEqual(p3.read_bytes(), b"THIRD-IMG")
+
+	def test_request_bytes_enforces_max_bytes_wraps_errors_and_strips_cross_origin_headers(self) -> None:
+		from tools.transport import _FrappeCrossOriginRedirectHandler
+
+		url = "http://localhost:8000/api/method/ism.api.board.get_media?event_name=BE-1&file_ref=a.bin"
+		# Enforces max_bytes cap
+		with (
+			patch("urllib.request.urlopen", return_value=_FakeHttpResponse(b"0123456789ABCDEF")),
+			self.assertRaises(IsmApiError) as ctx_cap,
+		):
+			self.client._tx.request_bytes(url, max_bytes=8)
+		self.assertEqual(ctx_cap.exception.status_code, 413)
+
+		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse(b"01234567")):
+			data, _hdrs = self.client._tx.request_bytes(url, max_bytes=8)
+		self.assertEqual(data, b"01234567")
+
+		# Wraps TimeoutError, OSError, and HTTPException into IsmApiError
+		for exc in (TimeoutError("read timed out"), OSError("network unreachable"), http.client.HTTPException("bad chunk")):
+			with (
+				self.subTest(exc=type(exc).__name__),
+				patch("urllib.request.urlopen", side_effect=exc),
+				self.assertRaises(IsmApiError) as ctx_err,
+			):
+				self.client._tx.request_bytes(url, retryable=False)
+			self.assertEqual(ctx_err.exception.status_code, 503)
+
+		# Cross-origin redirect strips Authorization and X-Frappe-Site-Name; same-origin preserves both
+		handler = _FrappeCrossOriginRedirectHandler()
+		orig_req = urllib.request.Request(
+			url,
+			headers={
+				"Authorization": "token k1:s1",
+				"X-Frappe-Site-Name": "shop.local",
+				"Accept": "*/*",
+			},
+			method="GET",
+		)
+		cross_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.other.example/file.jpg")
+		self.assertIsNotNone(cross_req)
+		assert cross_req is not None
+		self.assertIsNone(cross_req.get_header("Authorization"))
+		self.assertIsNone(cross_req.get_header("X-frappe-site-name"))
+		self.assertEqual(cross_req.get_header("Accept"), "*/*")
+
+		same_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "http://localhost:8000/files/a.bin")
+		self.assertIsNotNone(same_req)
+		assert same_req is not None
+		self.assertEqual(same_req.get_header("Authorization"), "token k1:s1")
+		self.assertEqual(same_req.get_header("X-frappe-site-name"), "shop.local")
 
 	def test_board_api_error_propagates_cleanly(self) -> None:
 		err_payload = json.dumps({

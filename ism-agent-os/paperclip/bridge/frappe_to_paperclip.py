@@ -375,11 +375,14 @@ class FrappePaperclipBridge:
 		all_keys = list(dict.fromkeys([parent_key, *(str(k).strip() for k in alias_keys if str(k or "").strip())]))
 		issue_id, assignee = resolve_ticket(all_keys, data_dir=self.config.data_dir)
 		if issue_id:
-			bind_ticket(all_keys, issue_id, assignee_agent_id=assignee, data_dir=self.config.data_dir)
-			closed_parents = state.get("closed_parents")
-			if isinstance(closed_parents, dict):
-				closed_parents.pop(parent_key, None)
-			return (issue_id, assignee)
+			if not self.config.dry_run and self._get_issue_status_safe(issue_id) == "deleted":
+				unbind_ticket(all_keys, data_dir=self.config.data_dir)
+			else:
+				bind_ticket(all_keys, issue_id, assignee_agent_id=assignee, data_dir=self.config.data_dir)
+				closed_parents = state.get("closed_parents")
+				if isinstance(closed_parents, dict):
+					closed_parents.pop(parent_key, None)
+				return (issue_id, assignee)
 
 		car_assignee = self.select_agent_for_role("car-worker", state) or ""
 		if self.config.dry_run:
@@ -648,7 +651,15 @@ class FrappePaperclipBridge:
 			active_signals: dict[str, dict[str, Any]] = dict(state.get("active_signals") or {})
 			suppressed_signals: dict[str, str] = dict(state.get("suppressed_signals") or {})
 			logged_comments: dict[str, str] = dict(state.get("logged_comments") or {})
-			closed_parents: dict[str, str] = dict(state.get("closed_parents") or {})
+			raw_closed_parents = state.get("closed_parents")
+			closed_parents: dict[str, str] = raw_closed_parents if isinstance(raw_closed_parents, dict) else {}
+			state["closed_parents"] = closed_parents
+			raw_wake_pending = state.get("wake_pending")
+			wake_pending: dict[str, bool] = (
+				{str(k): True for k, v in raw_wake_pending.items() if str(k).strip() and v}
+				if isinstance(raw_wake_pending, dict)
+				else {}
+			)
 			seeded_fps: dict[str, str] = dict(state.get("seeded_fingerprints") or {})
 
 			if seed_only:
@@ -674,12 +685,17 @@ class FrappePaperclipBridge:
 			quiet_comments = 0
 			dispatched = 0
 
+			car_worker_touched_parents: set[str] = set(wake_pending.keys())
+			car_worker_top_wakes: list[tuple[str, dict[str, Any]]] = []
+
 			# Phase 1: Reconcile previously active signals (auto-close cleared, detect cancelled)
 			for sig_key, tracked in list(active_signals.items()):
 				if not isinstance(tracked, Mapping):
 					active_signals.pop(sig_key, None)
 					continue
 				issue_id = str(tracked.get("issue_id") or "").strip()
+				tracked_parent = str(tracked.get("parent_key") or "").strip()
+				is_tracked_car_worker = tracked.get("owner_role") == "car-worker"
 				if sig_key not in open_by_key:
 					if truncated or sig_key in snoozed_keys:
 						continue
@@ -691,15 +707,26 @@ class FrappePaperclipBridge:
 						auto_closed += 1
 					active_signals.pop(sig_key, None)
 					suppressed_signals.pop(sig_key, None)
+					if is_tracked_car_worker and tracked_parent:
+						car_worker_touched_parents.add(tracked_parent)
 					continue
 
 				if not issue_id or self.config.dry_run:
 					continue
+				prev_status = str(tracked.get("paperclip_status") or "").strip().lower()
 				status = self._get_issue_status_safe(issue_id)
 				if status is not None and isinstance(tracked, dict):
 					tracked["paperclip_status"] = status
 				cur_sig, cur_fp = open_by_key[sig_key]
 				tracked_fp = str(tracked.get("fingerprint") or "")
+
+				if (
+					is_tracked_car_worker
+					and tracked_parent
+					and status in ("done", "cancelled", "deleted")
+					and prev_status not in ("done", "cancelled", "deleted")
+				):
+					car_worker_touched_parents.add(tracked_parent)
 
 				if status == "cancelled":
 					active_signals.pop(sig_key, None)
@@ -727,8 +754,6 @@ class FrappePaperclipBridge:
 						seeded_fps.pop(sig_key, None)
 
 			# Phase 2: Dispatch open signals (quiet parent_comment vs actionable task)
-			car_worker_touched_parents: set[str] = set()
-			car_worker_top_wakes: list[tuple[str, dict[str, Any]]] = []
 
 			for sig_key, (sig, fp) in open_by_key.items():
 				delivery_mode = str(sig.get("delivery_mode") or "task").strip().lower()
@@ -793,8 +818,9 @@ class FrappePaperclipBridge:
 					owner_role = "car-worker" if parent_key.startswith(("RO:", "SE:")) else "intake-router"
 
 				parent_issue_id: str | None = None
+				parent_assignee = ""
 				if parent_key:
-					parent_issue_id, _ = self._ensure_parent_car_case(parent_key, alias_keys, sig, state)
+					parent_issue_id, parent_assignee = self._ensure_parent_car_case(parent_key, alias_keys, sig, state)
 
 				child_ticket_key = f"SIG:{sig_key}"
 				existing_child_id, existing_child_assignee = resolve_ticket([child_ticket_key], data_dir=self.config.data_dir)
@@ -822,13 +848,14 @@ class FrappePaperclipBridge:
 				raw_title = str(sig.get("title") or signal_kind).strip()
 				title = raw_title if raw_title.startswith("[") else f"[{signal_kind}] {raw_title}"
 				is_car_worker = owner_role == "car-worker"
+				effective_assignee = existing_child_assignee or (parent_assignee if is_car_worker else "")
 
 				ok, child_issue_id, assigned_agent = self._dispatch_to_paperclip(
 					role=owner_role,
 					target_key=child_ticket_key,
 					alias_keys=[child_ticket_key],
 					existing_issue_id=existing_child_id,
-					existing_assignee=existing_child_assignee,
+					existing_assignee=effective_assignee,
 					title=title,
 					body=body,
 					priority=mapped_priority,
@@ -885,6 +912,13 @@ class FrappePaperclipBridge:
 						and ent.get("paperclip_status") not in ("done", "cancelled", "deleted")
 					]
 					if not open_car_children:
+						wake_pending.pop(pkey, None)
+						continue
+					if any(
+						str(ent.get("paperclip_status") or "").strip().lower() == "in_progress"
+						for _sk, ent in open_car_children
+					):
+						wake_pending.pop(pkey, None)
 						continue
 					open_car_children.sort(
 						key=lambda pair: (
@@ -917,8 +951,22 @@ class FrappePaperclipBridge:
 									"sibling_open_issue_ids": sibling_ids,
 								},
 							)
+							wake_pending.pop(pkey, None)
 						except PaperclipApiError as exc:
+							wake_pending[pkey] = True
 							LOGGER.warning("Failed to wake car-worker for %s: %s", pkey, exc)
+
+				seen_top_wakes = {sk for sk, _ent in car_worker_top_wakes}
+				for sk, ent in active_signals.items():
+					if (
+						sk not in seen_top_wakes
+						and isinstance(ent, dict)
+						and ent.get("owner_role") == "car-worker"
+						and not str(ent.get("parent_key") or "").strip()
+						and ent.get("wake_pending")
+						and ent.get("paperclip_status") not in ("done", "cancelled", "deleted", "in_progress")
+					):
+						car_worker_top_wakes.append((sk, ent))
 
 				for sig_key, ent in car_worker_top_wakes:
 					assignee = str(ent.get("assignee_agent_id") or "").strip()
@@ -930,11 +978,14 @@ class FrappePaperclipBridge:
 								issue_id=str(ent["issue_id"]),
 								context={"signal_key": sig_key, "role": "car-worker"},
 							)
+							ent.pop("wake_pending", None)
 						except PaperclipApiError as exc:
+							ent["wake_pending"] = True
 							LOGGER.warning("Failed to wake car-worker for %s: %s", sig_key, exc)
 
 			# Phase 4: Auto-close parent Car Cases listed in closed_parent_keys (and any remaining open children)
 			for pkey in closed_parent_keys:
+				wake_pending.pop(pkey, None)
 				for sig_key, ent in list(active_signals.items()):
 					if isinstance(ent, Mapping) and str(ent.get("parent_key") or "").strip() == pkey:
 						child_id = str(ent.get("issue_id") or "").strip()
@@ -963,6 +1014,7 @@ class FrappePaperclipBridge:
 			state["suppressed_signals"] = suppressed_signals
 			state["logged_comments"] = logged_comments
 			state["closed_parents"] = closed_parents
+			state["wake_pending"] = wake_pending
 			state["seeded_fingerprints"] = seeded_fps
 			save_poller_state(state, data_dir=self.config.data_dir)
 			return {
