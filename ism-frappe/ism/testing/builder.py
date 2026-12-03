@@ -422,7 +422,6 @@ class SimBuilder:
 			"vehicle": veh_name,
 			"odometer_in": self._odometer_in,
 			"posting_date": self._posting_date or self.ctx.today,
-			"check_in_date": self.ctx.dt(self._posting_date or self.ctx.today, "08:30:00"),
 			"currency": self.ctx.manifest.currency,
 			"status": initial_status,
 			"approval_status": "Estimating",
@@ -614,15 +613,14 @@ class SimBuilder:
 		ro.authorize_jobs(approvals=approvals, channel=cfg.get("channel", "Remote Web Link"), signer_name=signer)
 		ro.reload()
 
-		if declined_titles and ro.vehicle:
-			veh_doc = frappe.get_doc("Repair Vehicle", ro.vehicle)
+		if declined_titles:
 			changed = False
-			for row in (veh_doc.deferred_services or []):
-				if row.repair_order == ro.name and row.job_title in declined_titles:
+			for row in (ro.services or []):
+				if row.status == "Declined" and row.service_title in declined_titles:
 					row.safety_hazard = 1
 					changed = True
 			if changed:
-				veh_doc.save(ignore_permissions=True)
+				ro.save(ignore_permissions=True)
 
 	def _apply_schedule_and_bay_work(self, ro: Any) -> None:
 		sched = self._schedule_cfg or {
@@ -638,7 +636,8 @@ class SimBuilder:
 		sched_date = self.ctx.rel_date(sched["date"])
 		bay_name = self.ctx.resolve("bays", sched.get("bay") or "main_lift")
 		tech_name = self.ctx.resolve("techs", sched.get("technician") or "marcus")
-		duration = int(sched.get("duration_minutes") or max(30, round(flt(ro.total_billed_hours or 1.0) * 60)))
+		approved_hours = sum(flt(s.labor_hours) for s in (ro.services or []) if s.status == "Approved")
+		duration = int(sched.get("duration_minutes") or max(30, round((approved_hours or 1.0) * 60)))
 
 		se = frappe.get_doc({
 			"doctype": "Schedule Entry",
@@ -863,18 +862,21 @@ def seed_historical_telemetry(
 			"odometer_in": odo_in,
 			"odometer_out": odo_out,
 			"posting_date": day_str,
-			"check_in_date": f"{day_str} 08:00:00",
 			"picked_up_at": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
 			"parked_at": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
 			"checkout_date": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
 			"approval_status": "Approved",
-			"authorized_by": cust_name,
-			"authorized_at": f"{day_str} 08:15:00",
 			"status": "Closed / Released",
 			"payment_status": "Paid",
 			"vehicle_location": "Released to Customer",
-			"vehicle_released": 1,
 			"total_bay_hours": actual_hrs,
+			"approval_logs": [
+				{
+					"approval_datetime": f"{day_str} 08:15:00",
+					"channel": "In-Person Signature",
+					"signer_name": cust_name,
+				}
+			],
 			"services": [
 				{
 					"service_package": pkg_name,
@@ -882,7 +884,6 @@ def seed_historical_telemetry(
 					"status": "Approved",
 					"is_completed": 1,
 					"completed_at": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
-					"actual_duration_hours": actual_hrs,
 					"assigned_technician": tech_id,
 				}
 			],

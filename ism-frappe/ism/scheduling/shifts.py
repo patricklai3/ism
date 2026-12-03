@@ -29,7 +29,7 @@ def _has_time_value(val: Any) -> bool:
 	return val is not None and str(val).strip() != ""
 
 
-def _lookup_day_schedule(profile: Optional[Mapping[str, Any]], day_name: str) -> Optional[Mapping[str, Any]]:
+def _lookup_day_schedule(profile: Mapping[str, Any] | None, day_name: str) -> Mapping[str, Any] | None:
 	if not profile:
 		return None
 	weekly = profile.get("weekly_schedule")
@@ -44,9 +44,9 @@ def _lookup_day_schedule(profile: Optional[Mapping[str, Any]], day_name: str) ->
 				return row
 			return {
 				"day_of_week": row_day,
-				"is_working_day": getattr(row, "is_working_day", 1),
-				"shift_start": getattr(row, "shift_start", None),
-				"shift_end": getattr(row, "shift_end", None),
+				"is_working": getattr(row, "is_working", getattr(row, "is_working_day", 1)),
+				"start_time": getattr(row, "start_time", getattr(row, "shift_start", None)),
+				"end_time": getattr(row, "end_time", getattr(row, "shift_end", None)),
 				"break_start": getattr(row, "break_start", None),
 				"break_end": getattr(row, "break_end", None),
 			}
@@ -56,8 +56,8 @@ def _lookup_day_schedule(profile: Optional[Mapping[str, Any]], day_name: str) ->
 def _compute_net_minutes(
 	start: timedelta,
 	end: timedelta,
-	break_start: Optional[timedelta],
-	break_end: Optional[timedelta],
+	break_start: timedelta | None,
+	break_end: timedelta | None,
 ) -> int:
 	if end <= start:
 		return 0
@@ -68,21 +68,31 @@ def _compute_net_minutes(
 
 
 def get_technician_shift_window(
-	profile: Optional[dict[str, Any]],
-	target_date: Union[str, date, datetime],
-	settings: Optional[dict[str, Any]] = None,
-) -> Optional[dict[str, Any]]:
+	profile: dict[str, Any] | None,
+	target_date: str | date | datetime,
+	settings: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
 	"""Return {'start': timedelta, 'end': timedelta, 'break_start': Optional[timedelta], 'break_end': Optional[timedelta], 'net_minutes': int} or None if off-day."""
 	shop = settings if settings is not None else get_shop_settings()
 	target_d = getdate(normalize_date(target_date) or target_date)
 	day_name = DAY_NAMES[target_d.weekday()]
 
 	day_row = _lookup_day_schedule(profile, day_name)
-	if day_row is not None and not cint(day_row.get("is_working_day", 1)):
-		return None
+	if day_row is not None:
+		raw_working = (
+			day_row.get("is_working")
+			if "is_working" in day_row
+			else day_row.get("is_working_day", 1)
+		)
+		if not cint(raw_working):
+			return None
 
-	raw_start = day_row.get("shift_start") if day_row is not None else None
-	raw_end = day_row.get("shift_end") if day_row is not None else None
+	raw_start = (
+		day_row.get("start_time") if day_row.get("start_time") not in (None, "") else day_row.get("shift_start")
+	) if day_row is not None else None
+	raw_end = (
+		day_row.get("end_time") if day_row.get("end_time") not in (None, "") else day_row.get("shift_end")
+	) if day_row is not None else None
 
 	start_td = (
 		to_timedelta(raw_start)

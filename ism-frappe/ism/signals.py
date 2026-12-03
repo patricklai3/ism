@@ -412,7 +412,6 @@ def on_repair_order_inspection_findings(doc: Any, method: str | None = None) -> 
 				{
 					"description": (getattr(row, "inspection_description", None) or "").strip(),
 					"status": status,
-					"condition": (getattr(row, "condition", None) or "").strip(),
 					"notes": (getattr(row, "notes", None) or "").strip(),
 				}
 			)
@@ -442,7 +441,7 @@ def on_repair_order_inspection_findings(doc: Any, method: str | None = None) -> 
 		lines = [f"Repair Order: {doc.name}"]
 		for f in findings[:10]:
 			tag = "RED" if f["status"] == "Fail" else "YELLOW"
-			extra = " — ".join(part for part in (f["condition"], f["notes"]) if part)
+			extra = f["notes"]
 			lines.append(f"- [{tag}] {f['description']}" + (f": {extra}" if extra else ""))
 		if len(findings) > 10:
 			lines.append(f"(+{len(findings) - 10} more finding(s))")
@@ -800,7 +799,7 @@ def _evaluate_ro_derived_signals(
 		if ro_status == "Work Completed":
 			raw_out = ro.get("outstanding_amount")
 			balance = flt(raw_out) if raw_out is not None else flt(ro.get("grand_total"))
-			released = cint(ro.get("vehicle_released") or 0)
+			released = 1 if ro_status == "Closed / Released" else 0
 			if balance > 0.01 or not released:
 				raw_signals.append(
 					{

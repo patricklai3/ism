@@ -76,24 +76,9 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		"sms_gateway_provider",
 		"sms_default_country_code",
 		"sms_enforce_opt_out",
-		"otp_code_length",
-		"otp_ttl_seconds",
-		"otp_resend_cooldown_seconds",
-		"otp_max_verify_attempts",
-		"otp_lockout_seconds",
-		"otp_phone_rate_limit_per_hour",
-		"otp_ip_rate_limit_per_hour",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"enable_customer_portal",
-		"portal_brand_name",
-		"portal_support_phone",
 		"portal_pickup_hours_text",
-		"portal_booking_token_ttl_days",
 		"portal_invoice_print_format",
-		"transactional_email_rate_limit_per_hour",
-		"transactional_email_ip_rate_limit_per_hour",
 		"customer_arrival_offset_minutes",
 		"reschedule_cutoff_hours",
 		"max_self_reschedules",
@@ -102,7 +87,6 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		"operating_hours_start",
 		"operating_hours_end",
 		"square_environment",
-		"square_currency",
 		"square_application_id",
 		"square_location_id",
 		"square_mode_of_payment",
@@ -136,24 +120,9 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"sms_gateway_provider": "Mock (Deterministic Test)",
 			"sms_default_country_code": "+1",
 			"sms_enforce_opt_out": 1,
-			"otp_code_length": 6,
-			"otp_ttl_seconds": 300,
-			"otp_resend_cooldown_seconds": 60,
-			"otp_max_verify_attempts": 5,
-			"otp_lockout_seconds": 900,
-			"otp_phone_rate_limit_per_hour": 10,
-			"otp_ip_rate_limit_per_hour": 30,
-			"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-			"portal_session_cookie_samesite": "Lax",
-			"portal_session_secure_cookie": 1,
 			"enable_customer_portal": 1,
-			"portal_brand_name": "ISM EV Service",
-			"portal_support_phone": "416-555-0100",
 			"portal_pickup_hours_text": "Mon-Fri 8:00 AM - 6:00 PM",
-			"portal_booking_token_ttl_days": 30,
 			"portal_invoice_print_format": "Standard",
-			"transactional_email_rate_limit_per_hour": 2,
-			"transactional_email_ip_rate_limit_per_hour": 20,
 			"customer_arrival_offset_minutes": 15,
 			"reschedule_cutoff_hours": 2,
 			"max_self_reschedules": 3,
@@ -162,11 +131,23 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"operating_hours_start": "08:00:00",
 			"operating_hours_end": "17:00:00",
 			"square_environment": SQUARE_ENV_MOCK,
-			"square_currency": SQUARE_CURRENCY,
 			"square_application_id": "sandbox-sq0idb-portal-test",
 			"square_location_id": "LMOCK00000001",
 			"square_mode_of_payment": settings.square_mode_of_payment or "Square",
 		})
+
+		conf_patcher = patch.dict(
+			frappe.conf,
+			{
+				"otp_phone_rate_limit_per_hour": 10,
+				"otp_ip_rate_limit_per_hour": 30,
+				"transactional_email_rate_limit_per_hour": 2,
+				"transactional_email_ip_rate_limit_per_hour": 20,
+			},
+			clear=False,
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 
 		self._local_sentinel = object()
 		self._saved_local_attrs = {
@@ -232,7 +213,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 
 	def _track_session_artifacts(self, phone_e164: str | None = None, ro_name: str | None = None) -> None:
 		if phone_e164:
-			for dt in ("Customer Portal Session", "Portal OTP Challenge", "SMS Audit Log"):
+			for dt in ("Customer Portal Session", "SMS Audit Log"):
 				for name in frappe.get_all(dt, filters={"phone_e164": phone_e164}, pluck="name"):
 					self.track(dt, name)
 		if ro_name:
@@ -314,6 +295,8 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		provisional_customer_name: str | None = None,
 		provisional_vehicle_model: str | None = None,
 	):
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
 		se = frappe.get_doc({
 			"doctype": "Schedule Entry",
 			"entry_type": "Diagnostic",
@@ -327,7 +310,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			"repair_order": repair_order,
 			"provisional_phone": provisional_phone,
 			"provisional_customer_name": provisional_customer_name,
-			"provisional_vehicle_model": provisional_vehicle_model,
+			"provisional_vehicle_json": build_provisional_vehicle_json(model=provisional_vehicle_model),
 		}).insert(ignore_permissions=True)
 		self.track(se)
 		return se
@@ -619,7 +602,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			boot = portal_api.get_portal_bootstrap()
 			self.assertFalse(boot["authenticated"])
 			self.assertNotIn("hub", boot)
-			self.assertEqual(boot["shop"]["company_name"], "ISM EV Service")
+			self.assertTrue(boot["shop"]["company_name"])
 			boot_blob = json.dumps(boot)
 			for pii in (
 				"Secret Unauth Name 202",
@@ -1152,11 +1135,10 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		submit_ro_pin(ro_a.name, "1357")
 		ro_a.reload()
 		ro_a.sales_invoice = si_a.name
-		ro_a.vehicle_released = 1
 		ro_a.status = "Closed / Released"
 		ro_a.save(ignore_permissions=True)
 		ro_a.reload()
-		self.assertEqual(ro_a.pin_to_drive_status, PIN_STATUS_PURGED)
+		self.assertEqual(ro_a.pin_status, PIN_STATUS_PURGED)
 
 		# Customer B resources (for cross-customer IDOR) + sibling RO on Customer A (for cross-scope IDOR)
 		ro_a_sibling = self._create_ro(customer=cust_a.name, vehicle=veh_a.name)
@@ -1487,10 +1469,10 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 				"Schedule Entry", se.name, fieldname="tesla_phone_key_encrypted", raise_exception=False
 			)
 		)
-		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "pin_to_drive_status"), PIN_STATUS_PURGED)
-		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_status"), "Released")
-		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "pin_to_drive_status"), PIN_STATUS_PURGED)
-		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "tesla_phone_key_status"), "Purged")
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "pin_status"), PIN_STATUS_PURGED)
+		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "phone_key_status"), "Released")
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "pin_status"), PIN_STATUS_PURGED)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se.name, "phone_key_status"), "Purged")
 
 	def test_se_vault_delegation_and_transfer_skip_stale_exists_precheck(self):
 		"""CH-1147: SE vault delegation and transfer use locking reads rather than stale REPEATABLE READ exists()."""
@@ -1541,7 +1523,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			pin_state = submit_schedule_entry_pin(se.name, "4242", actor_label="Customer Portal")
 			self.assertEqual(pin_state["status"], PIN_STATUS_PROVIDED)
 			self.assertEqual(
-				frappe.db.get_value("Repair Order", ro.name, "pin_to_drive_status"),
+				frappe.db.get_value("Repair Order", ro.name, "pin_status"),
 				PIN_STATUS_PROVIDED,
 			)
 			reveal_pin = get_schedule_entry_pin_for_staff(se.name)
@@ -1553,7 +1535,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			opt_out_state = opt_out_schedule_entry_pin(se.name, actor_label="Customer Portal")
 			self.assertEqual(opt_out_state["status"], PIN_STATUS_OPTED_OUT)
 			self.assertEqual(
-				frappe.db.get_value("Repair Order", ro.name, "pin_to_drive_status"),
+				frappe.db.get_value("Repair Order", ro.name, "pin_status"),
 				PIN_STATUS_OPTED_OUT,
 			)
 
@@ -1561,7 +1543,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			pk_state = submit_schedule_entry_phone_key(se.name, invite_url, actor_label="Customer Portal")
 			self.assertEqual(pk_state["status"], PHONE_KEY_STATUS_PROVIDED)
 			self.assertEqual(
-				frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_status"),
+				frappe.db.get_value("Repair Order", ro.name, "phone_key_status"),
 				PHONE_KEY_STATUS_PROVIDED,
 			)
 			reveal_pk = get_schedule_entry_phone_key_for_staff(se.name)
@@ -1573,7 +1555,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			removed_pk = remove_schedule_entry_phone_key(se.name, actor_label="Customer Portal")
 			self.assertEqual(removed_pk["status"], PHONE_KEY_STATUS_NOT_PROVIDED)
 			self.assertEqual(
-				frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_status"),
+				frappe.db.get_value("Repair Order", ro.name, "phone_key_status"),
 				PHONE_KEY_STATUS_NOT_PROVIDED,
 			)
 
@@ -1598,11 +1580,11 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			self.assertFalse(transfer_schedule_entry_phone_key_to_ro(se2.name, "RO-DOES-NOT-EXIST-1147"))
 
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro2.name, "pin_to_drive_status"),
+			frappe.db.get_value("Repair Order", ro2.name, "pin_status"),
 			PIN_STATUS_PROVIDED,
 		)
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro2.name, "tesla_phone_key_status"),
+			frappe.db.get_value("Repair Order", ro2.name, "phone_key_status"),
 			PHONE_KEY_STATUS_PROVIDED,
 		)
 
@@ -1620,7 +1602,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		frappe.clear_messages()
 		fallback_pin = submit_schedule_entry_pin(se3.name, "3690", actor_label="Customer Portal")
 		self.assertEqual(fallback_pin["status"], PIN_STATUS_PROVIDED)
-		self.assertEqual(frappe.db.get_value("Schedule Entry", se3.name, "pin_to_drive_status"), PIN_STATUS_PROVIDED)
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se3.name, "pin_status"), PIN_STATUS_PROVIDED)
 		self.assertEqual(frappe.message_log, [])
 
 	def test_schedule_entry_double_save_after_ro_link_preserves_purged_vault_status(self):
@@ -1631,6 +1613,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			submit_schedule_entry_phone_key,
 		)
 		from ism.portal.pin_vault import submit_schedule_entry_pin
+		from ism.utils.vehicle_access import get_phone_key_meta, get_pin_meta
 
 		frappe.set_user("Administrator")
 		cust = self.create_test_customer(mobile_no="+14165550295")
@@ -1655,35 +1638,35 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		submit_schedule_entry_phone_key(se.name, "https://ts.la/key/ch1035test", actor_label="Customer Portal")
 
 		se_doc = frappe.get_doc("Schedule Entry", se.name)
-		self.assertEqual(se_doc.pin_to_drive_status, PIN_STATUS_PROVIDED)
-		self.assertEqual(se_doc.tesla_phone_key_status, PHONE_KEY_STATUS_PROVIDED)
+		self.assertEqual(se_doc.pin_status, PIN_STATUS_PROVIDED)
+		self.assertEqual(se_doc.phone_key_status, PHONE_KEY_STATUS_PROVIDED)
 
 		# First save links RO and transfers both secrets
 		se_doc.repair_order = ro.name
 		se_doc.save(ignore_permissions=True)
 
-		self.assertEqual(se_doc.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertIsNotNone(se_doc.pin_to_drive_purged_at)
-		self.assertEqual(se_doc.tesla_phone_key_status, PHONE_KEY_STATUS_PURGED)
-		self.assertIsNotNone(se_doc.tesla_phone_key_purged_at)
+		self.assertEqual(se_doc.pin_status, PIN_STATUS_PURGED)
+		self.assertIsNotNone(get_pin_meta(se_doc)["purged_at"])
+		self.assertEqual(se_doc.phone_key_status, PHONE_KEY_STATUS_PURGED)
+		self.assertIsNotNone(get_phone_key_meta(se_doc)["purged_at"])
 
 		# Second save on the same in-memory doc instance must NOT revert DB statuses to Provided
 		se_doc.notes = "second save after linking RO"
 		se_doc.save(ignore_permissions=True)
 
 		self.assertEqual(
-			frappe.db.get_value("Schedule Entry", se.name, "pin_to_drive_status"),
+			frappe.db.get_value("Schedule Entry", se.name, "pin_status"),
 			PIN_STATUS_PURGED,
 		)
 		self.assertEqual(
-			frappe.db.get_value("Schedule Entry", se.name, "tesla_phone_key_status"),
+			frappe.db.get_value("Schedule Entry", se.name, "phone_key_status"),
 			PHONE_KEY_STATUS_PURGED,
 		)
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro.name, "pin_to_drive_status"),
+			frappe.db.get_value("Repair Order", ro.name, "pin_status"),
 			PIN_STATUS_PROVIDED,
 		)
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro.name, "tesla_phone_key_status"),
+			frappe.db.get_value("Repair Order", ro.name, "phone_key_status"),
 			PHONE_KEY_STATUS_PROVIDED,
 		)

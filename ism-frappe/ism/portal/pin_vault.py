@@ -4,7 +4,7 @@
 """Encrypted PIN-to-Drive vault, Seam 6 staff reveal, and auto-purge lifecycle.
 
 Stores 4-digit vehicle PINs inside an RO-bound authenticated JSON envelope
-encrypted with ``cryptography.fernet.Fernet`` (using ``ISM Settings.portal_pin_encryption_key``)
+encrypted with ``cryptography.fernet.Fernet`` (using ``portal_pin_encryption_key`` from ``site_config.json``)
 and persisted strictly in Frappe's ``__Auth`` table via ``set_encrypted_password``.
 PINs are write-only to customers, RBAC-gated and audited for shop staff, and
 automatically purged when a Repair Order reaches ``Closed / Released`` or ``Cancelled``.
@@ -47,6 +47,12 @@ from ism.portal.events import (
 	emit_portal_schedule_entry_pin_purged_event,
 	emit_portal_schedule_entry_pin_submitted_event,
 )
+from ism.utils.site_config import get_portal_pin_encryption_key
+from ism.utils.vehicle_access import (
+	get_pin_meta,
+	get_pin_status,
+	update_vehicle_access_json,
+)
 
 __all__ = [
 	"get_ro_pin_customer_state",
@@ -70,72 +76,43 @@ __all__ = [
 ]
 
 _PIN_FIELDNAME = "pin_to_drive_encrypted"
-_PASSWORD_DUMMY_MASK = "********"
 _RO_PIN_SELECT_FIELDS = (
 	"name",
 	"status",
 	"approval_status",
 	"vehicle_location",
 	"picked_up_at",
-	"vehicle_released",
-	"pin_to_drive_status",
-	"pin_to_drive_submitted_at",
-	"pin_to_drive_updated_at",
-	"pin_to_drive_opted_out_at",
-	"pin_to_drive_purged_at",
-	"pin_to_drive_last_viewed_by",
-	"pin_to_drive_last_viewed_at",
-	"pin_to_drive_view_count",
+	"pin_status",
+	"vehicle_access_json",
 )
 _SE_PIN_SELECT_FIELDS = (
 	"name",
 	"status",
 	"repair_order",
-	"pin_to_drive_status",
-	"pin_to_drive_submitted_at",
-	"pin_to_drive_updated_at",
-	"pin_to_drive_opted_out_at",
-	"pin_to_drive_purged_at",
-	"pin_to_drive_last_viewed_by",
-	"pin_to_drive_last_viewed_at",
-	"pin_to_drive_view_count",
+	"pin_status",
+	"vehicle_access_json",
 )
 
 
 def _get_pin_fernet() -> Fernet:
-	"""Read ISM Settings.portal_pin_encryption_key; lazily seed if absent in fresh test contexts."""
-	key = get_decrypted_password(
-		"ISM Settings",
-		"ISM Settings",
-		fieldname="portal_pin_encryption_key",
-		raise_exception=False,
-	)
+	"""Read ``portal_pin_encryption_key`` from ``site_config.json`` / ``frappe.conf``; bootstrap if absent."""
+	key = get_portal_pin_encryption_key(create_if_missing=True)
 	if isinstance(key, bytes):
 		key = key.decode("ascii")
 	if isinstance(key, str):
 		key = key.strip()
 
 	if not key:
-		key = Fernet.generate_key().decode("ascii")
-		set_encrypted_password(
-			"ISM Settings",
-			"ISM Settings",
-			key,
-			fieldname="portal_pin_encryption_key",
+		frappe.throw(
+			_("PIN-to-Drive encryption key is unavailable in site config."),
+			frappe.ValidationError,
 		)
-		frappe.db.set_single_value(
-			"ISM Settings",
-			"portal_pin_encryption_key",
-			_PASSWORD_DUMMY_MASK,
-			update_modified=False,
-		)
-		frappe.clear_document_cache("ISM Settings", "ISM Settings")
 
 	try:
 		return Fernet(key.encode("ascii"))
 	except Exception:
 		frappe.throw(
-			_("Invalid PIN-to-Drive encryption key configured in ISM Settings."),
+			_("Invalid PIN-to-Drive encryption key configured in site config."),
 			frappe.ValidationError,
 		)
 
@@ -164,11 +141,16 @@ def _normalize_ro_name(repair_order: Any) -> str:
 
 
 def _lock_repair_order_row(repair_order: str) -> frappe._dict:
-	"""Acquire a row-level FOR UPDATE lock on Repair Order metadata (never selects password column)."""
+	"""Acquire a row-level FOR UPDATE lock on Repair Order metadata (never reads __Auth)."""
 	ro_name = _normalize_ro_name(repair_order)
-	columns = ", ".join(_RO_PIN_SELECT_FIELDS)
 	rows = frappe.db.sql(
-		f"SELECT {columns} FROM `tabRepair Order` WHERE name = %s FOR UPDATE",
+		"""
+		SELECT name, status, approval_status, vehicle_location, picked_up_at,
+		       pin_status, vehicle_access_json
+		FROM `tabRepair Order`
+		WHERE name = %s
+		FOR UPDATE
+		""",
 		(ro_name,),
 		as_dict=True,
 	)
@@ -204,11 +186,15 @@ def _normalize_se_name(schedule_entry: Any) -> str:
 
 
 def _lock_schedule_entry_row(schedule_entry: str) -> frappe._dict:
-	"""Acquire a row-level FOR UPDATE lock on Schedule Entry PIN metadata (never selects password column)."""
+	"""Acquire a row-level FOR UPDATE lock on Schedule Entry PIN metadata (never reads __Auth)."""
 	se_name = _normalize_se_name(schedule_entry)
-	columns = ", ".join(_SE_PIN_SELECT_FIELDS)
 	rows = frappe.db.sql(
-		f"SELECT {columns} FROM `tabSchedule Entry` WHERE name = %s FOR UPDATE",
+		"""
+		SELECT name, status, repair_order, pin_status, vehicle_access_json
+		FROM `tabSchedule Entry`
+		WHERE name = %s
+		FOR UPDATE
+		""",
 		(se_name,),
 		as_dict=True,
 	)
@@ -307,7 +293,7 @@ def _assert_customer_pin_mutable(ro: frappe._dict) -> None:
 			frappe.ValidationError,
 		)
 
-	prev_status = ro.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	prev_status = get_pin_status(ro)
 	if prev_status == PIN_STATUS_PURGED:
 		frappe.throw(
 			_("PIN-to-Drive has already been purged for this Repair Order."),
@@ -331,7 +317,7 @@ def _assert_customer_se_pin_mutable(se: frappe._dict) -> None:
 			frappe.ValidationError,
 		)
 
-	prev_status = se.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	prev_status = get_pin_status(se)
 	if prev_status == PIN_STATUS_PURGED:
 		frappe.throw(
 			_("PIN-to-Drive has already been purged for this appointment."),
@@ -351,7 +337,8 @@ def get_ro_pin_state(repair_order: str) -> dict[str, Any]:
 	Returns strictly non-sensitive metadata (never reads or decrypts ``__Auth``).
 	"""
 	row = _get_repair_order_row(repair_order)
-	pin_status = row.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(row)
+	meta = get_pin_meta(row)
 	has_pin = (pin_status == PIN_STATUS_PROVIDED) and (row.get("status") not in RO_PIN_PURGE_STATUSES)
 	can_reveal = bool(has_pin and _has_staff_pin_access(row.name))
 
@@ -361,13 +348,13 @@ def get_ro_pin_state(repair_order: str) -> dict[str, Any]:
 		"status": pin_status,
 		"has_pin": has_pin,
 		"can_reveal": can_reveal,
-		"submitted_at": _format_dt(row.get("pin_to_drive_submitted_at")),
-		"updated_at": _format_dt(row.get("pin_to_drive_updated_at")),
-		"opted_out_at": _format_dt(row.get("pin_to_drive_opted_out_at")),
-		"purged_at": _format_dt(row.get("pin_to_drive_purged_at")),
-		"last_viewed_by": row.get("pin_to_drive_last_viewed_by") or None,
-		"last_viewed_at": _format_dt(row.get("pin_to_drive_last_viewed_at")),
-		"view_count": cint(row.get("pin_to_drive_view_count") or 0),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"opted_out_at": _format_dt(meta.get("opted_out_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
+		"last_viewed_by": meta.get("last_viewed_by") or None,
+		"last_viewed_at": _format_dt(meta.get("last_viewed_at")),
+		"view_count": cint(meta.get("view_count") or 0),
 	}
 
 
@@ -389,7 +376,8 @@ def get_ro_pin_customer_state(
 	else:
 		ro = frappe._dict({field: getattr(ro_doc, field, None) for field in _RO_PIN_SELECT_FIELDS})
 
-	pin_status = ro.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(ro)
+	meta = get_pin_meta(ro)
 	ro_status = ro.get("status") or ""
 
 	is_locked_status = ro_status in RO_PIN_MUTATION_LOCKED_STATUSES
@@ -427,10 +415,10 @@ def get_ro_pin_customer_state(
 		"prompt_required": prompt_required,
 		"can_submit": can_submit,
 		"can_update": can_update,
-		"submitted_at": _format_dt(ro.get("pin_to_drive_submitted_at")),
-		"updated_at": _format_dt(ro.get("pin_to_drive_updated_at")),
-		"opted_out_at": _format_dt(ro.get("pin_to_drive_opted_out_at")),
-		"purged_at": _format_dt(ro.get("pin_to_drive_purged_at")),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"opted_out_at": _format_dt(meta.get("opted_out_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
 		"disclaimer": _get_pin_prompt_disclaimer(),
 	}
 
@@ -463,17 +451,24 @@ def submit_ro_pin(
 	)
 
 	now_ts = now_datetime()
-	submitted_at = ro.get("pin_to_drive_submitted_at") or now_ts
+	prev_meta = get_pin_meta(ro)
+	submitted_at = prev_meta.get("submitted_at") or now_ts
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"pin",
+		{
+			"submitted_at": submitted_at,
+			"updated_at": now_ts,
+			"opted_out_at": None,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
 		{
-			"pin_to_drive_status": PIN_STATUS_PROVIDED,
-			"pin_to_drive_encrypted": _PASSWORD_DUMMY_MASK,
-			"pin_to_drive_submitted_at": submitted_at,
-			"pin_to_drive_updated_at": now_ts,
-			"pin_to_drive_opted_out_at": None,
-			"pin_to_drive_purged_at": None,
+			"pin_status": PIN_STATUS_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -495,14 +490,20 @@ def opt_out_ro_pin(
 	remove_encrypted_password("Repair Order", ro.name, fieldname=_PIN_FIELDNAME)
 
 	now_ts = now_datetime()
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"pin",
+		{
+			"opted_out_at": now_ts,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
 		{
-			"pin_to_drive_status": PIN_STATUS_OPTED_OUT,
-			"pin_to_drive_encrypted": None,
-			"pin_to_drive_opted_out_at": now_ts,
-			"pin_to_drive_purged_at": None,
+			"pin_status": PIN_STATUS_OPTED_OUT,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -551,7 +552,7 @@ def get_ro_pin_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[st
 			frappe.PermissionError,
 		)
 
-	pin_status = ro.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(ro)
 	if pin_status != PIN_STATUS_PROVIDED:
 		return {
 			"available": False,
@@ -594,15 +595,22 @@ def get_ro_pin_for_staff(repair_order: str, *, channel: str = "Desk") -> dict[st
 	pin = validate_pin_format(envelope.get("pin"))
 
 	now_ts = now_datetime()
-	new_count = cint(ro.get("pin_to_drive_view_count") or 0) + 1
+	prev_meta = get_pin_meta(ro)
+	new_count = cint(prev_meta.get("view_count") or 0) + 1
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"pin",
+		{
+			"last_viewed_by": user,
+			"last_viewed_at": now_ts,
+			"view_count": new_count,
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
-		{
-			"pin_to_drive_last_viewed_by": user,
-			"pin_to_drive_last_viewed_at": now_ts,
-			"pin_to_drive_view_count": new_count,
-		},
+		"vehicle_access_json",
+		next_access_json,
 		update_modified=False,
 	)
 
@@ -638,7 +646,7 @@ def purge_ro_pin(repair_order: str, *, reason: str = "Closed / Released") -> boo
 	ro_name = _normalize_ro_name(repair_order)
 	rows = frappe.db.sql(
 		"""
-		SELECT name, pin_to_drive_status
+		SELECT name, pin_status, vehicle_access_json
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -652,18 +660,23 @@ def purge_ro_pin(repair_order: str, *, reason: str = "Closed / Released") -> boo
 	if not rows:
 		return False
 
-	prev_status = rows[0].get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	row = rows[0]
+	prev_status = get_pin_status(row)
 	clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "Closed / Released"
 
 	if prev_status == PIN_STATUS_PROVIDED:
 		now_ts = now_datetime()
+		next_access_json = update_vehicle_access_json(
+			row.get("vehicle_access_json"),
+			"pin",
+			{"purged_at": now_ts},
+		)
 		frappe.db.set_value(
 			"Repair Order",
 			ro_name,
 			{
-				"pin_to_drive_status": PIN_STATUS_PURGED,
-				"pin_to_drive_encrypted": None,
-				"pin_to_drive_purged_at": now_ts,
+				"pin_status": PIN_STATUS_PURGED,
+				"vehicle_access_json": next_access_json,
 			},
 			update_modified=False,
 		)
@@ -674,13 +687,6 @@ def purge_ro_pin(repair_order: str, *, reason: str = "Closed / Released") -> boo
 		emit_portal_pin_purged_event(ro_name, reason=clean_reason)
 		return True
 
-	frappe.db.set_value(
-		"Repair Order",
-		ro_name,
-		"pin_to_drive_encrypted",
-		None,
-		update_modified=False,
-	)
 	return False
 
 
@@ -699,45 +705,34 @@ def on_repair_order_update_purge_pin(doc: Any, method: str | None = None) -> Non
 		purge_ro_phone_key,
 		purge_schedule_entry_phone_key,
 	)
+	from ism.utils.vehicle_access import get_phone_key_meta
 
 	is_released = status == "Closed / Released"
 
 	pin_purged = purge_ro_pin(doc.name, reason=status)
-	doc.pin_to_drive_encrypted = None
-	if pin_purged:
-		doc.pin_to_drive_status = PIN_STATUS_PURGED
-		doc.pin_to_drive_purged_at = frappe.db.get_value(
-			"Repair Order",
-			doc.name,
-			"pin_to_drive_purged_at",
-		)
 
+	pk_meta_before = get_phone_key_meta(doc)
 	phone_key_purged = purge_ro_phone_key(
 		doc.name,
 		reason=status,
 		released=is_released,
-		released_by=getattr(doc, "tesla_phone_key_released_by", None),
+		released_by=pk_meta_before.get("released_by"),
 	)
-	doc.tesla_phone_key_encrypted = None
-	if phone_key_purged:
-		pk_meta = (
+
+	if pin_purged or phone_key_purged:
+		fresh = (
 			frappe.db.get_value(
 				"Repair Order",
 				doc.name,
-				[
-					"tesla_phone_key_status",
-					"tesla_phone_key_released_at",
-					"tesla_phone_key_released_by",
-					"tesla_phone_key_purged_at",
-				],
+				["pin_status", "phone_key_status", "vehicle_access_json"],
 				as_dict=True,
 			)
 			or {}
 		)
-		doc.tesla_phone_key_status = pk_meta.get("tesla_phone_key_status")
-		doc.tesla_phone_key_released_at = pk_meta.get("tesla_phone_key_released_at")
-		doc.tesla_phone_key_released_by = pk_meta.get("tesla_phone_key_released_by")
-		doc.tesla_phone_key_purged_at = pk_meta.get("tesla_phone_key_purged_at")
+		if fresh:
+			doc.pin_status = fresh.get("pin_status")
+			doc.phone_key_status = fresh.get("phone_key_status")
+			doc.vehicle_access_json = fresh.get("vehicle_access_json")
 
 	linked_entries = frappe.get_all(
 		"Schedule Entry",
@@ -767,7 +762,8 @@ def get_schedule_entry_pin_state(schedule_entry: str) -> dict[str, Any]:
 		ro_state["schedule_entry"] = row.name
 		return ro_state
 
-	pin_status = row.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(row)
+	meta = get_pin_meta(row)
 	has_pin = (pin_status == PIN_STATUS_PROVIDED) and (row.get("status") not in SE_PIN_PURGE_STATUSES)
 	can_reveal = bool(has_pin and _has_staff_schedule_entry_pin_access(row.name))
 
@@ -778,13 +774,13 @@ def get_schedule_entry_pin_state(schedule_entry: str) -> dict[str, Any]:
 		"status": pin_status,
 		"has_pin": has_pin,
 		"can_reveal": can_reveal,
-		"submitted_at": _format_dt(row.get("pin_to_drive_submitted_at")),
-		"updated_at": _format_dt(row.get("pin_to_drive_updated_at")),
-		"opted_out_at": _format_dt(row.get("pin_to_drive_opted_out_at")),
-		"purged_at": _format_dt(row.get("pin_to_drive_purged_at")),
-		"last_viewed_by": row.get("pin_to_drive_last_viewed_by") or None,
-		"last_viewed_at": _format_dt(row.get("pin_to_drive_last_viewed_at")),
-		"view_count": cint(row.get("pin_to_drive_view_count") or 0),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"opted_out_at": _format_dt(meta.get("opted_out_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
+		"last_viewed_by": meta.get("last_viewed_by") or None,
+		"last_viewed_at": _format_dt(meta.get("last_viewed_at")),
+		"view_count": cint(meta.get("view_count") or 0),
 	}
 
 
@@ -805,7 +801,8 @@ def get_schedule_entry_pin_customer_state(se_doc: Any) -> dict[str, Any]:
 			has_active_appointment=(se_status in SE_PIN_PROMPT_STATUSES),
 		)
 
-	pin_status = se.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(se)
+	meta = get_pin_meta(se)
 	is_locked = se_status in SE_PIN_MUTATION_LOCKED_STATUSES
 	is_in_progress = se_status == "In Progress"
 
@@ -826,10 +823,10 @@ def get_schedule_entry_pin_customer_state(se_doc: Any) -> dict[str, Any]:
 		"prompt_required": prompt_required,
 		"can_submit": can_submit,
 		"can_update": can_update,
-		"submitted_at": _format_dt(se.get("pin_to_drive_submitted_at")),
-		"updated_at": _format_dt(se.get("pin_to_drive_updated_at")),
-		"opted_out_at": _format_dt(se.get("pin_to_drive_opted_out_at")),
-		"purged_at": _format_dt(se.get("pin_to_drive_purged_at")),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"opted_out_at": _format_dt(meta.get("opted_out_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
 		"disclaimer": _get_pin_prompt_disclaimer(),
 	}
 
@@ -871,17 +868,24 @@ def submit_schedule_entry_pin(
 	)
 
 	now_ts = now_datetime()
-	submitted_at = se.get("pin_to_drive_submitted_at") or now_ts
+	prev_meta = get_pin_meta(se)
+	submitted_at = prev_meta.get("submitted_at") or now_ts
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"pin",
+		{
+			"submitted_at": submitted_at,
+			"updated_at": now_ts,
+			"opted_out_at": None,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
 		{
-			"pin_to_drive_status": PIN_STATUS_PROVIDED,
-			"pin_to_drive_encrypted": _PASSWORD_DUMMY_MASK,
-			"pin_to_drive_submitted_at": submitted_at,
-			"pin_to_drive_updated_at": now_ts,
-			"pin_to_drive_opted_out_at": None,
-			"pin_to_drive_purged_at": None,
+			"pin_status": PIN_STATUS_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -909,14 +913,20 @@ def opt_out_schedule_entry_pin(
 	remove_encrypted_password("Schedule Entry", se.name, fieldname=_PIN_FIELDNAME)
 
 	now_ts = now_datetime()
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"pin",
+		{
+			"opted_out_at": now_ts,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
 		{
-			"pin_to_drive_status": PIN_STATUS_OPTED_OUT,
-			"pin_to_drive_encrypted": None,
-			"pin_to_drive_opted_out_at": now_ts,
-			"pin_to_drive_purged_at": None,
+			"pin_status": PIN_STATUS_OPTED_OUT,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -970,7 +980,7 @@ def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Des
 			frappe.PermissionError,
 		)
 
-	pin_status = se.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	pin_status = get_pin_status(se)
 	if pin_status != PIN_STATUS_PROVIDED:
 		return {
 			"available": False,
@@ -1015,15 +1025,22 @@ def get_schedule_entry_pin_for_staff(schedule_entry: str, *, channel: str = "Des
 	pin = validate_pin_format(envelope.get("pin"))
 
 	now_ts = now_datetime()
-	new_count = cint(se.get("pin_to_drive_view_count") or 0) + 1
+	prev_meta = get_pin_meta(se)
+	new_count = cint(prev_meta.get("view_count") or 0) + 1
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"pin",
+		{
+			"last_viewed_by": user,
+			"last_viewed_at": now_ts,
+			"view_count": new_count,
+		},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
-		{
-			"pin_to_drive_last_viewed_by": user,
-			"pin_to_drive_last_viewed_at": now_ts,
-			"pin_to_drive_view_count": new_count,
-		},
+		"vehicle_access_json",
+		next_access_json,
 		update_modified=False,
 	)
 
@@ -1071,21 +1088,27 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 		purge_schedule_entry_pin(se.name, reason=ro.get("status") or "Closed / Released")
 		return False
 
-	ro_pin_status = ro.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
-	se_pin_status = se.get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	ro_pin_status = get_pin_status(ro)
+	se_pin_status = get_pin_status(se)
+	se_meta = get_pin_meta(se)
 
 	if ro_pin_status in (PIN_STATUS_PROVIDED, PIN_STATUS_OPTED_OUT, PIN_STATUS_PURGED):
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PIN_FIELDNAME)
-		se_update: dict[str, Any] = {"pin_to_drive_encrypted": None}
 		if se_pin_status == PIN_STATUS_PROVIDED:
-			se_update["pin_to_drive_status"] = PIN_STATUS_PURGED
-			se_update["pin_to_drive_purged_at"] = now_datetime()
-		frappe.db.set_value(
-			"Schedule Entry",
-			se.name,
-			se_update,
-			update_modified=False,
-		)
+			se_access_json = update_vehicle_access_json(
+				se.get("vehicle_access_json"),
+				"pin",
+				{"purged_at": now_datetime()},
+			)
+			frappe.db.set_value(
+				"Schedule Entry",
+				se.name,
+				{
+					"pin_status": PIN_STATUS_PURGED,
+					"vehicle_access_json": se_access_json,
+				},
+				update_modified=False,
+			)
 		return False
 
 	if se_pin_status == PIN_STATUS_PROVIDED:
@@ -1128,31 +1151,41 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 		)
 
 		now_ts = now_datetime()
+		ro_access_json = update_vehicle_access_json(
+			ro.get("vehicle_access_json"),
+			"pin",
+			{
+				"submitted_at": se_meta.get("submitted_at") or now_ts,
+				"updated_at": se_meta.get("updated_at") or now_ts,
+				"opted_out_at": None,
+				"purged_at": None,
+				"last_viewed_by": se_meta.get("last_viewed_by") or None,
+				"last_viewed_at": se_meta.get("last_viewed_at") or None,
+				"view_count": cint(se_meta.get("view_count") or 0),
+			},
+		)
 		frappe.db.set_value(
 			"Repair Order",
 			ro.name,
 			{
-				"pin_to_drive_status": PIN_STATUS_PROVIDED,
-				"pin_to_drive_encrypted": _PASSWORD_DUMMY_MASK,
-				"pin_to_drive_submitted_at": se.get("pin_to_drive_submitted_at") or now_ts,
-				"pin_to_drive_updated_at": se.get("pin_to_drive_updated_at") or now_ts,
-				"pin_to_drive_opted_out_at": None,
-				"pin_to_drive_purged_at": None,
-				"pin_to_drive_last_viewed_by": se.get("pin_to_drive_last_viewed_by") or None,
-				"pin_to_drive_last_viewed_at": se.get("pin_to_drive_last_viewed_at") or None,
-				"pin_to_drive_view_count": cint(se.get("pin_to_drive_view_count") or 0),
+				"pin_status": PIN_STATUS_PROVIDED,
+				"vehicle_access_json": ro_access_json,
 			},
 			update_modified=False,
 		)
 
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PIN_FIELDNAME)
+		se_access_json = update_vehicle_access_json(
+			se.get("vehicle_access_json"),
+			"pin",
+			{"purged_at": now_ts},
+		)
 		frappe.db.set_value(
 			"Schedule Entry",
 			se.name,
 			{
-				"pin_to_drive_status": PIN_STATUS_PURGED,
-				"pin_to_drive_encrypted": None,
-				"pin_to_drive_purged_at": now_ts,
+				"pin_status": PIN_STATUS_PURGED,
+				"vehicle_access_json": se_access_json,
 			},
 			update_modified=False,
 		)
@@ -1167,22 +1200,21 @@ def transfer_schedule_entry_pin_to_ro(schedule_entry: str, repair_order: str) ->
 	if se_pin_status == PIN_STATUS_OPTED_OUT:
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PIN_FIELDNAME)
 		now_ts = now_datetime()
+		ro_access_json = update_vehicle_access_json(
+			ro.get("vehicle_access_json"),
+			"pin",
+			{
+				"opted_out_at": se_meta.get("opted_out_at") or now_ts,
+				"purged_at": None,
+			},
+		)
 		frappe.db.set_value(
 			"Repair Order",
 			ro.name,
 			{
-				"pin_to_drive_status": PIN_STATUS_OPTED_OUT,
-				"pin_to_drive_encrypted": None,
-				"pin_to_drive_opted_out_at": se.get("pin_to_drive_opted_out_at") or now_ts,
-				"pin_to_drive_purged_at": None,
+				"pin_status": PIN_STATUS_OPTED_OUT,
+				"vehicle_access_json": ro_access_json,
 			},
-			update_modified=False,
-		)
-		frappe.db.set_value(
-			"Schedule Entry",
-			se.name,
-			"pin_to_drive_encrypted",
-			None,
 			update_modified=False,
 		)
 		return True
@@ -1195,7 +1227,7 @@ def purge_schedule_entry_pin(schedule_entry: str, *, reason: str = "Cancelled") 
 	se_name = _normalize_se_name(schedule_entry)
 	rows = frappe.db.sql(
 		"""
-		SELECT name, pin_to_drive_status
+		SELECT name, pin_status, vehicle_access_json
 		FROM `tabSchedule Entry`
 		WHERE name = %s
 		FOR UPDATE
@@ -1209,18 +1241,23 @@ def purge_schedule_entry_pin(schedule_entry: str, *, reason: str = "Cancelled") 
 	if not rows:
 		return False
 
-	prev_status = rows[0].get("pin_to_drive_status") or PIN_STATUS_NOT_PROMPTED
+	row = rows[0]
+	prev_status = get_pin_status(row)
 	clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "Cancelled"
 
 	if prev_status == PIN_STATUS_PROVIDED:
 		now_ts = now_datetime()
+		next_access_json = update_vehicle_access_json(
+			row.get("vehicle_access_json"),
+			"pin",
+			{"purged_at": now_ts},
+		)
 		frappe.db.set_value(
 			"Schedule Entry",
 			se_name,
 			{
-				"pin_to_drive_status": PIN_STATUS_PURGED,
-				"pin_to_drive_encrypted": None,
-				"pin_to_drive_purged_at": now_ts,
+				"pin_status": PIN_STATUS_PURGED,
+				"vehicle_access_json": next_access_json,
 			},
 			update_modified=False,
 		)
@@ -1232,13 +1269,6 @@ def purge_schedule_entry_pin(schedule_entry: str, *, reason: str = "Cancelled") 
 		emit_portal_schedule_entry_pin_purged_event(se_name, reason=clean_reason)
 		return True
 
-	frappe.db.set_value(
-		"Schedule Entry",
-		se_name,
-		"pin_to_drive_encrypted",
-		None,
-		update_modified=False,
-	)
 	return False
 
 
@@ -1257,24 +1287,16 @@ def on_schedule_entry_update_sync_pin(doc: Any, method: str | None = None) -> No
 			transfer_schedule_entry_phone_key_to_ro = None
 		if transfer_schedule_entry_phone_key_to_ro:
 			transfer_schedule_entry_phone_key_to_ro(doc.name, linked_ro)
-		doc.pin_to_drive_encrypted = None
-		doc.tesla_phone_key_encrypted = None
 		se_meta = frappe.db.get_value(
 			"Schedule Entry",
 			doc.name,
-			[
-				"pin_to_drive_status",
-				"pin_to_drive_purged_at",
-				"tesla_phone_key_status",
-				"tesla_phone_key_purged_at",
-			],
+			["pin_status", "phone_key_status", "vehicle_access_json"],
 			as_dict=True,
 		)
 		if se_meta:
-			doc.pin_to_drive_status = se_meta.get("pin_to_drive_status")
-			doc.pin_to_drive_purged_at = se_meta.get("pin_to_drive_purged_at")
-			doc.tesla_phone_key_status = se_meta.get("tesla_phone_key_status")
-			doc.tesla_phone_key_purged_at = se_meta.get("tesla_phone_key_purged_at")
+			doc.pin_status = se_meta.get("pin_status")
+			doc.phone_key_status = se_meta.get("phone_key_status")
+			doc.vehicle_access_json = se_meta.get("vehicle_access_json")
 		return
 
 	status = getattr(doc, "status", None)
@@ -1282,14 +1304,6 @@ def on_schedule_entry_update_sync_pin(doc: Any, method: str | None = None) -> No
 		return
 
 	purged = purge_schedule_entry_pin(doc.name, reason=status)
-	doc.pin_to_drive_encrypted = None
-	if purged:
-		doc.pin_to_drive_status = PIN_STATUS_PURGED
-		doc.pin_to_drive_purged_at = frappe.db.get_value(
-			"Schedule Entry",
-			doc.name,
-			"pin_to_drive_purged_at",
-		)
 
 	try:
 		from ism.portal.phone_key_vault import purge_schedule_entry_phone_key
@@ -1301,19 +1315,20 @@ def on_schedule_entry_update_sync_pin(doc: Any, method: str | None = None) -> No
 		if purge_schedule_entry_phone_key
 		else False
 	)
-	doc.tesla_phone_key_encrypted = None
-	if pk_purged:
-		pk_meta = (
+	if purged or pk_purged:
+		fresh = (
 			frappe.db.get_value(
 				"Schedule Entry",
 				doc.name,
-				["tesla_phone_key_status", "tesla_phone_key_purged_at"],
+				["pin_status", "phone_key_status", "vehicle_access_json"],
 				as_dict=True,
 			)
 			or {}
 		)
-		doc.tesla_phone_key_status = pk_meta.get("tesla_phone_key_status")
-		doc.tesla_phone_key_purged_at = pk_meta.get("tesla_phone_key_purged_at")
+		if fresh:
+			doc.pin_status = fresh.get("pin_status")
+			doc.phone_key_status = fresh.get("phone_key_status")
+			doc.vehicle_access_json = fresh.get("vehicle_access_json")
 
 
 def purge_stale_closed_ro_pins() -> int:
@@ -1325,7 +1340,7 @@ def purge_stale_closed_ro_pins() -> int:
 		SELECT name, status
 		FROM `tabRepair Order`
 		WHERE status IN %s
-		  AND pin_to_drive_status = %s
+		  AND pin_status = %s
 		""",
 		(purge_statuses, PIN_STATUS_PROVIDED),
 		as_dict=True,
@@ -1365,7 +1380,7 @@ def purge_stale_closed_ro_pins() -> int:
 		FROM `tabSchedule Entry`
 		WHERE status IN %s
 		  AND IFNULL(repair_order, '') = ''
-		  AND pin_to_drive_status = %s
+		  AND pin_status = %s
 		""",
 		(se_purge_statuses, PIN_STATUS_PROVIDED),
 		as_dict=True,

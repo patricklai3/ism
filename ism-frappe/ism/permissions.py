@@ -12,8 +12,6 @@ from frappe import _
 from frappe.permissions import get_role_permissions
 from frappe.utils import cint
 
-from ism.board.contracts import parse_ro_from_thread_key
-
 MANAGER_ROLES: frozenset[str] = frozenset(
 	{"System Manager", "ISM Manager", "ISM Service Advisor", "Service Advisor"}
 )
@@ -462,15 +460,13 @@ def _is_ro_terminal_for_tech_write(ro_name: str) -> bool:
 	ro_row = frappe.db.get_value(
 		"Repair Order",
 		ro_name,
-		["status", "vehicle_released", "sales_invoice"],
+		["status", "sales_invoice"],
 		as_dict=True,
 	)
 	if not ro_row:
 		return False
 	status = (ro_row.get("status") or "").strip()
 	if status in TECH_WRITE_BLOCKED_RO_STATUSES:
-		return True
-	if cint(ro_row.get("vehicle_released") or 0) == 1:
 		return True
 	si_name = (ro_row.get("sales_invoice") or "").strip()
 	if si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1:
@@ -525,39 +521,6 @@ def schedule_entry_has_permission(doc: Any, ptype: str | None = None, user: str 
 	return bool(se_name and is_schedule_entry_assigned_to_user(se_name, target_user))
 
 
-def shop_board_thread_permission_query_conditions(user: str | None = None) -> str:
-	should_scope, emp = _get_scoped_employee_for_query(user)
-	if not should_scope:
-		return ""
-	if not emp:
-		return "1=0"
-	return (
-		"EXISTS (SELECT 1 FROM `tabRepair Order` _ro "
-		"WHERE _ro.`name` = `tabShop Board Thread`.`repair_order` "
-		f"AND {_ro_eligible_sql('_ro', emp)})"
-	)
-
-
-def shop_board_thread_has_permission(doc: Any, ptype: str | None = None, user: str | None = None) -> bool:
-	_ = ptype
-	target_user = _resolve_user(user)
-	if not target_user or target_user == "Guest":
-		return False
-	if is_manager_or_advisor(target_user) or not is_technician_scoped_user(target_user):
-		return True
-	if doc is None:
-		return True
-
-	if isinstance(doc, str):
-		ro_name = frappe.db.get_value("Shop Board Thread", doc, "repair_order") or parse_ro_from_thread_key(doc)
-	else:
-		ro_name = getattr(doc, "repair_order", None) or parse_ro_from_thread_key(
-			getattr(doc, "thread_key", None) or getattr(doc, "name", None)
-		)
-
-	return bool(ro_name and is_ro_visible_to_user(ro_name, target_user))
-
-
 def shop_board_event_permission_query_conditions(user: str | None = None) -> str:
 	should_scope, emp = _get_scoped_employee_for_query(user)
 	if not should_scope:
@@ -566,9 +529,7 @@ def shop_board_event_permission_query_conditions(user: str | None = None) -> str
 		return "1=0"
 	return (
 		"EXISTS (SELECT 1 FROM `tabRepair Order` _ro "
-		"WHERE (_ro.`name` = `tabShop Board Event`.`repair_order` "
-		"OR (IFNULL(`tabShop Board Event`.`repair_order`, '') = '' "
-		"AND CONCAT('RO:', _ro.`name`) = `tabShop Board Event`.`thread`)) "
+		"WHERE _ro.`name` = `tabShop Board Event`.`repair_order` "
 		f"AND {_ro_eligible_sql('_ro', emp)})"
 	)
 
@@ -584,16 +545,9 @@ def shop_board_event_has_permission(doc: Any, ptype: str | None = None, user: st
 		return True
 
 	if isinstance(doc, str):
-		ev = frappe.db.get_value("Shop Board Event", doc, ["repair_order", "thread"], as_dict=True)
-		ro_name = (
-			(ev.get("repair_order") or parse_ro_from_thread_key(ev.get("thread")))
-			if ev
-			else None
-		)
+		ro_name = frappe.db.get_value("Shop Board Event", doc, "repair_order")
 	else:
-		ro_name = getattr(doc, "repair_order", None) or parse_ro_from_thread_key(
-			getattr(doc, "thread", None)
-		)
+		ro_name = getattr(doc, "repair_order", None)
 
 	return bool(ro_name and is_ro_visible_to_user(ro_name, target_user))
 
@@ -645,8 +599,6 @@ _ACTION_ITEM_PERM_FIELDS: list[str] = [
 	"board_event",
 	"snoozed_until",
 	"action_payload_json",
-	"clearing_condition_type",
-	"clearing_condition_json",
 ]
 
 
@@ -656,8 +608,6 @@ def _has_manager_only_action_item_fields(
 	board_event: Any = None,
 	snoozed_until: Any = None,
 	action_payload_json: Any = None,
-	clearing_condition_type: Any = None,
-	clearing_condition_json: Any = None,
 ) -> bool:
 	clean_source = str(source or "").strip()
 	if clean_source and clean_source != "Manual":
@@ -668,27 +618,7 @@ def _has_manager_only_action_item_fields(
 		return True
 	if action_payload_json is not None and str(action_payload_json).strip():
 		return True
-	clean_clearing = str(clearing_condition_type or "").strip()
-	if clean_clearing and clean_clearing.lower() != "manual":
-		return True
-	if clearing_condition_json is not None and str(clearing_condition_json).strip():
-		return True
 	return False
-
-
-def _has_linked_action_card(doc_name: str | None) -> bool:
-	if not doc_name:
-		return False
-	if not frappe.db.exists("DocType", "Shop Board Event"):
-		return False
-	if not frappe.db.has_column("Shop Board Event", "action_item"):
-		return False
-	return bool(
-		frappe.db.exists(
-			"Shop Board Event",
-			{"payload_type": "ACTION_CARD", "action_item": doc_name},
-		)
-	)
 
 
 def _extract_action_item_perm_state(doc_or_row: Any) -> dict[str, Any]:
@@ -708,8 +638,6 @@ def _extract_action_item_perm_state(doc_or_row: Any) -> dict[str, Any]:
 		"board_event": getter("board_event"),
 		"snoozed_until": getter("snoozed_until"),
 		"action_payload_json": getter("action_payload_json"),
-		"clearing_condition_type": getter("clearing_condition_type"),
-		"clearing_condition_json": getter("clearing_condition_json"),
 	}
 
 
@@ -774,8 +702,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			board_event=state["board_event"],
 			snoozed_until=state["snoozed_until"],
 			action_payload_json=state["action_payload_json"],
-			clearing_condition_type=state["clearing_condition_type"],
-			clearing_condition_json=state["clearing_condition_json"],
 		):
 			return False
 		if reported_by and reported_by != target_user:
@@ -805,8 +731,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			board_event=candidate["board_event"],
 			snoozed_until=candidate["snoozed_until"],
 			action_payload_json=candidate["action_payload_json"],
-			clearing_condition_type=candidate["clearing_condition_type"],
-			clearing_condition_json=candidate["clearing_condition_json"],
 		):
 			return False
 		cand_reporter = candidate["reported_by"]
@@ -815,9 +739,6 @@ def shop_action_item_has_permission(doc: Any, ptype: str | None = None, user: st
 			return False
 		if not (cand_reporter == target_user or cand_owner == target_user):
 			return False
-
-	if _has_linked_action_card(doc_name):
-		return False
 
 	return True
 
@@ -845,6 +766,4 @@ __all__ = [
 	"shop_action_item_permission_query_conditions",
 	"shop_board_event_has_permission",
 	"shop_board_event_permission_query_conditions",
-	"shop_board_thread_has_permission",
-	"shop_board_thread_permission_query_conditions",
 ]

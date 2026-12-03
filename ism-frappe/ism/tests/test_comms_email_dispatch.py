@@ -133,12 +133,17 @@ class TestCommsEmailDispatch(ISMTestCase):
 		self.assertEqual(res_empty_body.error_code, "INVALID_BODY")
 
 	def test_per_recipient_hourly_rate_limit_and_retry_after(self) -> None:
-		settings = frappe.get_single("ISM Settings")
-		settings.transactional_email_rate_limit_per_hour = 3
-		settings.transactional_email_ip_rate_limit_per_hour = 20
-		settings.save(ignore_permissions=True)
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 3,
+					"transactional_email_ip_rate_limit_per_hour": 20,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			for idx in range(3):
 				res = dispatch_transactional_email(
 					recipient="LimitUser@Example.com" if idx % 2 == 0 else "limituser@example.com",
@@ -163,12 +168,17 @@ class TestCommsEmailDispatch(ISMTestCase):
 		self.assertLessEqual(blocked.retry_after_seconds, 3600)
 
 	def test_per_ip_hourly_rate_limit_across_distinct_recipients(self) -> None:
-		settings = frappe.get_single("ISM Settings")
-		settings.transactional_email_rate_limit_per_hour = 5
-		settings.transactional_email_ip_rate_limit_per_hour = 4
-		settings.save(ignore_permissions=True)
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 5,
+					"transactional_email_ip_rate_limit_per_hour": 4,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			for idx in range(4):
 				res = dispatch_transactional_email(
 					recipient=f"user{idx}@example.com",
@@ -199,12 +209,17 @@ class TestCommsEmailDispatch(ISMTestCase):
 		self.assertTrue(other_ip.success)
 
 	def test_ip_blocked_request_does_not_consume_recipient_quota(self) -> None:
-		settings = frappe.get_single("ISM Settings")
-		settings.transactional_email_rate_limit_per_hour = 1
-		settings.transactional_email_ip_rate_limit_per_hour = 1
-		settings.save(ignore_permissions=True)
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 1,
+					"transactional_email_ip_rate_limit_per_hour": 1,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			res0 = dispatch_transactional_email(
 				recipient="user0@example.com",
 				subject="Hello",
@@ -233,12 +248,17 @@ class TestCommsEmailDispatch(ISMTestCase):
 		self.assertEqual(mock_sendmail.call_count, 2)
 
 	def test_bypass_rate_limit_allows_staff_emails(self) -> None:
-		settings = frappe.get_single("ISM Settings")
-		settings.transactional_email_rate_limit_per_hour = 1
-		settings.transactional_email_ip_rate_limit_per_hour = 1
-		settings.save(ignore_permissions=True)
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 1,
+					"transactional_email_ip_rate_limit_per_hour": 1,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			res1 = dispatch_transactional_email(
 				recipient="staff-target@example.com",
 				subject="First",

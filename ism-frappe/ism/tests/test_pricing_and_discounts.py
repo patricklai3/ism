@@ -35,16 +35,21 @@ class TestPricingAndDiscounts(ISMTestCase):
 			is_stock_item=0,
 			standard_rate=95.0,
 		)
-		if not frappe.db.exists("Equipment Tag", "Lift"):
-			lift_tag = frappe.get_doc({"doctype": "Equipment Tag", "tag_name": "Lift"}).insert(ignore_permissions=True)
-			self.track(lift_tag)
+		if not frappe.db.exists("Shop Capability", "Lift"):
+			lift_cap = frappe.get_doc({
+				"doctype": "Shop Capability",
+				"capability_name": "Lift",
+				"applies_to": "Bay",
+				"is_active": 1,
+			}).insert(ignore_permissions=True)
+			self.track(lift_cap)
 		pkg = frappe.get_doc({
 			"doctype": "Service Package",
 			"package_name": f"{TEST_PREFIX}Auto Expand Brake Pkg",
 			"correction_code": "33-01-02-00",
 			"standard_labor_hours": 2.5,
 			"hourly_rate": 150.0,
-			"equipment_tags": [{"equipment_tag": "Lift"}],
+			"required_capabilities_json": json.dumps(["Lift"]),
 			"items": [{"item_code": part.name, "qty": 2, "rate": 95.0}],
 		}).insert(ignore_permissions=True)
 		self.track(pkg)
@@ -60,8 +65,8 @@ class TestPricingAndDiscounts(ISMTestCase):
 		self.assertEqual(flt(srv.labor_hours), 2.5)
 		self.assertEqual(flt(srv.labor_rate), 150.0)
 		self.assertEqual(flt(srv.labor_amount), 375.0)
-		self.assertEqual(srv.required_equipment_tags, "Lift")
-		self.assertEqual(ro.required_equipment_tags, "Lift")
+		self.assertEqual(json.loads(srv.required_capabilities_json), ["Lift"])
+		self.assertEqual(json.loads(ro.required_capabilities_json), ["Lift"])
 
 		parts_data = json.loads(srv.parts)
 		self.assertEqual(len(parts_data), 1)
@@ -307,7 +312,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 
 		self.assertEqual(flt(ro.services[0].total_amount), 150.0)
 		self.assertEqual(flt(ro.services[1].total_amount), 0.0)
-		self.assertEqual(flt(ro.net_total), 150.0)
+		self.assertEqual(flt(ro.grand_total), 150.0)
 
 		# Negative row discount should be rejected
 		ro.services[0].discount_amount = -10.0
@@ -344,7 +349,6 @@ class TestPricingAndDiscounts(ISMTestCase):
 			self.track(ro)
 
 			self.assertEqual(flt(ro.shop_supplies_amount), 20.0)
-			self.assertEqual(flt(ro.net_total), 210.0)
 			self.assertEqual(flt(ro.grand_total), 210.0)
 			self.assertEqual(flt(ro.outstanding_amount), 110.0)
 
@@ -361,12 +365,11 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro2.insert(ignore_permissions=True)
 			self.track(ro2)
 			self.assertEqual(flt(ro2.shop_supplies_amount), 30.0)
-			self.assertEqual(flt(ro2.net_total), 530.0)
+			self.assertEqual(flt(ro2.grand_total), 530.0)
 
-			# 3. Order discount exceeding subtotal + fees clamps net_total, grand_total, outstanding to 0
+			# 3. Order discount exceeding subtotal + fees clamps grand_total and outstanding to 0
 			ro2.discount_amount = 1000.0
 			ro2.validate()
-			self.assertEqual(flt(ro2.net_total), 0.0)
 			self.assertEqual(flt(ro2.grand_total), 0.0)
 			self.assertEqual(flt(ro2.outstanding_amount), 0.0)
 
@@ -379,7 +382,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro3.insert(ignore_permissions=True)
 			self.track(ro3)
 			self.assertEqual(flt(ro3.shop_supplies_amount), 50.0)
-			self.assertEqual(flt(ro3.net_total), 550.0)
+			self.assertEqual(flt(ro3.grand_total), 550.0)
 
 		# 5. Disabled shop_supplies_percentage preserves manual ro.shop_supplies_amount
 		disabled_settings = SimpleNamespace(shop_supplies_percentage=0.0, shop_supplies_cap=0.0)
@@ -391,7 +394,7 @@ class TestPricingAndDiscounts(ISMTestCase):
 			ro4.environmental_fee_amount = 7.0
 			ro4.validate()
 			self.assertEqual(flt(ro4.shop_supplies_amount), 18.0)
-			self.assertEqual(flt(ro4.net_total), 125.0)
+			self.assertEqual(flt(ro4.grand_total), 125.0)
 
 			# Negative fees / order discount rejected
 			ro4.environmental_fee_amount = -5.0

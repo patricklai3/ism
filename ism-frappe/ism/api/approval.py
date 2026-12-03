@@ -12,6 +12,7 @@ from frappe.utils import cint, escape_html, flt, get_datetime, get_url, now_date
 
 from ism.api.sms import dispatch_sms, get_sms_unconfigured_reason
 from ism.comms.email_dispatch import dispatch_transactional_email
+from ism.ism.doctype.repair_order.authorization import get_latest_authorization_meta
 from ism.portal.auth import assert_ro_mutating_unlocked
 from ism.portal.events import emit_portal_quote_approved_event
 
@@ -179,11 +180,12 @@ def get_public_quote_approval(token: str) -> dict:
 		}
 
 	services = getattr(doc, "services", [])
+	auth_meta = get_latest_authorization_meta(doc)
 	has_pending = any(s.status in ("Draft", "Estimating", "Pending Approval") for s in services)
 	already_submitted = bool(
 		not has_pending
 		and doc.approval_status in ("Approved", "Partially Approved", "Declined")
-		and (doc.signature_image or doc.authorized_at)
+		and (auth_meta.get("signature_image") or auth_meta.get("authorized_at"))
 	)
 
 	services_list = _serialize_portal_services(services)
@@ -209,14 +211,14 @@ def get_public_quote_approval(token: str) -> dict:
 		"vehicle": _get_vehicle_payload(doc.vehicle),
 		"company": _get_company_payload(doc.company),
 		"services": services_list,
-		"net_total": flt(doc.net_total),
+		"net_total": flt(doc.grand_total),
 		"grand_total": flt(doc.grand_total),
 		"cost_tolerance_percentage": flt(getattr(settings, "cost_tolerance_percentage", 0.0)),
 		"cost_tolerance_flat_amount": flt(getattr(settings, "cost_tolerance_flat_amount", 0.0)),
 		"disclaimer_text": disclaimer,
-		"authorized_by": doc.authorized_by,
-		"authorized_at": doc.authorized_at,
-		"audit_hash": getattr(doc, "audit_hash", None),
+		"authorized_by": auth_meta.get("authorized_by"),
+		"authorized_at": auth_meta.get("authorized_at"),
+		"audit_hash": auth_meta.get("audit_hash"),
 		"approval_logs": _serialize_approval_logs(doc),
 	}
 
@@ -276,11 +278,12 @@ def authorize_ro_for_portal(
 	assert_ro_mutating_unlocked(getattr(ro_doc, "status", None))
 
 	services = getattr(ro_doc, "services", [])
+	auth_meta = get_latest_authorization_meta(ro_doc)
 	has_pending = any(s.status in ("Draft", "Estimating", "Pending Approval") for s in services)
 	if (
 		not has_pending
 		and ro_doc.approval_status in ("Approved", "Partially Approved", "Declined")
-		and (ro_doc.signature_image or ro_doc.authorized_at)
+		and (auth_meta.get("signature_image") or auth_meta.get("authorized_at"))
 	):
 		frappe.throw(_("This repair estimate has already been authorized."))
 
@@ -293,7 +296,7 @@ def authorize_ro_for_portal(
 	prev_portal_flag = getattr(frappe.flags, "_ism_public_approval_portal", False)
 	frappe.flags._ism_public_approval_portal = True
 	try:
-		ro_doc.authorize_jobs(
+		auth_res = ro_doc.authorize_jobs(
 			approvals=normalized_approvals,
 			channel="Remote Web Link",
 			signer_name=signer_name.strip(),
@@ -305,12 +308,14 @@ def authorize_ro_for_portal(
 		frappe.flags._ism_public_approval_portal = prev_portal_flag
 
 	_notify_shop_floor_approval(ro_doc, normalized_approvals, signer_name)
+	latest_meta = get_latest_authorization_meta(ro_doc)
+	audit_hash = (auth_res.get("audit_hash") if isinstance(auth_res, dict) else None) or latest_meta.get("audit_hash")
 
 	return {
 		"success": True,
 		"approval_status": ro_doc.approval_status,
 		"order_status": ro_doc.status,
-		"audit_hash": getattr(ro_doc, "audit_hash", None),
+		"audit_hash": audit_hash,
 		"pin_prompt_required": False,
 		"message": _("Thank you! Your authorization has been recorded."),
 	}
@@ -342,18 +347,6 @@ def _fetch_locked_ro_child_tables(ro_name: str, locked_services: list[dict]) -> 
 		(ro_name,),
 		as_dict=True,
 	)
-	locked_schedule_entries = frappe.db.sql(
-		"""
-		SELECT *
-		FROM `tabRepair Order Schedule Entry`
-		WHERE parent = %s
-		AND parenttype = 'Repair Order'
-		ORDER BY idx ASC
-		LOCK IN SHARE MODE
-		""",
-		(ro_name,),
-		as_dict=True,
-	)
 	locked_time_logs = frappe.db.sql(
 		"""
 		SELECT *
@@ -370,7 +363,6 @@ def _fetch_locked_ro_child_tables(ro_name: str, locked_services: list[dict]) -> 
 		"services": locked_services,
 		"approval_logs": locked_approval_logs,
 		"inspection_items": locked_inspection_items,
-		"schedule_entries": locked_schedule_entries,
 		"time_logs": locked_time_logs,
 	}
 
@@ -452,15 +444,19 @@ def submit_customer_approval(
 		(ro_name,),
 		as_dict=True,
 	)
+	locked_child_tables = _fetch_locked_ro_child_tables(ro_name, locked_services)
+	locked_logs = locked_child_tables.get("approval_logs") or []
+	has_prior_log = any(
+		log.get("signature_image") or log.get("approval_datetime")
+		for log in locked_logs
+	)
 	has_pending = any(s.get("status") in ("Draft", "Estimating", "Pending Approval") for s in locked_services)
 	if (
 		not has_pending
 		and locked_ro.get("approval_status") in ("Approved", "Partially Approved", "Declined")
-		and (locked_ro.get("signature_image") or locked_ro.get("authorized_at"))
+		and has_prior_log
 	):
 		frappe.throw(_("This repair estimate has already been authorized."))
-
-	locked_child_tables = _fetch_locked_ro_child_tables(ro_name, locked_services)
 
 	doc = frappe.get_doc("Repair Order", ro_name)
 	_sync_ro_doc_from_current_read(doc, locked_ro, locked_child_tables)
@@ -772,7 +768,7 @@ def _serialize_portal_services(services: list) -> list[dict]:
 
 def _serialize_approval_logs(doc) -> list[dict]:
 	"""Return structured audit trail rows for the portal confirmation and history views."""
-	logs = [
+	return [
 		{
 			"approval_datetime": str(log.approval_datetime),
 			"signer_name": log.signer_name,
@@ -784,23 +780,6 @@ def _serialize_approval_logs(doc) -> list[dict]:
 		}
 		for log in getattr(doc, "approval_logs", [])
 	]
-	if not logs and doc.authorized_at and doc.authorized_by:
-		services = getattr(doc, "services", [])
-		prior_approved = [s for s in services if s.status == "Approved"]
-		prior_declined = [s for s in services if s.status == "Declined"]
-		logs.append({
-			"approval_datetime": str(doc.authorized_at),
-			"signer_name": doc.authorized_by,
-			"channel": "Remote Web Link",
-			"authorized_amount": flt(sum(flt(s.total_amount) for s in prior_approved), 2),
-			"approved_services": ", ".join(
-				f"{s.service_title} (${flt(s.total_amount):,.2f})" for s in prior_approved
-			)
-			or _("None"),
-			"declined_services": ", ".join(s.service_title for s in prior_declined) or _("None"),
-			"audit_hash": getattr(doc, "audit_hash", None),
-		})
-	return logs
 
 
 def _normalize_approvals_payload(approvals: dict | list | str) -> dict[str, str]:

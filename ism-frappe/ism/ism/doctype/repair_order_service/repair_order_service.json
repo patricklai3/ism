@@ -31,14 +31,13 @@
   "authorized_at",
   "completed_at",
   "completed_by",
-  "actual_duration_hours",
   "col_break_notes",
   "is_supplement",
-  "required_equipment_tags",
-  "required_skill",
-  "difficulty_level",
+  "required_capabilities_json",
   "is_comeback",
   "original_technician",
+  "safety_hazard",
+  "deferred_status",
   "tesla_manual_url",
   "advisor_notes"
  ],
@@ -229,14 +228,6 @@
    "read_only": 1
   },
   {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "actual_duration_hours",
-   "fieldtype": "Float",
-   "label": "Actual Duration (Hours)",
-   "read_only": 1
-  },
-  {
    "fieldname": "col_break_notes",
    "fieldtype": "Column Break"
   },
@@ -249,9 +240,9 @@
   },
   {
    "allow_on_submit": 1,
-   "fieldname": "required_equipment_tags",
-   "fieldtype": "Data",
-   "label": "Required Equipment Tags"
+   "fieldname": "required_capabilities_json",
+   "fieldtype": "JSON",
+   "label": "Required Capabilities (JSON)"
   },
   {
    "allow_on_submit": 1,
@@ -285,21 +276,6 @@
   },
   {
    "allow_on_submit": 1,
-   "fieldname": "required_skill",
-   "fieldtype": "Link",
-   "label": "Required Skill",
-   "options": "Technician Skill"
-  },
-  {
-   "allow_on_submit": 1,
-   "default": "1",
-   "description": "1=Routine, 2=Standard, 3=Complex",
-   "fieldname": "difficulty_level",
-   "fieldtype": "Int",
-   "label": "Difficulty Level"
-  },
-  {
-   "allow_on_submit": 1,
    "default": "0",
    "fieldname": "is_comeback",
    "fieldtype": "Check",
@@ -311,11 +287,26 @@
    "fieldtype": "Link",
    "label": "Original Technician",
    "options": "Employee"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "safety_hazard",
+   "fieldtype": "Check",
+   "label": "Safety Hazard"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "deferred_status",
+   "fieldtype": "Select",
+   "label": "Deferred Status",
+   "options": "\nOpen\nScheduled\nCompleted\nDismissed",
+   "search_index": 1
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-11-25 00:00:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "Repair Order Service",

@@ -752,9 +752,12 @@ class TestCli(unittest.TestCase):
 			"09:50:00",
 			"--include-past",
 		])
-		self.assertEqual(cli._flatten_csv_items(s_args.tags), ["Lift"])
+		self.assertEqual(cli._flatten_csv_items(s_args.capabilities), ["Lift"])
 		self.assertEqual(s_args.min_time, "09:50:00")
 		self.assertTrue(s_args.include_past)
+
+		s_cap_args = parser.parse_args(["slots", "--capabilities", "Alignment,High Voltage"])
+		self.assertEqual(cli._flatten_csv_items(s_cap_args.capabilities), ["Alignment", "High Voltage"])
 
 		b_args = parser.parse_args([
 			"book",
@@ -801,8 +804,63 @@ class TestCli(unittest.TestCase):
 			code = cli.main(["--json", "slots", "--duration", "30", "--tags", "Lift,Alignment Rack", "--min-time", "10:00:00"])
 		self.assertEqual(code, 0)
 		sent = json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
-		self.assertEqual(sent["equipment_tags"], ["Lift", "Alignment Rack"])
+		self.assertEqual(sent["required_capabilities"], ["Lift", "Alignment Rack"])
 		self.assertEqual(sent["min_start_time"], "10:00:00")
+
+		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True, "data": {}}})) as mock_open, \
+			patch("sys.stdout", new_callable=io.StringIO):
+			code = cli.main([
+				"--json",
+				"record-capability",
+				"--resource-type",
+				"technician",
+				"--resource",
+				"EMP-001",
+				"--capability",
+				"High Voltage",
+			])
+		self.assertEqual(code, 0)
+		self.assertIn("ism.api.agent.record_capability", mock_open.call_args[0][0].full_url)
+		sent_cap = json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
+		self.assertEqual(sent_cap["resource_type"], "technician")
+		self.assertEqual(sent_cap["resource_name"], "EMP-001")
+		self.assertEqual(sent_cap["capability"], "High Voltage")
+
+		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True, "data": {}}})) as mock_open, \
+			patch("sys.stdout", new_callable=io.StringIO):
+			code = cli.main([
+				"--json",
+				"book",
+				"--repair-order",
+				"RO-1",
+				"--date",
+				"2026-11-13",
+				"--time",
+				"10:00:00",
+				"--bay",
+				"Bay 1",
+				"--tech",
+				"EMP-001",
+				"--learn-capabilities",
+			])
+		self.assertEqual(code, 0)
+		sent_book = json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
+		self.assertTrue(sent_book["learn_capabilities"])
+
+		with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"message": {"success": True, "data": {}}})) as mock_open, \
+			patch("sys.stdout", new_callable=io.StringIO):
+			code = cli.main([
+				"--json",
+				"reschedule",
+				"--schedule-entry",
+				"SE-1",
+				"--tech",
+				"EMP-001",
+				"--learn-capabilities",
+			])
+		self.assertEqual(code, 0)
+		sent_resched = json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
+		self.assertTrue(sent_resched["learn_capabilities"])
 
 		with patch("tools.cli.run_diagnostics", return_value=True) as mock_diag:
 			self.assertEqual(cli.main(["verify-connection"]), 0)

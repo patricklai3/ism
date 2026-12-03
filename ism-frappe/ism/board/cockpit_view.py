@@ -169,31 +169,32 @@ def _metric_title(metric_key: str) -> str:
 	return metric_key.replace("_", " ").title()
 
 
-def _load_shop_board_threads_map() -> dict[str, dict[str, Any]]:
-	"""Defensively load active-RO Shop Board Thread summaries; returns {} if DocType/table is absent."""
+def _load_shop_board_threads_map(ro_names: list[str] | None = None) -> dict[str, dict[str, Any]]:
+	"""Defensively derive active-RO board projection summaries; returns {} if tables are absent."""
 	try:
-		if not getattr(frappe, "db", None) or not frappe.db.table_exists("Shop Board Thread"):
+		if not getattr(frappe, "db", None) or not frappe.db.table_exists("Repair Order"):
 			return {}
-		rows = frappe.get_all(
-			"Shop Board Thread",
-			filters={"thread_type": "REPAIR_ORDER"},
-			fields=[
-				"thread_key",
-				"thread_type",
-				"title",
-				"repair_order",
-				"board_status",
-				"blocked_reason",
-				"blocked_since",
-				"open_action_count",
-				"last_event_at",
-				"last_event_preview",
-			],
-			limit_page_length=500,
-		)
+		from ism.board.contracts import CLOSED_RO_STATUSES
+		from ism.board.projections import compute_thread_projections_for_ros
+
+		if ro_names is None:
+			target_ros = frappe.get_all(
+				"Repair Order",
+				filters={"status": ["not in", list(CLOSED_RO_STATUSES)]},
+				pluck="name",
+				order_by="modified desc",
+				limit_page_length=500,
+			)
+		else:
+			target_ros = list(dict.fromkeys(str(r).strip() for r in ro_names if r and str(r).strip()))
+
+		if not target_ros:
+			return {}
+
+		proj_map = compute_thread_projections_for_ros(target_ros)
 	except Exception:
 		return {}
-	return {str(r["thread_key"]): r for r in rows if r.get("thread_key")}
+	return {str(p["thread_key"]): p for p in proj_map.values() if p.get("thread_key")}
 
 
 def _thread_enrichment_for_key(
@@ -203,6 +204,7 @@ def _thread_enrichment_for_key(
 	if not thread_key:
 		return {
 			"thread_key": None,
+			"thread_id": None,
 			"board_url": None,
 			"board_status": None,
 			"open_action_count": 0,
@@ -211,6 +213,7 @@ def _thread_enrichment_for_key(
 	ro_name = thread_key[3:] if thread_key.startswith("RO:") else thread_key
 	return {
 		"thread_key": thread_key,
+		"thread_id": thread_key,
 		"board_url": f"/tech?ro={ro_name}&view=board",
 		"board_status": info.get("board_status"),
 		"open_action_count": int(info.get("open_action_count") or 0),
@@ -232,8 +235,6 @@ def build_cockpit_view(
 	urls = dict(snapshot_envelope.get("urls")) if isinstance(snapshot_envelope.get("urls"), dict) else {}
 	urls.setdefault("tech", "/tech")
 	urls.setdefault("cockpit", "/cockpit")
-
-	resolved_threads = _load_shop_board_threads_map() if thread_map is None else thread_map
 
 	target_date = str(data.get("date") or "")
 	next_open_date = str(data.get("next_open_date") or "")
@@ -261,6 +262,18 @@ def build_cockpit_view(
 	active_ros = data.get("active_repair_orders") if isinstance(data.get("active_repair_orders"), list) else []
 	health_snapshots = data.get("health_snapshots") if isinstance(data.get("health_snapshots"), dict) else {}
 	tech_profiles = data.get("technician_profiles") if isinstance(data.get("technician_profiles"), dict) else {}
+
+	if thread_map is None:
+		cockpit_ro_names: list[str] = []
+		for _ro in active_ros:
+			if isinstance(_ro, dict) and _ro.get("name"):
+				cockpit_ro_names.append(str(_ro["name"]))
+		for _se in schedule_entries:
+			if isinstance(_se, dict) and _se.get("repair_order"):
+				cockpit_ro_names.append(str(_se["repair_order"]))
+		resolved_threads = _load_shop_board_threads_map(cockpit_ro_names)
+	else:
+		resolved_threads = thread_map
 
 	# Batch-load vehicle display info for all active ROs and schedule entries in a single DB query
 	_all_vehicle_names: list[str] = []
@@ -315,26 +328,20 @@ def build_cockpit_view(
 		ro_id = str(raw_entry.get("repair_order") or "").strip()
 		if ro_id and ro_id in ro_vehicle_info_map:
 			return ro_vehicle_info_map[ro_id]
-		if any(
-			raw_entry.get(k)
-			for k in (
-				"provisional_vehicle_year",
-				"provisional_vehicle_model",
-				"provisional_vehicle_color",
-				"provisional_license_plate",
-				"provisional_vehicle_info",
-			)
-		):
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+		pv = parse_provisional_vehicle(raw_entry)
+		if any(pv.get(k) for k in ("year", "model", "color", "license_plate", "vin_or_plate", "info")):
 			return build_vehicle_display_dict(
 				{
-					"model_year": raw_entry.get("provisional_vehicle_year"),
-					"model": raw_entry.get("provisional_vehicle_model"),
-					"color": raw_entry.get("provisional_vehicle_color"),
-					"license_plate": raw_entry.get("provisional_license_plate"),
-					"vin": raw_entry.get("provisional_vin_or_plate"),
-					"display_title": raw_entry.get("provisional_vehicle_info"),
+					"model_year": pv.get("year"),
+					"model": pv.get("model"),
+					"color": pv.get("color"),
+					"license_plate": pv.get("license_plate"),
+					"vin": pv.get("vin_or_plate"),
+					"display_title": pv.get("info"),
 				},
-				fallback=raw_entry.get("provisional_vehicle_info") or v_name or raw_entry.get("customer") or "",
+				fallback=pv.get("info") or v_name or raw_entry.get("customer") or "",
 			)
 		return build_vehicle_display_dict(
 			{"name": v_name, "vin": v_name} if v_name else None,
@@ -390,7 +397,7 @@ def build_cockpit_view(
 		if ro_status == "Work Completed":
 			raw_out = ro.get("outstanding_amount")
 			balance = float(raw_out) if raw_out is not None else float(ro.get("grand_total") or 0.0)
-			released = int(ro.get("vehicle_released") or 0)
+			released = 1 if ro_status == "Closed / Released" else 0
 			if balance > 0.01 or not released:
 				unbilled_wip_ros.append(ro)
 
@@ -498,10 +505,10 @@ def build_cockpit_view(
 	free_tech_hours = round(max(0.0, (total_tech_cap_min - tech_busy_total) / 60.0), 1)
 	effective_bookable_hours = round(min(free_bay_hours, free_tech_hours), 1)
 
-	# Tag utilization breakdown
+	# Capability utilization breakdown
 	tag_stats: dict[str, dict[str, Any]] = {}
 	for tag_name in ("Alignment Rack", "HV Diagnostic", "Lift"):
-		tagged_bays = [b for b in bays if tag_name in (b.get("equipment_tags") or [])]
+		tagged_bays = [b for b in bays if tag_name in (b.get("capabilities") or [])]
 		if not tagged_bays:
 			continue
 		t_cap = len(tagged_bays) * window_net_min
@@ -604,7 +611,8 @@ def build_cockpit_view(
 		bay_lanes.append({
 			"id": b_id,
 			"label": str(b.get("bay_name") or b_id),
-			"tags": list(b.get("equipment_tags") or []),
+			"tags": list(b.get("capabilities") or []),
+			"capabilities": list(b.get("capabilities") or []),
 			"utilization_pct": round(min(100.0, (b_busy / full_day_net_min) * 100.0), 1),
 			"desk_url": str(b.get("desk_url") or ""),
 			"blocks": [
@@ -620,17 +628,13 @@ def build_cockpit_view(
 		t_id = str(t.get("employee") or "")
 		t_entries = [p for p in parsed_today_entries if p["tech"] == t_id and p["status"] not in ("Cancelled", "No Show")]
 		p_row = tech_profiles.get(t_id) if isinstance(tech_profiles.get(t_id), dict) else {}
-		tier = int(t.get("assignment_tier") or p_row.get("assignment_tier") or 1)
-		if tier < 1:
-			tier = 1
-		tier_label = "Workhorse" if tier == 1 else ("Buffer" if tier == 2 else "Reserve")
+		tech_caps = list(t.get("capabilities") or p_row.get("capabilities") or [])
 		tech_lanes.append({
 			"id": t_id,
 			"label": str(t.get("employee_name") or t_id),
 			"on_leave": bool(t.get("on_leave")),
 			"utilization_pct": round(float(t.get("utilization_pct") or t.get("utilization_percent") or 0.0), 1),
-			"assignment_tier": tier,
-			"tier_label": tier_label,
+			"capabilities": tech_caps,
 			"blocks": [_build_block(p, str(p["bay"] or "No Bay")) for p in t_entries],
 		})
 

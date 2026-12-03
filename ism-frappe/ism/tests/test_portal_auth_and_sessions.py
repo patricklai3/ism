@@ -48,21 +48,8 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		"sms_gateway_provider",
 		"sms_default_country_code",
 		"sms_enforce_opt_out",
-		"otp_code_length",
-		"otp_ttl_seconds",
-		"otp_resend_cooldown_seconds",
-		"otp_max_verify_attempts",
-		"otp_lockout_seconds",
-		"otp_phone_rate_limit_per_hour",
-		"otp_ip_rate_limit_per_hour",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"enable_customer_portal",
-		"portal_brand_name",
-		"portal_support_phone",
 		"portal_pickup_hours_text",
-		"portal_booking_token_ttl_days",
 	)
 
 	def _save_settings(self, updates: dict) -> None:
@@ -92,18 +79,7 @@ class TestPortalAuthAndSessions(ISMTestCase):
 			"sms_gateway_provider": "Mock (Deterministic Test)",
 			"sms_default_country_code": "+1",
 			"sms_enforce_opt_out": 1,
-			"otp_code_length": 6,
-			"otp_ttl_seconds": 300,
-			"otp_resend_cooldown_seconds": 60,
-			"otp_max_verify_attempts": 5,
-			"otp_lockout_seconds": 900,
-			"otp_phone_rate_limit_per_hour": 5,
-			"otp_ip_rate_limit_per_hour": 20,
-			"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-			"portal_session_cookie_samesite": "Lax",
-			"portal_session_secure_cookie": 1,
 			"enable_customer_portal": 1,
-			"portal_booking_token_ttl_days": 30,
 		})
 
 		clear_portal_auth_rate_limits()
@@ -138,8 +114,6 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		return name
 
 	def _track_otp_artifacts(self, phone_e164: str) -> None:
-		for name in frappe.get_all("Portal OTP Challenge", filters={"phone_e164": phone_e164}, pluck="name"):
-			self.track("Portal OTP Challenge", name)
 		for name in frappe.get_all("SMS Audit Log", filters={"phone_e164": phone_e164}, pluck="name"):
 			self.track("SMS Audit Log", name)
 
@@ -178,25 +152,43 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		ro = self.create_test_repair_order(customer=customer.name, vehicle=vehicle.name)
 
 		self._save_settings({
-			"portal_brand_name": "ISM Service Hub",
-			"portal_support_phone": "(416) 555-0100",
 			"portal_pickup_hours_text": "Mon-Fri 8:00 AM - 6:00 PM",
 		})
 
-		frappe.set_user("Guest")
-		branding = get_public_portal_branding()
+		default_company = (
+			frappe.defaults.get_global_default("company")
+			or frappe.db.get_single_value("Global Defaults", "default_company")
+			or frappe.db.get_value("Company", {}, "name")
+		)
+		orig_phone = frappe.db.get_value("Company", default_company, "phone_no") if default_company else None
+		expected_company_name = (
+			(frappe.db.get_value("Company", default_company, "company_name") or default_company)
+			if default_company
+			else "ISM Auto Service"
+		)
+		try:
+			if default_company:
+				frappe.db.set_value("Company", default_company, "phone_no", "(416) 555-0100", update_modified=False)
 
-		self.assertTrue(branding["portal_enabled"])
-		self.assertEqual(branding["company_name"], "ISM Service Hub")
-		self.assertEqual(branding["support_phone"], "(416) 555-0100")
-		self.assertEqual(branding["pickup_hours_text"], "Mon-Fri 8:00 AM - 6:00 PM")
-		self.assertEqual(branding["otp_code_length"], 6)
-		self.assertEqual(branding["otp_resend_cooldown_seconds"], 60)
-		self.assertEqual(find_forbidden_portal_keys(branding), [])
+			frappe.set_user("Guest")
+			branding = get_public_portal_branding()
 
-		serialized = str(branding)
-		for pii_marker in ("Secret PII Customer", "+14165550111", "PII999", vehicle.vin, ro.name):
-			self.assertNotIn(pii_marker, serialized)
+			self.assertTrue(branding["portal_enabled"])
+			self.assertEqual(branding["company_name"], expected_company_name)
+			if default_company:
+				self.assertEqual(branding["support_phone"], "(416) 555-0100")
+			self.assertEqual(branding["pickup_hours_text"], "Mon-Fri 8:00 AM - 6:00 PM")
+			self.assertEqual(branding["otp_code_length"], 6)
+			self.assertEqual(branding["otp_resend_cooldown_seconds"], 60)
+			self.assertEqual(find_forbidden_portal_keys(branding), [])
+
+			serialized = str(branding)
+			for pii_marker in ("Secret PII Customer", "+14165550111", "PII999", vehicle.vin, ro.name):
+				self.assertNotIn(pii_marker, serialized)
+		finally:
+			frappe.set_user("Administrator")
+			if default_company:
+				frappe.db.set_value("Company", default_company, "phone_no", orig_phone, update_modified=False)
 
 	def test_path1_ro_approval_token_exchange_zero_otp_and_rejections(self):
 		customer = self.create_test_customer(mobile_no="(416) 555-0121")
@@ -236,7 +228,7 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		# Zero OTP prompt / zero SMS dispatched
 		self.assertEqual(get_mock_sms_outbox(), [])
 		self.assertEqual(
-			frappe.db.count("Portal OTP Challenge", {"phone_e164": "+14165550121"}),
+			frappe.db.count("SMS Audit Log", {"phone_e164": "+14165550121"}),
 			0,
 		)
 
@@ -472,7 +464,9 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		self.addCleanup(self._track_otp_artifacts, known_phone)
 
 		# Lower IP hourly limit to 2 to verify unknown + known share the exact same IP bucket
-		self._save_settings({"otp_ip_rate_limit_per_hour": 2})
+		conf_patcher = patch.dict(frappe.conf, {"otp_ip_rate_limit_per_hour": 2}, clear=False)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 
 		frappe.set_user("Guest")
 
@@ -485,7 +479,6 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		self.assertEqual(unknown_res["expires_in_seconds"], 300)
 		self.assertEqual(unknown_res["resend_available_in_seconds"], 60)
 		self.assertEqual(get_mock_sms_outbox(), [])
-		self.assertEqual(frappe.db.count("Portal OTP Challenge", {"phone_e164": unknown_phone}), 0)
 		self.assertEqual(frappe.db.count("SMS Audit Log", {"phone_e164": unknown_phone}), 0)
 
 		# Immediate resend for unknown phone hits identical cooldown bucket
@@ -867,7 +860,11 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		self.create_test_customer(mobile_no=known_phone)
 		self.addCleanup(self._track_otp_artifacts, known_phone)
 
-		self._save_settings({"otp_max_verify_attempts": 2, "otp_lockout_seconds": 600})
+		conf_patcher = patch.dict(
+			frappe.conf, {"otp_max_verify_attempts": 2, "otp_lockout_seconds": 600}, clear=False
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 		frappe.set_user("Guest")
 
 		known_req = request_portal_login_otp(known_phone, client_ip="198.51.100.95")
@@ -951,7 +948,13 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		from ism.portal.auth import _PORTAL_NOOP_OTP_PREFIX
 
 		unknown_phone = "+14165550199"
-		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 5, "otp_lockout_seconds": 600})
+		conf_patcher = patch.dict(
+			frappe.conf,
+			{"otp_ttl_seconds": 300, "otp_max_verify_attempts": 5, "otp_lockout_seconds": 600},
+			clear=False,
+		)
+		conf_patcher.start()
+		self.addCleanup(conf_patcher.stop)
 		frappe.set_user("Guest")
 
 		t0 = now_datetime()
@@ -1010,26 +1013,30 @@ class TestPortalAuthAndSessions(ISMTestCase):
 
 		# Locked noop marker still returns LOCKED_OUT even after expires_at (parity with comms/otp.py)
 		locked_phone = "+14165550193"
-		self._save_settings({"otp_ttl_seconds": 300, "otp_max_verify_attempts": 1, "otp_lockout_seconds": 600})
-		with patch("ism.portal.auth.now_datetime", return_value=t0):
-			req_lock = request_portal_login_otp(locked_phone, client_ip="198.51.100.93")
-			v_lock = verify_portal_login_otp(
-				req_lock["challenge_id"],
-				"000001",
-				raw_phone=locked_phone,
-				client_ip="198.51.100.93",
-				set_response_cookie=False,
-			)
-		self.assertEqual(v_lock["error_code"], "LOCKED_OUT")
-		with patch("ism.portal.auth.now_datetime", return_value=t_expired):
-			v_lock_after_exp = verify_portal_login_otp(
-				req_lock["challenge_id"],
-				"000002",
-				raw_phone=locked_phone,
-				client_ip="198.51.100.93",
-				set_response_cookie=False,
-			)
-		self.assertEqual(v_lock_after_exp["error_code"], "LOCKED_OUT")
+		with patch.dict(
+			frappe.conf,
+			{"otp_ttl_seconds": 300, "otp_max_verify_attempts": 1, "otp_lockout_seconds": 600},
+			clear=False,
+		):
+			with patch("ism.portal.auth.now_datetime", return_value=t0):
+				req_lock = request_portal_login_otp(locked_phone, client_ip="198.51.100.93")
+				v_lock = verify_portal_login_otp(
+					req_lock["challenge_id"],
+					"000001",
+					raw_phone=locked_phone,
+					client_ip="198.51.100.93",
+					set_response_cookie=False,
+				)
+			self.assertEqual(v_lock["error_code"], "LOCKED_OUT")
+			with patch("ism.portal.auth.now_datetime", return_value=t_expired):
+				v_lock_after_exp = verify_portal_login_otp(
+					req_lock["challenge_id"],
+					"000002",
+					raw_phone=locked_phone,
+					client_ip="198.51.100.93",
+					set_response_cookie=False,
+				)
+			self.assertEqual(v_lock_after_exp["error_code"], "LOCKED_OUT")
 
 	def test_portal_mutating_endpoints_enforce_origin_and_hmac_csrf_guard(self):
 		"""CH-492: Guest mutating POST endpoints require same-origin (with scheme) + HMAC CSRF token."""
@@ -1110,7 +1117,6 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		sh = {"title": xss, "asset_version": "abc12345", "user_full_name": xss, "actor_role": xss}
 		portal_ctx = {"csrf_token": xss, "asset_version": "abc12345", "branding": frappe._dict(company_name=xss), "portal_boot": frappe._dict(token_error=xss), "portal_boot_json": encoded, "approval_data": frappe._dict(valid=True, already_submitted=False, company=frappe._dict(company_name=xss), repair_order=frappe._dict(name=xss), vehicle=frappe._dict(model_year=xss, color=xss, model=xss, license_plate=xss, vin=xss, display=xss))}
 		for tpl_path, ctx in (
-			(app_dir / "www" / "board.html", {**sh, "authorized": False, "error_message": xss, "can_access_cockpit": False, "boot_json": encoded}),
 			(app_dir / "www" / "tech.html", {**sh, "authorized": False, "error_message": xss, "can_manage": False, "can_access_cockpit": False, "boot_json": encoded}),
 			(app_dir / "www" / "cockpit.html", {**sh, "user_role_label": xss, "cockpit_boot_json": encoded}),
 			(app_dir / "www" / "book.html", {**sh, "csrf_token": xss, "boot_config_json": encoded, "boot_config": frappe._dict(enabled=True, demo_mode=False, intro=xss, honeypot_field=xss, shop=frappe._dict(name=xss, phone=xss, email=xss))}),

@@ -522,14 +522,13 @@ function renderSwimlane(view) {
           ? `<span class="cockpit-pill cockpit-pill--amber" style="padding:1px 6px;font-size:0.64rem;">Leave</span>`
           : `<span class="cockpit-lane-util">${esc(lane.utilization_pct ?? 0)}%</span>`;
 
-        const tierNum = lane.assignment_tier != null ? Number(lane.assignment_tier) : null;
-        const tierLabel = lane.tier_label ? String(lane.tier_label) : "";
-        const tierHtml =
-          tierNum != null || tierLabel
-            ? `<span class="cockpit-tier-pill cockpit-tier-pill--t${esc(tierNum || 1)}">${esc(
-                `T${tierNum || 1}${tierLabel ? ` ${tierLabel}` : ""}`
-              )}</span>`
-            : "";
+        const caps = Array.isArray(lane.capabilities) ? lane.capabilities : [];
+        const capsHtml = caps.length
+          ? `<div class="cockpit-lane-tags">${caps
+              .slice(0, 4)
+              .map((c) => `<span class="cockpit-tag">${esc(c)}</span>`)
+              .join("")}</div>`
+          : "";
 
         return (
           `<div class="cockpit-lane-meta">` +
@@ -537,7 +536,7 @@ function renderSwimlane(view) {
           `<span>${esc(lane.label || lane.id)}</span>` +
           badge +
           `</div>` +
-          (tierHtml ? `<div class="cockpit-lane-tags">${tierHtml}</div>` : "") +
+          capsHtml +
           `</div>` +
           `<div class="cockpit-lane-track ${collidingIndices.size ? "cockpit-lane-track--collision" : ""}">` +
           renderLaneBlocksHtml(blocks, swim) +
@@ -722,7 +721,6 @@ function initRealtime() {
     "ism_board_thread_summary",
     "ism_board_projection",
     "ism_board_event",
-    "ism_board_ai_status",
     "list_update",
   ];
 

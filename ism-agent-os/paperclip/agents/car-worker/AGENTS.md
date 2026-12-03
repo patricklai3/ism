@@ -49,7 +49,7 @@ You own **one vehicle visit at a time** (`RO:<id>` or `SE:<id>`). Never load or 
 | Inspect RO document, `/tech` thread, or open signals | `python -m tools.cli --json get-doc --doctype "Repair Order" --name <RO>` / `board-thread --repair-order <RO>` / `open-signals` |
 | Decode 17-char Tesla VIN (optional B-pillar date) | `python -m tools.cli --json decode-vin --vin <VIN> [--manufactured-month <MM/YY>]` |
 | Search vehicles or read full vehicle history & deferred work | `python -m tools.cli --json search-vehicles [--query <TERM>] [--customer <NAME>]` / `vehicle-info --vehicle <VEH>` |
-| Link co-owner or fleet contact to vehicle | `python -m tools.cli --json link-vehicle-customer --vehicle <VEH> --customer <CUST> [--primary] [--relationship <REL>]` |
+| Set primary owner (or link ERPNext Contact) on vehicle | `python -m tools.cli --json link-vehicle-customer --vehicle <VEH> --customer <CUST> [--primary] [--relationship <REL>]` |
 | Create Draft Estimate RO | `python -m tools.cli --json quote --customer <NAME> --vehicle <VEH> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>] [--service "Title::0.5"] [--parts-json @parts.json] [--notes <TEXT>] [--phone <NUM>] [--email <ADDR>]` |
 | Convert scheduled/walk-in SE to RO | `python -m tools.cli --json create-ro-from-entry --schedule-entry <SE> --odometer-in <KM> [--color <COLOR>] [--license-plate <PLATE>]` |
 | Amend draft quote lines or notes | `python -m tools.cli --json amend-quote --repair-order <RO> [--add-service "Title::0.3"] [--remove-indices-json @indices.json] [--notes <TEXT>]` |

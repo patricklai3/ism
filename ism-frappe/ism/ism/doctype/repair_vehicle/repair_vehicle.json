@@ -12,35 +12,17 @@
   "license_plate",
   "color",
   "vin",
-  "is_valid_vin",
-  "sb_customers",
-  "customers",
   "sb_service_history",
   "last_odometer",
   "last_service_date",
-  "col_service",
-  "next_service_odometer",
-  "next_service_date",
   "sb_details",
   "manufacturer",
   "model",
   "model_year",
-  "body_type",
   "cb_drivetrain",
-  "trim",
-  "drivetrain",
-  "battery_type",
   "drive_unit",
-  "sb_production",
-  "assembly_plant",
-  "production_sequence",
-  "cb_hw",
-  "autopilot_hardware",
   "manufactured_month",
-  "vehicle_generation",
-  "recommended_manual_url",
-  "sb_deferred_services",
-  "deferred_services"
+  "vehicle_generation"
  ],
  "fields": [
   {
@@ -87,24 +69,6 @@
    "unique": 1
   },
   {
-   "default": "0",
-   "fieldname": "is_valid_vin",
-   "fieldtype": "Check",
-   "label": "Is Valid VIN?",
-   "read_only": 1
-  },
-  {
-   "fieldname": "sb_customers",
-   "fieldtype": "Section Break",
-   "label": "Associated Customers"
-  },
-  {
-   "fieldname": "customers",
-   "fieldtype": "Table",
-   "label": "Customers",
-   "options": "Repair Vehicle Customer"
-  },
-  {
    "fieldname": "sb_service_history",
    "fieldtype": "Section Break",
    "label": "Service History & Mileage"
@@ -120,20 +84,6 @@
    "fieldtype": "Date",
    "label": "Last Service Date",
    "read_only": 1
-  },
-  {
-   "fieldname": "col_service",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "next_service_odometer",
-   "fieldtype": "Int",
-   "label": "Next Service Mileage"
-  },
-  {
-   "fieldname": "next_service_date",
-   "fieldtype": "Date",
-   "label": "Next Service Date"
   },
   {
    "fieldname": "sb_details",
@@ -162,66 +112,14 @@
    "read_only": 1
   },
   {
-   "fieldname": "body_type",
-   "fieldtype": "Data",
-   "label": "Body Type",
-   "read_only": 1
-  },
-  {
    "fieldname": "cb_drivetrain",
    "fieldtype": "Column Break",
-   "label": "Drivetrain Specs"
-  },
-  {
-   "fieldname": "trim",
-   "fieldtype": "Data",
-   "label": "Trim",
-   "read_only": 1
-  },
-  {
-   "fieldname": "drivetrain",
-   "fieldtype": "Data",
-   "label": "Drivetrain",
-   "read_only": 1
-  },
-  {
-   "fieldname": "battery_type",
-   "fieldtype": "Data",
-   "label": "Battery Type",
-   "read_only": 1
+   "label": "Drivetrain & Generation"
   },
   {
    "fieldname": "drive_unit",
    "fieldtype": "Data",
    "label": "Drive Unit",
-   "read_only": 1
-  },
-  {
-   "fieldname": "sb_production",
-   "fieldtype": "Section Break",
-   "label": "Production & Hardware"
-  },
-  {
-   "fieldname": "assembly_plant",
-   "fieldtype": "Data",
-   "label": "Assembly Plant",
-   "read_only": 1
-  },
-  {
-   "fieldname": "production_sequence",
-   "fieldtype": "Data",
-   "label": "Production Sequence",
-   "read_only": 1
-  },
-  {
-   "fieldname": "cb_hw",
-   "fieldtype": "Column Break",
-   "label": "Hardware"
-  },
-  {
-   "fieldname": "autopilot_hardware",
-   "fieldtype": "Data",
-   "label": "Autopilot Hardware",
    "read_only": 1
   },
   {
@@ -239,30 +137,12 @@
    "label": "Vehicle Generation",
    "read_only": 1,
    "search_index": 1
-  },
-  {
-   "fieldname": "recommended_manual_url",
-   "fieldtype": "Data",
-   "label": "Service Manual URL",
-   "options": "URL",
-   "read_only": 1
-  },
-  {
-   "fieldname": "sb_deferred_services",
-   "fieldtype": "Section Break",
-   "label": "Deferred Services & Recommendations"
-  },
-  {
-   "fieldname": "deferred_services",
-   "fieldtype": "Table",
-   "label": "Deferred Services",
-   "options": "Vehicle Deferred Service"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-24 04:00:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "Repair Vehicle",

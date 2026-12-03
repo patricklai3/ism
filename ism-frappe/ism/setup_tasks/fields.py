@@ -64,20 +64,6 @@ def cleanup_legacy_custom_fields():
 			frappe.delete_doc("Custom Field", cf.name, force=True, ignore_permissions=True)
 
 
-def ensure_doctype_creation_enabled():
-	"""Ensure ISM DocTypes allow document creation by users (in_create must be 0)."""
-	if not frappe.db.count("DocType", {"module": "ISM", "in_create": 1}):
-		return
-
-	dt = frappe.qb.DocType("DocType")
-	(
-		frappe.qb.update(dt)
-		.set(dt.in_create, 0)
-		.where((dt.module == "ISM") & (dt.in_create == 1))
-	).run()
-	frappe.clear_cache()
-
-
 def _ensure_custom_fields_present(custom_fields_by_doctype, force_update=False):
 	"""Create custom fields only when missing unless force_update is requested."""
 	if not force_update and custom_fields_by_doctype:
@@ -104,19 +90,12 @@ def setup_item_custom_fields(force_update=False):
 	"""Ensure automotive compliance custom fields exist on Item DocType."""
 	fields = [
 		{
-			"fieldname": "is_vehicle_part",
-			"label": "Is Vehicle Part",
-			"fieldtype": "Check",
-			"default": "1",
-			"insert_after": "item_group",
-		},
-		{
 			"fieldname": "part_source",
 			"label": "Part Source",
 			"fieldtype": "Select",
 			"options": "OEM\nAftermarket",
 			"default": "OEM",
-			"insert_after": "is_vehicle_part",
+			"insert_after": "item_group",
 			"in_standard_filter": 1,
 		},
 		{
@@ -136,23 +115,11 @@ def setup_item_custom_fields(force_update=False):
 			"in_standard_filter": 1,
 		},
 		{
-			"fieldname": "revision",
-			"label": "Revision",
-			"fieldtype": "Data",
-			"insert_after": "oem_part_number",
-		},
-		{
-			"fieldname": "custom_frt",
-			"label": "Flat Rate Time (Hours)",
-			"fieldtype": "Float",
-			"insert_after": "revision",
-		},
-		{
 			"fieldname": "default_bin_location",
 			"label": "Default Bin Location",
 			"fieldtype": "Link",
 			"options": "Storage Bin",
-			"insert_after": "custom_frt",
+			"insert_after": "oem_part_number",
 			"in_standard_filter": 1,
 		},
 	]
@@ -174,12 +141,10 @@ def _repair_order_link_field(insert_after):
 
 
 def setup_procurement_custom_fields(force_update=False):
-	"""Ensure repair_order link custom fields exist on Purchase Order, Request for Quotation, and Sales Invoice."""
+	"""Ensure repair_order link custom field exists on Purchase Order."""
 	_ensure_custom_fields_present(
 		{
 			"Purchase Order": _repair_order_link_field("supplier"),
-			"Request for Quotation": _repair_order_link_field("company"),
-			"Sales Invoice": _repair_order_link_field("customer"),
 		},
 		force_update=force_update,
 	)
@@ -203,25 +168,45 @@ def setup_leave_custom_fields(force_update=False):
 	_ensure_custom_fields_present({"Leave Application": fields}, force_update=force_update)
 
 
+def setup_employee_technician_custom_fields(force_update=False):
+	"""Ensure shop technician capability and weekly shift custom fields exist on Employee."""
+	if not frappe.db.exists("DocType", "Employee"):
+		return
+	fields = [
+		{
+			"fieldname": "is_shop_technician",
+			"label": "Is Shop Technician",
+			"fieldtype": "Check",
+			"default": "0",
+			"insert_after": "designation",
+			"in_standard_filter": 1,
+		},
+		{
+			"fieldname": "capabilities_json",
+			"label": "Shop Capabilities (JSON)",
+			"fieldtype": "JSON",
+			"insert_after": "is_shop_technician",
+			"depends_on": "eval:doc.is_shop_technician",
+			"description": "JSON list of Shop Capability names for this technician.",
+		},
+		{
+			"fieldname": "weekly_schedule_json",
+			"label": "Weekly Shift Schedule (JSON)",
+			"fieldtype": "JSON",
+			"insert_after": "capabilities_json",
+			"depends_on": "eval:doc.is_shop_technician",
+			"description": "JSON dict keyed by weekday ('Monday'..'Sunday') with {is_working, start_time, end_time, break_start, break_end}.",
+		},
+	]
+	_ensure_custom_fields_present({"Employee": fields}, force_update=force_update)
+
+
 def backfill_service_package_models():
-	"""Backfill applicable_model, applicable_generation, and generation_compatibility rows."""
-	from ism.utils.tesla_manual import parse_tesla_manual_url, resolve_generation_entries
+	"""Backfill applicable_model and applicable_generation on existing Service Package records."""
+	from ism.utils.tesla_manual import parse_tesla_manual_url
 
 	if not frappe.db.has_column("Service Package", "applicable_model"):
 		return 0
-
-	has_compat_table = frappe.db.exists("DocType", "Service Package Generation") and frappe.db.table_exists(
-		"Service Package Generation"
-	)
-	existing_compat_parents = set()
-	if has_compat_table:
-		existing_compat_parents = set(
-			frappe.get_all(
-				"Service Package Generation",
-				filters={"parenttype": "Service Package"},
-				pluck="parent",
-			)
-		)
 
 	count = 0
 	packages = frappe.get_all(
@@ -251,29 +236,6 @@ def backfill_service_package_models():
 			frappe.db.set_value("Service Package", p.name, updates, update_modified=False)
 			count += 1
 
-		if has_compat_table and p.name not in existing_compat_parents and (new_gen or p.tesla_manual_url):
-			entries = resolve_generation_entries(new_gen, model=new_model, manual_url=p.tesla_manual_url)
-			for idx, entry in enumerate(entries, start=1):
-				frappe.get_doc(
-					{
-						"doctype": "Service Package Generation",
-						"parent": p.name,
-						"parenttype": "Service Package",
-						"parentfield": "generation_compatibility",
-						"idx": idx,
-						"applicable_model": entry["applicable_model"],
-						"generation_name": entry["generation_name"],
-						"date_range": entry.get("date_range") or "",
-						"year_from": entry.get("year_from"),
-						"month_from": entry.get("month_from"),
-						"year_to": entry.get("year_to"),
-						"month_to": entry.get("month_to"),
-						"manual_base_url": entry.get("manual_base_url") or "",
-					}
-				).db_insert()
-			if entries and not updates:
-				count += 1
-
 	if frappe.db.has_column("Repair Order Service", "applicable_model"):
 		frappe.db.sql(
 			"""
@@ -302,30 +264,24 @@ def backfill_service_package_models():
 
 
 def backfill_repair_vehicle_generations():
-	"""Backfill vehicle_generation and recommended_manual_url on existing Repair Vehicle records."""
+	"""Backfill vehicle_generation on existing Repair Vehicle records."""
 	from ism.utils.tesla_manual import get_tesla_manual_details_for_vehicle
 
 	if not frappe.db.has_column("Repair Vehicle", "vehicle_generation"):
 		return 0
 
-	has_url_col = frappe.db.has_column("Repair Vehicle", "recommended_manual_url")
 	fields = ["name", "model", "model_year", "manufactured_month", "drive_unit", "vehicle_generation"]
-	if has_url_col:
-		fields.append("recommended_manual_url")
-
-	legacy_broken_url = "https://service.tesla.com/docs/ModelX/Palladium/ServiceManual/en-us/"
 	count = 0
 	for veh in frappe.get_all("Repair Vehicle", fields=fields):
 		details = get_tesla_manual_details_for_vehicle(veh)
-		updates = {}
 		if not (veh.get("vehicle_generation") or "").strip() and details.get("vehicle_generation"):
-			updates["vehicle_generation"] = details["vehicle_generation"]
-		if has_url_col:
-			cur_url = (veh.get("recommended_manual_url") or "").strip()
-			if (not cur_url or cur_url == legacy_broken_url) and details.get("recommended_manual_url"):
-				updates["recommended_manual_url"] = details["recommended_manual_url"]
-		if updates:
-			frappe.db.set_value("Repair Vehicle", veh["name"], updates, update_modified=False)
+			frappe.db.set_value(
+				"Repair Vehicle",
+				veh["name"],
+				"vehicle_generation",
+				details["vehicle_generation"],
+				update_modified=False,
+			)
 			count += 1
 
 	return count

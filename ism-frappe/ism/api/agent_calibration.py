@@ -23,6 +23,7 @@ from ism.scheduling.calibration_runtime import (
 )
 from ism.scheduling.estimation_light import DEFAULT_SIGMA, get_sigma_for_item
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
+from ism.utils.site_config import get_conf_float
 from ism.utils.tesla.catalog import get_category_for_correction_code
 
 _MANAGER_ONLY_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
@@ -143,14 +144,11 @@ def get_time_calibration_inputs(
 
 	# Settings snapshot (read-only defaults for prior sigma, labor rate, and shop hours)
 	shop = get_shop_settings()
-	default_sigma = DEFAULT_SIGMA
+	default_sigma = get_conf_float("estimation_sigma", DEFAULT_SIGMA, min_value=0.05, max_value=1.0)
 	default_labor_rate = 140.0
 	if frappe.db.exists("DocType", "ISM Settings"):
 		try:
 			settings_doc = frappe.get_single("ISM Settings")
-			raw_sigma = flt(getattr(settings_doc, "estimation_sigma", 0))
-			if 0.05 <= raw_sigma <= 1.0:
-				default_sigma = raw_sigma
 			raw_rate = flt(getattr(settings_doc, "default_labor_rate", 0))
 			if raw_rate > 0:
 				default_labor_rate = raw_rate
@@ -227,20 +225,22 @@ def get_time_calibration_inputs(
 				"group_label",
 				"manual_overlap_factor",
 				"calibrated_overlap_factor",
-				"effective_overlap_factor",
 			],
 			order_by="group_code asc",
 			limit_page_length=0,
 		)
 		for g in raw_groups:
+			manual = flt(g.get("manual_overlap_factor"))
+			calibrated = flt(g.get("calibrated_overlap_factor")) or ALPHA_CLAMP_MAX
+			effective = flt(manual, 3) if manual > 0 else flt(calibrated, 3)
 			overlap_groups_out.append(
 				{
 					"name": g["name"],
 					"group_code": g.get("group_code") or g["name"],
 					"group_label": g.get("group_label") or g["name"],
-					"manual_overlap_factor": flt(g.get("manual_overlap_factor")),
-					"calibrated_overlap_factor": flt(g.get("calibrated_overlap_factor")) or ALPHA_CLAMP_MAX,
-					"effective_overlap_factor": flt(g.get("effective_overlap_factor")) or ALPHA_CLAMP_MAX,
+					"manual_overlap_factor": manual,
+					"calibrated_overlap_factor": calibrated,
+					"effective_overlap_factor": effective,
 				}
 			)
 
@@ -625,10 +625,8 @@ def apply_time_calibration(
 			frappe.db.set_value(
 				"Service Overlap Group",
 				code,
-				{
-					"calibrated_overlap_factor": factor,
-					"effective_overlap_factor": effective,
-				},
+				"calibrated_overlap_factor",
+				factor,
 				update_modified=False,
 			)
 		else:
@@ -638,7 +636,6 @@ def apply_time_calibration(
 					"group_code": code,
 					"group_label": label,
 					"calibrated_overlap_factor": factor,
-					"effective_overlap_factor": factor,
 				}
 			)
 			try:
@@ -659,10 +656,8 @@ def apply_time_calibration(
 				frappe.db.set_value(
 					"Service Overlap Group",
 					code,
-					{
-						"calibrated_overlap_factor": factor,
-						"effective_overlap_factor": effective,
-					},
+					"calibrated_overlap_factor",
+					factor,
 					update_modified=False,
 				)
 			else:

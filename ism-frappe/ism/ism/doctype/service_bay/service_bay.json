@@ -10,8 +10,8 @@
   "bay_name",
   "is_active",
   "description",
-  "sb_equipment",
-  "equipment"
+  "sb_capabilities",
+  "capabilities_json"
  ],
  "fields": [
   {
@@ -35,15 +35,15 @@
    "label": "Description"
   },
   {
-   "fieldname": "sb_equipment",
+   "fieldname": "sb_capabilities",
    "fieldtype": "Section Break",
-   "label": "Equipment Tags"
+   "label": "Shop Capabilities"
   },
   {
-   "fieldname": "equipment",
-   "fieldtype": "Table MultiSelect",
-   "label": "Equipment Tags",
-   "options": "Service Bay Equipment"
+   "description": "JSON list of Shop Capability names supported by this Service Bay (e.g. [\"Lift\", \"Alignment Rack\"]).",
+   "fieldname": "capabilities_json",
+   "fieldtype": "JSON",
+   "label": "Capabilities (JSON)"
   }
  ],
  "links": [],

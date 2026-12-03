@@ -30,7 +30,6 @@ __all__ = [
 
 _TEARDOWN_ORDER = {
 	"Customer Portal Session": 0,
-	"Portal OTP Challenge": 1,
 	"ISM Payment Transaction": 1,
 	"SMS Audit Log": 2,
 	"SMS Opt Out": 3,
@@ -44,7 +43,6 @@ _TEARDOWN_ORDER = {
 	"Request for Quotation": 8,
 	"Sales Order": 9,
 	"Shop Board Event": 9,
-	"Shop Board Thread": 10,
 	"Shop Health Snapshot": 10,
 	"Shop Action Item": 11,
 	"Repair Order": 13,
@@ -52,11 +50,8 @@ _TEARDOWN_ORDER = {
 	"Repair Vehicle": 20,
 	"Customer": 21,
 	"Supplier": 22,
-	"Technician Profile": 22,
 	"Service Bay": 23,
-	"Equipment Tag": 24,
-	"Technician Skill": 24,
-	"Schedule Entry Type": 25,
+	"Shop Capability": 24,
 	"Inspection Template": 26,
 	"Service Package": 27,
 	"Item": 28,
@@ -190,8 +185,19 @@ class ISMTestCase(unittest.TestCase):
 		return retry_on_deadlock(_create)
 
 	def create_test_schedule_entry(self, **kwargs):
+		from ism.utils.provisional_vehicle import LEGACY_PROVISIONAL_KEYS, merge_provisional_vehicle_json
+
 		def _create():
 			params = kwargs.copy()
+			prov_updates = {}
+			for legacy_key, canon_key in LEGACY_PROVISIONAL_KEYS.items():
+				if legacy_key in params:
+					prov_updates[canon_key] = params.pop(legacy_key)
+			if prov_updates:
+				params["provisional_vehicle_json"] = merge_provisional_vehicle_json(
+					params.get("provisional_vehicle_json"),
+					prov_updates,
+				)
 			data = {
 				"doctype": "Schedule Entry",
 				"scheduled_date": params.pop("scheduled_date", frappe.utils.today()),
@@ -258,9 +264,7 @@ class ISMTestCase(unittest.TestCase):
 					continue
 				if doctype == "Service Bay" and name in CANONICAL_SERVICE_BAYS:
 					continue
-				if doctype == "Equipment Tag" and name in CANONICAL_EQUIPMENT_TAGS:
-					continue
-				if doctype == "Schedule Entry Type" and name in STANDARD_SCHEDULE_ENTRY_TYPES:
+				if doctype == "Shop Capability" and name in CANONICAL_EQUIPMENT_TAGS:
 					continue
 				try:
 					doc = frappe.get_doc(doctype, name)
@@ -292,8 +296,7 @@ class ISMTestCase(unittest.TestCase):
 			"Customer": self._teardown_customer,
 			"Supplier": self._teardown_supplier,
 			"Service Bay": self._teardown_service_bay,
-			"Equipment Tag": self._teardown_equipment_tag,
-			"Schedule Entry Type": self._teardown_schedule_entry_type,
+			"Shop Capability": self._teardown_shop_capability,
 		}
 		handler = handlers.get(doc.doctype)
 		if handler:
@@ -316,21 +319,6 @@ class ISMTestCase(unittest.TestCase):
 			):
 				frappe.db.set_value(
 					"Shop Action Item", sai_name, "board_event", None, update_modified=False
-				)
-		if frappe.db.exists("DocType", "Shop Board Event"):
-			if frappe.db.has_column("Shop Board Event", "action_item"):
-				for ev_name in names:
-					if frappe.db.exists("Shop Board Event", ev_name):
-						frappe.db.set_value(
-							"Shop Board Event", ev_name, "action_item", None, update_modified=False
-						)
-			for child_ev in frappe.get_all(
-				"Shop Board Event",
-				filters={"parent_event": ["in", names]},
-				pluck="name",
-			):
-				frappe.db.set_value(
-					"Shop Board Event", child_ev, "parent_event", None, update_modified=False
 				)
 
 	def _teardown_shop_board_event(self, doc):
@@ -378,14 +366,6 @@ class ISMTestCase(unittest.TestCase):
 					pluck="name",
 				)
 			)
-			if frappe.db.has_column("Shop Board Event", "action_item"):
-				event_names.update(
-					frappe.get_all(
-						"Shop Board Event",
-						filters={"action_item": sai_name},
-						pluck="name",
-					)
-				)
 
 			self._clear_board_event_links(event_names)
 			for ev_name in event_names:
@@ -419,9 +399,6 @@ class ISMTestCase(unittest.TestCase):
 
 	def _teardown_repair_order(self, doc):
 		if frappe.db.exists("DocType", "ISM Payment Transaction"):
-			if getattr(doc, "deposit_request_transaction", None):
-				doc.db_set("deposit_request_transaction", None)
-				doc.reload()
 			for tx_name in frappe.get_all(
 				"ISM Payment Transaction",
 				filters={"repair_order": doc.name},
@@ -441,32 +418,11 @@ class ISMTestCase(unittest.TestCase):
 						pluck="name",
 					)
 				)
-				event_names.update(
-					frappe.get_all(
-						"Shop Board Event",
-						filters={"thread": f"RO:{doc.name}"},
-						pluck="name",
-					)
-				)
 				self._clear_board_event_links(event_names)
 				for ev_name in event_names:
 					_cancel_and_delete("Shop Board Event", ev_name)
 			finally:
 				frappe.flags.in_board_teardown = prev
-
-		if frappe.db.exists("DocType", "Shop Board Thread"):
-			thread_names = set(
-				frappe.get_all(
-					"Shop Board Thread",
-					filters={"repair_order": doc.name},
-					pluck="name",
-				)
-			)
-			ro_key = f"RO:{doc.name}"
-			if frappe.db.exists("Shop Board Thread", ro_key):
-				thread_names.add(ro_key)
-			for thread_name in thread_names:
-				_cancel_and_delete("Shop Board Thread", thread_name)
 
 		if frappe.db.exists("DocType", "Shop Action Item") and frappe.db.has_column("Shop Action Item", "reference_name"):
 			for sai in frappe.get_all(
@@ -529,14 +485,10 @@ class ISMTestCase(unittest.TestCase):
 
 	def _teardown_repair_vehicle(self, doc):
 		self._delete_referencing_schedule_entries("repair_vehicle", doc.name)
-		if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-			frappe.db.delete("Repair Vehicle Customer", {"parent": doc.name})
 		_cancel_and_delete("Repair Vehicle", doc.name)
 
 	def _teardown_customer(self, doc):
 		self._delete_referencing_schedule_entries("customer", doc.name)
-		if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-			frappe.db.delete("Repair Vehicle Customer", {"customer": doc.name})
 		_cancel_and_delete("Customer", doc.name)
 
 	def _teardown_supplier(self, doc):
@@ -551,13 +503,7 @@ class ISMTestCase(unittest.TestCase):
 		self._delete_referencing_schedule_entries("service_bay", doc.name)
 		_cancel_and_delete("Service Bay", doc.name)
 
-	def _teardown_equipment_tag(self, doc):
+	def _teardown_shop_capability(self, doc):
 		if doc.name in CANONICAL_EQUIPMENT_TAGS:
 			return
-		_cancel_and_delete("Equipment Tag", doc.name)
-
-	def _teardown_schedule_entry_type(self, doc):
-		if doc.name in STANDARD_SCHEDULE_ENTRY_TYPES:
-			return
-		self._delete_referencing_schedule_entries("entry_type", doc.name)
-		_cancel_and_delete("Schedule Entry Type", doc.name)
+		_cancel_and_delete("Shop Capability", doc.name)

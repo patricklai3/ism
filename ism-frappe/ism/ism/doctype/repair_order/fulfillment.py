@@ -25,12 +25,11 @@ SESSION_CLOSED = "Closed"
 
 
 def link_ro_vehicle_to_customer(ro) -> None:
-	"""Link repair order customer to vehicle if not already associated."""
+	"""Link repair order customer to vehicle if the vehicle has no primary customer yet."""
 	if not (ro.vehicle and ro.customer):
 		return
-	if frappe.db.get_value("Repair Vehicle", ro.vehicle, "customer") == ro.customer:
-		return
-	if frappe.db.exists("Repair Vehicle Customer", {"parent": ro.vehicle, "customer": ro.customer}):
+	current_customer = frappe.db.get_value("Repair Vehicle", ro.vehicle, "customer")
+	if current_customer:
 		return
 	if frappe.db.exists("Repair Vehicle", ro.vehicle):
 		vehicle_doc = frappe.get_doc("Repair Vehicle", ro.vehicle)
@@ -38,45 +37,38 @@ def link_ro_vehicle_to_customer(ro) -> None:
 
 
 def sync_declined_to_deferred_services(ro) -> None:
-	"""Log declined services into Vehicle Deferred Service for future follow-up (runs on_update)."""
-	if not ro.vehicle:
+	"""Ensure declined Repair Order Service rows are marked Open for deferred follow-up (runs on_update)."""
+	if not ro.vehicle or not ro.name:
 		return
 
-	declined = [s for s in ro.services if s.status == "Declined"]
-	if not declined:
+	declined_without_status = [
+		s
+		for s in (ro.services or [])
+		if s.status == "Declined" and not (getattr(s, "deferred_status", None) or "").strip()
+	]
+	if not declined_without_status:
 		return
 
-	existing_titles = set(
-		frappe.get_all(
-			"Vehicle Deferred Service",
-			filters={"parent": ro.vehicle, "repair_order": ro.name},
-			pluck="job_title",
-		)
-	)
-	to_add = [s for s in declined if s.service_title not in existing_titles]
-	if not to_add:
-		return
+	row_names = []
+	for s in declined_without_status:
+		s.deferred_status = "Open"
+		if getattr(s, "name", None):
+			row_names.append(s.name)
 
-	veh_doc = frappe.get_doc("Repair Vehicle", ro.vehicle)
-	for s in to_add:
-		reason = (s.advisor_notes or "").strip()
-		if not reason or reason.startswith("Correction code") or "NOTE: Unless otherwise explicitly stated" in reason:
-			reason = _("Declined during customer authorization")
-		veh_doc.append("deferred_services", {
-			"job_title": s.service_title,
-			"decline_date": today(),
-			"estimated_amount": s.total_amount,
-			"repair_order": ro.name,
-			"decline_reason": reason,
-		})
-	if not veh_doc.color or not veh_doc.license_plate:
-		veh_doc.flags.allow_legacy_missing_intake_fields = True
-		veh_doc.flags.ignore_mandatory = True
-	veh_doc.save(ignore_permissions=True)
+	if row_names:
+		ros = frappe.qb.DocType("Repair Order Service")
+		(
+			frappe.qb.update(ros)
+			.set(ros.deferred_status, "Open")
+			.where(
+				(ros.name.isin(row_names))
+				& ((ros.deferred_status == "") | (ros.deferred_status.isnull()))
+			)
+		).run()
 
 
 def sync_completed_deferred_services(ro) -> None:
-	"""Mark previously deferred services on this vehicle as Completed Later once completed (runs on_update)."""
+	"""Mark previously declined deferred services on this vehicle as Completed once completed (runs on_update)."""
 	if not ro.vehicle:
 		return
 
@@ -84,14 +76,27 @@ def sync_completed_deferred_services(ro) -> None:
 	if not completed_titles:
 		return
 
-	vds = frappe.qb.DocType("Vehicle Deferred Service")
+	vehicle_ro_names = frappe.get_all(
+		"Repair Order",
+		filters={"vehicle": ro.vehicle, "status": ["!=", "Cancelled"]},
+		pluck="name",
+	)
+	if not vehicle_ro_names:
+		return
+
+	ros = frappe.qb.DocType("Repair Order Service")
 	(
-		frappe.qb.update(vds)
-		.set(vds.status, "Completed Later")
+		frappe.qb.update(ros)
+		.set(ros.deferred_status, "Completed")
 		.where(
-			(vds.parent == ro.vehicle)
-			& (vds.job_title.isin(completed_titles))
-			& (vds.status == "Open Recommendation")
+			(ros.parenttype == "Repair Order")
+			& (ros.parent.isin(vehicle_ro_names))
+			& (ros.status == "Declined")
+			& (ros.service_title.isin(completed_titles))
+			& (
+				(ros.deferred_status.isin(["Open", "Scheduled", ""]))
+				| (ros.deferred_status.isnull())
+			)
 		)
 	).run()
 
@@ -190,7 +195,7 @@ def check_ro_parts_stock_availability(ro) -> tuple[bool, List[Dict[str, Any]]]:
 
 def update_parts_waiting_status(ro) -> None:
 	"""Update status between 'Waiting on Parts' and 'Authorized - In Progress' based on inventory."""
-	if getattr(ro, "has_shop_floor_override", 0) or getattr(ro, "manual_parts_hold", 0):
+	if getattr(ro, "manual_parts_hold", 0):
 		return
 	if ro.approval_status in ["Approved", "Partially Approved"]:
 		if ro.status in [
@@ -211,7 +216,7 @@ def handle_cancel_check(ro, persist_direct: bool = False) -> None:
 	if ro.name and not ro.is_new():
 		rows = frappe.db.sql(
 			"""
-			SELECT status, sales_invoice, vehicle_released
+			SELECT status, sales_invoice
 			FROM `tabRepair Order`
 			WHERE name = %s
 			FOR UPDATE
@@ -234,13 +239,6 @@ def handle_cancel_check(ro, persist_direct: bool = False) -> None:
 				).format(si_name)
 			)
 
-	if cint(locked.get("vehicle_released")) == 1 or cint(getattr(ro, "vehicle_released", 0)) == 1:
-		frappe.throw(
-			_("Cannot cancel Repair Order {0} after the vehicle has been released.").format(
-				ro.name or _("(new)")
-			)
-		)
-
 	terminal_cancel_blocked_statuses = ("Closed / Released", "Billed / Paid")
 	live_status = (locked.get("status") or "").strip()
 	mem_status = (getattr(ro, "status", None) or "").strip()
@@ -255,33 +253,6 @@ def handle_cancel_check(ro, persist_direct: bool = False) -> None:
 	ro.status = "Cancelled"
 	if persist_direct and ro.name and not ro.is_new() and frappe.db.exists("Repair Order", ro.name):
 		ro.db_set("status", "Cancelled")
-
-
-def sync_ro_schedule_entries(ro, exclude_entry=None) -> None:
-	"""Sync informational schedule entries child table with linked Schedule Entry records."""
-	if not getattr(ro.flags, "ignore_permissions", False):
-		ro.check_permission("read")
-	if not ro.name or not frappe.db.exists("Repair Order", ro.name):
-		return
-	from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
-
-	sync_repair_order_schedule_entries(ro.name, exclude_entry=exclude_entry)
-	rows = frappe.get_all(
-		"Repair Order Schedule Entry",
-		filters={"parent": ro.name, "parenttype": "Repair Order"},
-		fields=[
-			"schedule_entry",
-			"entry_type",
-			"scheduled_date",
-			"scheduled_time",
-			"estimated_duration",
-			"service_bay",
-			"assigned_technician",
-			"status",
-		],
-		order_by="idx asc",
-	)
-	ro.set("schedule_entries", rows)
 
 
 def _as_bool(value: Any) -> bool:
@@ -773,7 +744,6 @@ def toggle_ro_service_completion(ro, service_row_id=None, is_completed=None, **k
 	else:
 		target_service.completed_at = None
 		target_service.completed_by = None
-		target_service.actual_duration_hours = 0.0
 
 	ro._update_progress_and_job_timing()
 
@@ -823,9 +793,6 @@ def complete_linked_schedule_entries(ro_name, ignore_permissions: bool = False) 
 		return []
 
 	frappe.db.set_value("Schedule Entry", {"name": ["in", open_entries]}, "status", "Completed")
-	from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
-
-	sync_repair_order_schedule_entries(ro_name)
 	frappe.publish_realtime(
 		"ism_calendar_update",
 		{"repair_order": ro_name, "schedule_entries": list(open_entries), "action": "bulk_complete"},
@@ -872,14 +839,10 @@ def query_filtered_vehicles(doctype, txt, searchfield, start, page_len, filters,
 	perm_cond = engine.get_permission_conditions("Repair Vehicle", v)
 
 	if customer:
-		vc = frappe.qb.DocType("Repair Vehicle Customer")
 		query = (
 			frappe.qb.from_(v)
-			.left_join(vc)
-			.on(vc.parent == v.name)
 			.select(v.name, v.display_title, v.license_plate, v.color, v.manufacturer, v.model, v.model_year, v.vehicle_generation)
-			.distinct()
-			.where(((v.customer == customer) | (vc.customer == customer)) & search_cond)
+			.where((v.customer == customer) & search_cond)
 		)
 	else:
 		query = (
@@ -895,7 +858,7 @@ def query_filtered_vehicles(doctype, txt, searchfield, start, page_len, filters,
 
 
 def query_deferred_services_for_vehicle(vehicle: str):
-	"""Return open deferred recommendations for a vehicle after checking doc-level read permission."""
+	"""Return open deferred recommendations for a vehicle from declined Repair Order Service rows."""
 	frappe.has_permission("Repair Vehicle", "read", throw=True)
 	if not isinstance(vehicle, str):
 		frappe.throw(_("Vehicle must be a string."), frappe.ValidationError)
@@ -906,40 +869,65 @@ def query_deferred_services_for_vehicle(vehicle: str):
 	vehicle_doc = frappe.get_doc("Repair Vehicle", vehicle_name)
 	vehicle_doc.check_permission("read")
 
-	services = frappe.get_all(
-		"Vehicle Deferred Service",
-		filters={
-			"parent": vehicle_name,
-			"status": ["in", ["Open Recommendation", ""]],
-		},
-		fields=[
-			"name",
-			"job_title",
-			"decline_date",
-			"repair_order",
-			"estimated_amount",
-			"status",
-			"safety_hazard",
-			"decline_reason",
-		],
-		order_by="decline_date desc",
+	ros = frappe.qb.DocType("Repair Order Service")
+	parent_ro = frappe.qb.DocType("Repair Order")
+	rows = (
+		frappe.qb.from_(ros)
+		.inner_join(parent_ro)
+		.on((parent_ro.name == ros.parent) & (ros.parenttype == "Repair Order"))
+		.select(
+			ros.name,
+			ros.service_title,
+			ros.service_package,
+			ros.total_amount,
+			ros.deferred_status,
+			ros.safety_hazard,
+			ros.advisor_notes,
+			ros.modified,
+			parent_ro.name.as_("repair_order"),
+			parent_ro.posting_date,
+		)
+		.where(parent_ro.vehicle == vehicle_name)
+		.where(parent_ro.status != "Cancelled")
+		.where(ros.status == "Declined")
+		.where((ros.deferred_status == "Open") | (ros.deferred_status == "") | (ros.deferred_status.isnull()))
+		.orderby(parent_ro.posting_date, order=frappe.qb.desc)
+		.orderby(ros.modified, order=frappe.qb.desc)
+		.run(as_dict=True)
 	)
 
-	for s in services:
-		s["service_title"] = s.get("job_title") or ""
-		s["service_description"] = s.get("job_title") or ""
-		s["estimated_cost"] = flt(s.get("estimated_amount") or 0.0)
-		s["estimated_amount"] = flt(s.get("estimated_amount") or 0.0)
-
-		reason = (s.get("decline_reason") or "").strip()
-		if reason.startswith("Correction code") or "NOTE: Unless otherwise explicitly stated" in reason:
-			s["decline_reason"] = _("Declined during customer authorization")
+	services = []
+	for row in rows:
+		title = (row.get("service_title") or "").strip()
+		est_amount = flt(row.get("total_amount") or 0.0)
+		reason = (row.get("advisor_notes") or "").strip()
+		if not reason or reason.startswith("Correction code") or "NOTE: Unless otherwise explicitly stated" in reason:
+			reason = _("Declined during customer authorization")
+		decline_dt = row.get("posting_date") or (str(row.get("modified"))[:10] if row.get("modified") else "")
+		def_status = (row.get("deferred_status") or "").strip() or "Open"
+		services.append(
+			frappe._dict({
+				"name": row.get("name"),
+				"job_title": title,
+				"service_title": title,
+				"service_description": title,
+				"service_package": row.get("service_package"),
+				"decline_date": str(decline_dt) if decline_dt else "",
+				"repair_order": row.get("repair_order"),
+				"estimated_amount": est_amount,
+				"estimated_cost": est_amount,
+				"status": def_status,
+				"deferred_status": def_status,
+				"safety_hazard": cint(row.get("safety_hazard") or 0),
+				"decline_reason": reason,
+			})
+		)
 
 	return services
 
 
 def query_vehicle_customers(vehicle: str):
-	"""Return list of all customers linked to this vehicle after enforcing read permission."""
+	"""Return list of the primary customer linked to this vehicle after enforcing read permission."""
 	if not isinstance(vehicle, str):
 		frappe.throw(_("Vehicle must be a string."), frappe.ValidationError)
 	vehicle_name = vehicle.strip()
@@ -953,47 +941,23 @@ def query_vehicle_customers(vehicle: str):
 	vehicle_doc = frappe.get_doc("Repair Vehicle", vehicle_name)
 	vehicle_doc.check_permission("read")
 
-	customer_ids = []
-	if vehicle_doc.customer:
-		customer_ids.append(vehicle_doc.customer)
-	for row in (vehicle_doc.customers or []):
-		if row.customer:
-			customer_ids.append(row.customer)
-
-	if not customer_ids:
+	if not vehicle_doc.customer:
 		return []
 
-	customer_names = {
-		c.name: c.customer_name
-		for c in frappe.get_list(
-			"Customer",
-			filters={"name": ["in", customer_ids]},
-			fields=["name", "customer_name"],
-			limit_page_length=0,
-		)
-	}
-
-	customers = []
-	seen = set()
-	if vehicle_doc.customer:
-		customers.append({
+	customer_rows = frappe.get_list(
+		"Customer",
+		filters={"name": vehicle_doc.customer},
+		fields=["name", "customer_name"],
+		limit_page_length=0,
+	)
+	customer_name = customer_rows[0].customer_name if customer_rows else vehicle_doc.customer
+	return [
+		{
 			"customer": vehicle_doc.customer,
-			"customer_name": customer_names.get(vehicle_doc.customer, vehicle_doc.customer),
+			"customer_name": customer_name,
 			"is_primary": 1,
-		})
-		seen.add(vehicle_doc.customer)
-
-	for row in (vehicle_doc.customers or []):
-		if row.customer not in seen:
-			customers.append({
-				"customer": row.customer,
-				"customer_name": row.customer_name or customer_names.get(row.customer, row.customer),
-				"is_primary": row.is_primary,
-				"relationship": row.relationship,
-			})
-			seen.add(row.customer)
-
-	return customers
+		}
+	]
 
 
 def _ro_uses_any_item(ro_name: str, item_code_set: set[str]) -> bool:

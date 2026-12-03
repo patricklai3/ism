@@ -38,6 +38,58 @@ def is_public_approval_portal_request() -> bool:
 	return bool(getattr(frappe.flags, "_ism_public_approval_portal", False))
 
 
+def get_latest_approval_log(ro: Any) -> Any | None:
+	"""Return the latest Repair Order Approval Log row from in-memory child table or DB."""
+	if ro is None:
+		return None
+	logs = getattr(ro, "approval_logs", None) if not isinstance(ro, dict) else ro.get("approval_logs")
+	if logs:
+		return logs[-1]
+	ro_name = ro.get("name") if isinstance(ro, dict) else getattr(ro, "name", None)
+	is_new = ro.is_new() if hasattr(ro, "is_new") and callable(ro.is_new) else False
+	if ro_name and not is_new:
+		rows = frappe.get_all(
+			"Repair Order Approval Log",
+			filters={"parent": ro_name, "parenttype": "Repair Order"},
+			fields=[
+				"approval_datetime",
+				"signer_name",
+				"channel",
+				"authorized_amount",
+				"signature_image",
+				"notes",
+				"audit_hash",
+			],
+			order_by="idx desc",
+			limit=1,
+			ignore_permissions=True,
+		)
+		if rows:
+			return frappe._dict(rows[0])
+	return None
+
+
+def get_latest_authorization_meta(ro: Any) -> dict[str, Any]:
+	"""Read canonical latest authorization metadata from Repair Order Approval Log."""
+	latest = get_latest_approval_log(ro)
+	if not latest:
+		return {
+			"authorized_by": None,
+			"authorized_at": None,
+			"signature_image": None,
+			"verbal_notes": None,
+			"audit_hash": None,
+		}
+	getter = latest.get if isinstance(latest, dict) else lambda k: getattr(latest, k, None)
+	return {
+		"authorized_by": getter("signer_name"),
+		"authorized_at": getter("approval_datetime"),
+		"signature_image": getter("signature_image"),
+		"verbal_notes": getter("notes"),
+		"audit_hash": getter("audit_hash"),
+	}
+
+
 def _get_token_expiry_hours() -> int:
 	"""Read authorization token TTL (hours) from ISM Settings with safe positive fallback."""
 	try:
@@ -128,7 +180,6 @@ def _validate_and_save_signature(ro, signature_image: Any, is_public_portal: boo
 			dn=ro.name,
 			decode=True,
 			is_private=1,
-			df="signature_image",
 		)
 		return file_doc.file_url
 
@@ -234,7 +285,7 @@ def _should_enforce_cost_tolerance(ro, service) -> bool:
 		before is not None
 		and before.status == "Approved"
 		and flt(before.total_amount, 2) == 0.0
-		and (getattr(ro, "authorized_at", None) or getattr(ro, "approval_logs", None))
+		and bool(getattr(ro, "approval_logs", None))
 	)
 
 
@@ -253,7 +304,6 @@ def validate_authorization_guards(ro) -> None:
 
 	if demoted:
 		ro.approval_status = _derive_approval_status(ro.services)
-		ro.total_billed_hours = sum(flt(s.labor_hours) for s in ro.services if s.status == "Approved")
 		if ro.approval_status == "Pending Approval" and ro.status in (
 			"Authorized - In Progress",
 			"Waiting on Parts",
@@ -448,6 +498,8 @@ def authorize_repair_order_jobs(
 					s.is_completed = 0
 					s.completed_at = None
 					s.completed_by = None
+					if not getattr(s, "deferred_status", None):
+						s.deferred_status = "Open"
 
 	if not newly_approved and not newly_declined and (is_public_portal or (approvals and had_pending_services)):
 		frappe.throw(
@@ -458,24 +510,8 @@ def authorize_repair_order_jobs(
 	ro.approval_status = _derive_approval_status(ro.services)
 	ro._update_parts_waiting_status()
 
-	if (not getattr(ro, "approval_logs", None) or len(ro.approval_logs) == 0) and ro.authorized_at and ro.authorized_by:
-		prior_approved = [s for s in ro.services if s.status == "Approved" and s not in newly_approved]
-		if prior_approved:
-			ro.append("approval_logs", {
-				"approval_datetime": ro.authorized_at,
-				"signer_name": ro.authorized_by,
-				"channel": "Remote Web Link",
-				"authorized_amount": flt(sum(flt(s.total_amount) for s in prior_approved), 2),
-				"approved_services": ", ".join(
-					f"{s.service_title} (${flt(s.total_amount):,.2f})" for s in prior_approved
-				),
-				"declined_services": ", ".join(
-					s.service_title for s in ro.services if s.status == "Declined" and s not in newly_declined
-				)
-				or _("None"),
-				"signature_image": ro.signature_image,
-				"notes": _("Initial customer authorization on file"),
-			})
+	latest_meta = get_latest_authorization_meta(ro)
+	recorded_audit_hash = latest_meta.get("audit_hash")
 
 	if newly_approved or newly_declined:
 		if signer_name is not None and not isinstance(signer_name, str):
@@ -483,15 +519,17 @@ def authorize_repair_order_jobs(
 		if notes is not None and not isinstance(notes, str):
 			frappe.throw(_("Notes must be a string."), frappe.ValidationError)
 
-		ro.authorized_by = (signer_name.strip() if isinstance(signer_name, str) and signer_name.strip() else None) or frappe.session.user
-		ro.authorized_at = current_timestamp
-		if saved_signature is not None:
-			ro.signature_image = saved_signature
-		if notes:
-			ro.verbal_notes = notes
+		effective_signer = (
+			(signer_name.strip() if isinstance(signer_name, str) and signer_name.strip() else None)
+			or frappe.session.user
+		)
+		effective_signature = (
+			saved_signature if saved_signature is not None else latest_meta.get("signature_image")
+		)
+		effective_notes = notes if notes else latest_meta.get("verbal_notes")
 
-		audit_payload = f"{ro.name}|{ro.authorized_by}|{ro.authorized_at}|{json.dumps(approvals or {}, sort_keys=True)}"
-		ro.audit_hash = hashlib.sha256(audit_payload.encode()).hexdigest()
+		audit_payload = f"{ro.name}|{effective_signer}|{current_timestamp}|{json.dumps(approvals or {}, sort_keys=True)}"
+		recorded_audit_hash = hashlib.sha256(audit_payload.encode()).hexdigest()
 
 		approved_summary = (
 			", ".join(f"{s.service_title} (${flt(s.total_amount):,.2f})" for s in newly_approved) or _("None")
@@ -502,16 +540,16 @@ def authorize_repair_order_jobs(
 
 		ro.append("approval_logs", {
 			"approval_datetime": current_timestamp,
-			"signer_name": ro.authorized_by,
+			"signer_name": effective_signer,
 			"channel": channel_to_record,
 			"authorized_amount": flt(newly_authorized_amount, 2),
 			"approved_services": approved_summary,
 			"declined_services": declined_summary,
-			"signature_image": ro.signature_image,
+			"signature_image": effective_signature,
 			"ip_address": client_ip,
 			"user_agent": client_ua,
-			"notes": notes or ro.verbal_notes,
-			"audit_hash": ro.audit_hash,
+			"notes": effective_notes,
+			"audit_hash": recorded_audit_hash,
 		})
 
 	ro.save(ignore_permissions=is_public_portal)
@@ -525,4 +563,5 @@ def authorize_repair_order_jobs(
 		"status": "success",
 		"approval_status": ro.approval_status,
 		"order_status": ro.status,
+		"audit_hash": recorded_audit_hash,
 	}

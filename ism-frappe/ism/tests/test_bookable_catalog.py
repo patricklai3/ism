@@ -65,14 +65,15 @@ class TestBookableCatalog(ISMTestCase):
 		settings.save(ignore_permissions=True)
 		frappe.clear_cache(doctype="ISM Settings")
 
-	def _create_equipment_tag(self, tag_name: str):
-		if frappe.db.exists("Equipment Tag", tag_name):
-			return frappe.get_doc("Equipment Tag", tag_name)
+	def _create_capability(self, cap_name: str, applies_to: str = "Bay"):
+		if frappe.db.exists("Shop Capability", cap_name):
+			return frappe.get_doc("Shop Capability", cap_name)
 		doc = frappe.get_doc(
 			{
-				"doctype": "Equipment Tag",
-				"tag_name": tag_name,
-				"description": "Test tag",
+				"doctype": "Shop Capability",
+				"capability_name": cap_name,
+				"applies_to": applies_to,
+				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
 		self.track(doc)
@@ -253,50 +254,29 @@ class TestBookableCatalog(ISMTestCase):
 			self._create_package("Negative_Min", customer_estimate_min=-10.0)
 
 	def test_duration_calculation_and_required_tags_union(self):
+		import json
+
 		self._set_ism_settings(estimation_percentile=80.0, buffer_padding_minutes=5)
-		tag_lift = self._create_equipment_tag(f"{TEST_PREFIX}Tag_Lift")
-		tag_align = self._create_equipment_tag(f"{TEST_PREFIX}Tag_Align")
+		tag_lift = self._create_capability(f"{TEST_PREFIX}Tag_Lift")
+		tag_align = self._create_capability(f"{TEST_PREFIX}Tag_Align")
 
-		# Unknown equipment tag must fail link validation
-		with self.assertRaises(frappe.ValidationError):
-			self._create_package(
-				"Unknown_Tag",
-				equipment_tags=[
-					{"equipment_tag": tag_lift.name},
-					{"equipment_tag": f"{TEST_PREFIX}Does_Not_Exist"},
-				],
-			)
-
-		# Duplicate equipment tags on a Service Package must fail validation
-		with self.assertRaises(frappe.ValidationError):
-			self._create_package(
-				"Duplicate_Tag",
-				equipment_tags=[
-					{"equipment_tag": tag_align.name},
-					{"equipment_tag": tag_align.name},
-				],
-			)
-
-		# Valid tags are saved and spaces on text fields are trimmed
+		# Duplicate capabilities are deduplicated & sorted on Service Package
 		p_override = self._create_package(
 			"Override_Dur",
 			customer_title="  Four Wheel Alignment  ",
 			customer_summary="  Full laser alignment  ",
 			self_serve_duration_minutes=90,
-			equipment_tags=[
-				{"equipment_tag": tag_align.name},
-				{"equipment_tag": tag_lift.name},
-			],
+			required_capabilities_json=json.dumps([tag_align.name, tag_lift.name, tag_align.name]),
 		)
 		self.assertEqual(p_override.customer_title, "Four Wheel Alignment")
 		self.assertEqual(p_override.customer_summary, "Full laser alignment")
-		self.assertEqual(p_override.get_equipment_tags(), sorted([tag_align.name, tag_lift.name]))
+		self.assertEqual(p_override.get_required_capabilities(), sorted([tag_align.name, tag_lift.name]))
 
 		p_frt_1 = self._create_package(
 			"FRT_1",
 			standard_labor_hours=1.0,
 			self_serve_duration_minutes=0,
-			equipment_tags=[{"equipment_tag": tag_lift.name}],
+			required_capabilities_json=json.dumps([tag_lift.name]),
 		)
 		p_frt_2 = self._create_package(
 			"FRT_2",
@@ -364,14 +344,17 @@ class TestBookableCatalog(ISMTestCase):
 		self.assertEqual(cards[pkg.name]["price_min"], 330.0)
 		self.assertEqual(cards[pkg.name]["price_display_label"], "$330.00 CAD")
 
-		# 2. Custom ISM Settings.estimation_sigma affects FRT-derived duration
-		self._set_ism_settings(estimation_sigma=0.60, estimation_percentile=80.0, buffer_padding_minutes=0)
-		reqs_high_sigma = compute_packages_booking_requirements([pkg.name])
+		# 2. Custom frappe.conf estimation_sigma override affects FRT-derived duration
+		from unittest.mock import patch
+
+		self._set_ism_settings(estimation_percentile=80.0, buffer_padding_minutes=0)
+		with patch.dict(frappe.conf, {"estimation_sigma": 0.60}, clear=False):
+			reqs_high_sigma = compute_packages_booking_requirements([pkg.name])
 		expected_high = estimate_total_duration([90.0], sigma=0.60, percentile=0.80)
 		self.assertEqual(reqs_high_sigma["duration_minutes"], expected_high)
 
-		self._set_ism_settings(estimation_sigma=0.10, estimation_percentile=80.0, buffer_padding_minutes=0)
-		reqs_low_sigma = compute_packages_booking_requirements([pkg.name])
+		with patch.dict(frappe.conf, {"estimation_sigma": 0.10}, clear=False):
+			reqs_low_sigma = compute_packages_booking_requirements([pkg.name])
 		expected_low = estimate_total_duration([90.0], sigma=0.10, percentile=0.80)
 		self.assertEqual(reqs_low_sigma["duration_minutes"], expected_low)
 		self.assertGreater(reqs_high_sigma["duration_minutes"], reqs_low_sigma["duration_minutes"])

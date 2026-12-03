@@ -10,6 +10,7 @@ from frappe import _
 from frappe.utils import cint, validate_email_address
 
 from ism.comms.contracts import EmailDispatchResult, get_client_ip
+from ism.utils.site_config import get_conf_int
 
 _EMAIL_RATE_LIMIT_PREFIX = "ism:comms:email_rl"
 _EMAIL_RATE_LIMIT_WINDOW_SEC = 3600
@@ -18,18 +19,18 @@ _DEFAULT_IP_LIMIT_PER_HOUR = 20
 
 
 def _get_email_rate_limits() -> tuple[int, int]:
-	"""Read per-recipient and per-IP hourly email limits from ISM Settings."""
-	try:
-		settings = frappe.get_single("ISM Settings")
-	except Exception:
-		settings = None
-
-	rcpt_limit = cint(getattr(settings, "transactional_email_rate_limit_per_hour", None) or 0)
-	ip_limit = cint(getattr(settings, "transactional_email_ip_rate_limit_per_hour", None) or 0)
-
+	"""Read per-recipient and per-IP hourly email limits from ``frappe.conf`` with safe defaults."""
 	return (
-		rcpt_limit if rcpt_limit > 0 else _DEFAULT_RECIPIENT_LIMIT_PER_HOUR,
-		ip_limit if ip_limit > 0 else _DEFAULT_IP_LIMIT_PER_HOUR,
+		get_conf_int(
+			"transactional_email_rate_limit_per_hour",
+			_DEFAULT_RECIPIENT_LIMIT_PER_HOUR,
+			min_value=1,
+		),
+		get_conf_int(
+			"transactional_email_ip_rate_limit_per_hour",
+			_DEFAULT_IP_LIMIT_PER_HOUR,
+			min_value=1,
+		),
 	)
 
 

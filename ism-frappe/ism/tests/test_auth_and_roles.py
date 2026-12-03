@@ -218,7 +218,7 @@ class TestAuthAndRoles(ISMTestCase):
 		self.assertEqual(ro.services[0].status, "Pending Approval")
 		self.assertEqual(ro.services[1].status, "Approved")
 		self.assertEqual(ro.approval_status, "Partially Approved")
-		self.assertEqual(flt(ro.net_total, 2), 200.0)
+		self.assertEqual(flt(ro.grand_total, 2), 200.0)
 
 	def test_cost_tolerance_edge_cases_legacy_and_zero_cost_warranty(self):
 		"""Legacy approved rows (authorized_amount=0) stay Approved; $0 warranty jobs cannot jump cost."""

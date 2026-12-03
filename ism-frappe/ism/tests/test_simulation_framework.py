@@ -378,24 +378,12 @@ class TestSimulationFramework(ISMTestCase):
 		ro_name = m_eval.resolve("ros.unscheduled_ro")
 		ro_doc = frappe.get_doc("Repair Order", ro_name)
 
-		thread_key = f"ro:{ro_name}"
-		if frappe.db.exists("Shop Board Thread", thread_key):
-			thread = frappe.get_doc("Shop Board Thread", thread_key)
-		else:
-			thread = frappe.get_doc({
-				"doctype": "Shop Board Thread",
-				"thread_key": thread_key,
-				"title": f"Board thread for {ro_name}",
-				"scope_type": "Repair Order",
-				"repair_order": ro_name,
-			}).insert(ignore_permissions=True)
-
 		event = frappe.get_doc({
 			"doctype": "Shop Board Event",
-			"thread": thread.name,
-			"event_type": "advisor_note",
-			"summary": "Orphaned board event check",
 			"repair_order": ro_name,
+			"actor_type": "MANAGER",
+			"payload_type": "TEXT",
+			"body_text": "Orphaned board event check",
 		}).insert(ignore_permissions=True)
 
 		frappe.get_doc({
@@ -418,7 +406,6 @@ class TestSimulationFramework(ISMTestCase):
 			"status": "Pending",
 			"provider": "Square",
 		}).insert(ignore_permissions=True)
-		frappe.db.set_value("Repair Order", ro_name, "deposit_request_transaction", pay_tx.name)
 
 		frappe.get_doc({
 			"doctype": "Customer Portal Session",
@@ -430,17 +417,6 @@ class TestSimulationFramework(ISMTestCase):
 			"token_hash": "0" * 64,
 			"status": "Active",
 			"issued_at": "2026-11-18 09:00:00",
-			"expires_at": "2026-12-31 23:59:59",
-		}).insert(ignore_permissions=True)
-
-		frappe.get_doc({
-			"doctype": "Portal OTP Challenge",
-			"challenge_id": f"chal-{ro_name}",
-			"purpose": "portal_login",
-			"phone_e164": "+15555550199",
-			"code_salt": "salt1234",
-			"code_hash": "1" * 64,
-			"status": "Pending",
 			"expires_at": "2026-12-31 23:59:59",
 		}).insert(ignore_permissions=True)
 
@@ -458,10 +434,8 @@ class TestSimulationFramework(ISMTestCase):
 		for doctype in (
 			"Shop Action Item",
 			"Shop Board Event",
-			"Shop Board Thread",
 			"ISM Payment Transaction",
 			"Customer Portal Session",
-			"Portal OTP Challenge",
 			"SMS Audit Log",
 		):
 			if frappe.db.exists("DocType", doctype):

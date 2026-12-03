@@ -24,6 +24,8 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertRaises(frappe.ValidationError, vehicle.insert)
 
 	def test_valid_tesla_vin_decoding(self):
+		from ism.ism.doctype.repair_vehicle.vehicle_queries import build_vehicle_intelligence
+
 		customer = self.create_test_customer(f"{TEST_PREFIX}Owner_1")
 		vehicle = self.create_test_vehicle(
 			vin="5YJ3E1EBXNF123456",
@@ -33,13 +35,17 @@ class TestRepairVehicle(ISMTestCase):
 		)
 
 		self.assertEqual(vehicle.name, "5YJ3E1EBXNF123456")
-		self.assertEqual(vehicle.is_valid_vin, 1)
 		self.assertEqual(vehicle.model, "Model 3")
 		self.assertEqual(vehicle.model_year, "2022")
-		self.assertEqual(vehicle.drivetrain, "AWD")
-		self.assertTrue(any(row.customer == customer.name and row.is_primary for row in vehicle.customers))
+		self.assertEqual(vehicle.customer, customer.name)
+		intel = build_vehicle_intelligence(vehicle.name)
+		self.assertEqual(intel["vehicle"]["is_valid_vin"], 1)
+		self.assertEqual(intel["vehicle"]["drivetrain"], "AWD")
+		self.assertTrue(any(row["customer"] == customer.name and row["is_primary"] for row in intel["owners"]))
 
-	def test_multiple_customers_linked_to_vehicle(self):
+	def test_primary_customer_reassignment_and_secondary_contact(self):
+		from ism.api.tesla import link_vehicle_customer
+
 		cust1 = self.create_test_customer(f"{TEST_PREFIX}Husband")
 		cust2 = self.create_test_customer(f"{TEST_PREFIX}Wife")
 
@@ -48,14 +54,24 @@ class TestRepairVehicle(ISMTestCase):
 			customer=cust1.name,
 		)
 
-		vehicle.add_customer(cust2.name, relationship="Spouse")
-		vehicle.reload()
+		# Secondary driver contact preserves primary owner while creating a linked Contact
+		res_contact = link_vehicle_customer(
+			vehicle=vehicle.name,
+			customer=cust1.name,
+			is_primary=False,
+			relationship="Spouse",
+			contact_name="Jane Secondary",
+			contact_phone="+14165550199",
+		)
+		self.assertEqual(res_contact["primary_customer"], cust1.name)
+		self.assertTrue(res_contact.get("contact"))
+		self.track("Contact", res_contact["contact"])
 
-		linked_customers = [row.customer for row in vehicle.customers]
-		self.assertIn(cust1.name, linked_customers)
-		self.assertIn(cust2.name, linked_customers)
-		self.assertEqual(len(linked_customers), 2)
-		self.assertEqual(vehicle.customer, cust1.name)
+		# Reassigning primary owner updates Repair Vehicle.customer cleanly
+		res_reassign = link_vehicle_customer(vehicle=vehicle.name, customer=cust2.name, is_primary=True)
+		vehicle.reload()
+		self.assertEqual(vehicle.customer, cust2.name)
+		self.assertEqual(res_reassign["primary_customer"], cust2.name)
 
 	def test_lowercase_vin_normalized_and_named_uppercase(self):
 		cust = self.create_test_customer(f"{TEST_PREFIX}Owner_Lower")
@@ -66,7 +82,7 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertEqual(vehicle.name, "5YJ3E1EBXNF123456")
 		self.assertEqual(vehicle.vin, "5YJ3E1EBXNF123456")
 
-	def test_child_table_primary_sync(self):
+	def test_add_customer_reassigns_primary_owner(self):
 		cust1 = self.create_test_customer(f"{TEST_PREFIX}Cust_A")
 		cust2 = self.create_test_customer(f"{TEST_PREFIX}Cust_B")
 
@@ -74,17 +90,10 @@ class TestRepairVehicle(ISMTestCase):
 			vin="5YJ3E1EBXNF123456",
 			customer=cust1.name,
 		)
-		vehicle.add_customer(cust2.name)
-		vehicle.reload()
-
-		# User switches primary in the child table
-		for row in vehicle.customers:
-			row.is_primary = 1 if row.customer == cust2.name else 0
-		vehicle.save(ignore_permissions=True)
+		vehicle.add_customer(cust2.name, is_primary=True)
 		vehicle.reload()
 
 		self.assertEqual(vehicle.customer, cust2.name)
-		self.assertTrue(any(r.customer == cust2.name and r.is_primary for r in vehicle.customers))
 
 	def test_offline_decode_tesla_vin_variants_and_errors(self):
 		"""Verify pure offline VIN decoder handles valid, invalid check digit, short, and non-Tesla VINs."""
@@ -109,28 +118,37 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertIn("17 characters", short_vin["error"])
 
 	def test_vehicle_search_and_intelligence_summary(self):
-		"""Verify indexed vehicle search, multi-customer lookup, service history, and deferred summary."""
+		"""Verify indexed vehicle search, primary owner lookup, service history, and deferred summary."""
 		cust1 = self.create_test_customer(f"{TEST_PREFIX}IntelPrimary")
-		cust2 = self.create_test_customer(f"{TEST_PREFIX}IntelSecondary")
 		vehicle = self.create_test_vehicle(
 			vin="5YJ3E1EBXNF556677",
 			customer=cust1.name,
 			license_plate="EV 8821",
 		)
-		vehicle.add_customer(cust2.name, relationship="Co-Owner")
-		vehicle.append("deferred_services", {
-			"job_title": "Front Control Arm Bushing",
-			"estimated_amount": 650.0,
-			"status": "Open Recommendation",
-			"safety_hazard": 1,
-		})
-		vehicle.append("deferred_services", {
-			"job_title": "Wiper Blades",
-			"estimated_amount": 75.0,
-			"status": "Completed Later",
-			"safety_hazard": 0,
-		})
-		vehicle.save(ignore_permissions=True)
+
+		prior_ro = self.create_test_repair_order(
+			customer=cust1.name,
+			vehicle=vehicle.name,
+			services=[
+				{
+					"service_title": "Front Control Arm Bushing",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"safety_hazard": 1,
+					"labor_hours": 1.0,
+					"labor_rate": 650.0,
+				},
+				{
+					"service_title": "Wiper Blades",
+					"status": "Declined",
+					"deferred_status": "Completed",
+					"safety_hazard": 0,
+					"labor_hours": 1.0,
+					"labor_rate": 75.0,
+				},
+			],
+		)
+		self.assertTrue(prior_ro.name)
 
 		ro = self.create_test_repair_order(customer=cust1.name, vehicle=vehicle.name)
 		ro.append("services", {
@@ -146,20 +164,21 @@ class TestRepairVehicle(ISMTestCase):
 		by_vin = build_vehicle_search_results(query="556677")
 		self.assertTrue(any(r["name"] == vehicle.name for r in by_vin))
 
-		by_co_owner = build_vehicle_search_results(customer=cust2.name)
-		self.assertTrue(any(r["name"] == vehicle.name for r in by_co_owner))
+		by_owner = build_vehicle_search_results(customer=cust1.name)
+		self.assertTrue(any(r["name"] == vehicle.name for r in by_owner))
 
 		by_plate = build_vehicle_search_results(query="EV 8821")
 		self.assertTrue(any(r["name"] == vehicle.name for r in by_plate))
 
 		intel = build_vehicle_intelligence("EV8821")
 		self.assertEqual(intel["vehicle"]["name"], vehicle.name)
-		self.assertEqual(len(intel["owners"]), 2)
-		self.assertEqual(len(intel["service_history"]), 1)
-		self.assertEqual(intel["service_history"][0]["name"], ro.name)
-		self.assertEqual(flt(intel["service_history"][0]["labor_total"]), 150.0)
-		self.assertEqual(flt(intel["service_history"][0]["parts_total"]), 0.0)
-		self.assertEqual(intel["service_history"][0]["services"][0]["service_title"], "Four-Wheel Alignment")
+		self.assertEqual(len(intel["owners"]), 1)
+		self.assertEqual(intel["owners"][0]["customer"], cust1.name)
+		ro_hist = next((h for h in intel["service_history"] if h["name"] == ro.name), None)
+		self.assertIsNotNone(ro_hist)
+		self.assertEqual(flt(ro_hist["labor_total"]), 150.0)
+		self.assertEqual(flt(ro_hist["parts_total"]), 0.0)
+		self.assertEqual(ro_hist["services"][0]["service_title"], "Four-Wheel Alignment")
 		self.assertEqual(intel["deferred_services"]["open_count"], 1)
 		self.assertEqual(intel["deferred_services"]["total_count"], 2)
 		self.assertEqual(intel["deferred_services"]["safety_hazard_count"], 1)
@@ -336,13 +355,13 @@ class TestRepairVehicle(ISMTestCase):
 			update_modified=False,
 		)
 		veh.reload()
-		veh.add_customer(co_owner.name, is_primary=False, relationship="Spouse")
+		veh.add_customer(co_owner.name, is_primary=True, relationship="Owner")
 		veh.reload()
-		self.assertIn(co_owner.name, {row.customer for row in veh.customers})
+		self.assertEqual(veh.customer, co_owner.name)
 
 	def test_license_plate_normalization_display_title_and_propagation(self):
-		"""Verify plate normalization, display_title computation, and propagation to RO, SE, and Shop Board Thread."""
-		from ism.board.projections import ensure_thread_for_ro
+		"""Verify plate normalization, display_title computation, and propagation to RO, SE, and derived board thread."""
+		from ism.board.projections import ensure_thread_for_ro, get_thread_projection
 
 		cust = self.create_test_customer()
 		template = "7SAYGDEE0PF778899"  # 2023 Model Y
@@ -370,9 +389,8 @@ class TestRepairVehicle(ISMTestCase):
 			estimated_duration=60,
 		)
 		thread_key = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", thread_key)
 
-		# Update color and license plate on vehicle -> should propagate to RO, SE, and Shop Board Thread
+		# Update color and license plate on vehicle -> propagates to RO, SE, and derived board projection
 		veh.color = "Ultra Red"
 		veh.license_plate = "red 999"
 		veh.save(ignore_permissions=True)
@@ -382,15 +400,14 @@ class TestRepairVehicle(ISMTestCase):
 		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "vehicle_display"), expected_updated)
 		se_title = frappe.db.get_value("Schedule Entry", se.name, "title")
 		self.assertIn(expected_updated, se_title)
-		thread_vals = frappe.db.get_value(
-			"Shop Board Thread", thread_key, ["vehicle_display", "title"], as_dict=True
-		)
-		self.assertEqual(thread_vals.vehicle_display, expected_updated)
-		self.assertIn(expected_updated, thread_vals.title)
+		thread_vals = get_thread_projection(thread_key)
+		self.assertEqual(thread_vals["vehicle_display"], expected_updated)
+		self.assertIn(expected_updated, thread_vals["title"])
 
 	def test_vehicle_generation_persistence_and_manufactured_month_redecode(self):
-		"""Verify RepairVehicle persists vehicle_generation + recommended_manual_url and re-decodes on manufactured_month."""
+		"""Verify RepairVehicle persists vehicle_generation, computes manual URL on read, and re-decodes on manufactured_month."""
 		from ism.api.tesla import search_vehicles
+		from ism.ism.doctype.repair_vehicle.vehicle_queries import build_vehicle_intelligence
 
 		# 2021 Model S VIN (5YJSA1E5...) splits Classic (Apr 2016 - Jan 2021) vs Palladium (Feb 2021 - May 2025)
 		tpl_ms = "5YJSA1E50MF000123"
@@ -411,13 +428,19 @@ class TestRepairVehicle(ISMTestCase):
 		}).insert(ignore_permissions=True)
 		self.track(veh)
 		self.assertEqual(veh.vehicle_generation, "Model S Apr 2016 - Jan 2021")
-		self.assertEqual(veh.recommended_manual_url, "https://service.tesla.com/docs/ModelS/ServiceManual/en-us/")
+		self.assertEqual(
+			build_vehicle_intelligence(veh.name)["recommended_manual_url"],
+			"https://service.tesla.com/docs/ModelS/ServiceManual/en-us/",
+		)
 
 		veh.manufactured_month = "03/21"
 		veh.save(ignore_permissions=True)
 		veh.reload()
 		self.assertEqual(veh.vehicle_generation, "Model S Feb 2021 - May 2025")
-		self.assertEqual(veh.recommended_manual_url, "https://service.tesla.com/docs/ModelS/ServiceManual/Palladium/en-us/")
+		self.assertEqual(
+			build_vehicle_intelligence(veh.name)["recommended_manual_url"],
+			"https://service.tesla.com/docs/ModelS/ServiceManual/Palladium/en-us/",
+		)
 
 		# Search by generation finds the updated vehicle
 		hits = search_vehicles(generation="Model S Feb 2021 - May 2025")

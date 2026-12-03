@@ -17,10 +17,13 @@ from ism.scheduling.entry_queries import (
 	find_conflicting_vehicle_entries,
 	lock_vehicle_rows_for_identity,
 )
+from ism.scheduling.entry_types import entry_type_requires_repair_order
 from ism.scheduling.skills import (
-	get_required_skills_for_packages,
-	get_required_skills_for_schedule_entry,
-	normalize_skill_requirements,
+	get_required_capabilities_for_packages,
+	get_required_capabilities_for_schedule_entry,
+	has_any_configured_technician_capabilities,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -30,57 +33,6 @@ from ism.scheduling.time_utils import (
 	normalize_time,
 	to_timedelta,
 )
-
-
-def sync_repair_order_schedule_entries(repair_order_name: str, exclude_entry: str | None = None):
-	"""Sync the informational Repair Order Schedule Entry child rows without saving the parent RO."""
-	if not repair_order_name or not frappe.db.exists("Repair Order", repair_order_name):
-		return
-	try:
-		filters = {"repair_order": repair_order_name}
-		if exclude_entry:
-			filters["name"] = ["!=", exclude_entry]
-		entries = frappe.get_all(
-			"Schedule Entry",
-			filters=filters,
-			fields=[
-				"name",
-				"entry_type",
-				"scheduled_date",
-				"scheduled_time",
-				"estimated_duration",
-				"service_bay",
-				"assigned_technician",
-				"status",
-			],
-			order_by="scheduled_date asc, scheduled_time asc",
-		)
-		frappe.db.delete(
-			"Repair Order Schedule Entry",
-			{"parent": repair_order_name, "parenttype": "Repair Order"},
-		)
-		for idx, entry in enumerate(entries, start=1):
-			child = frappe.get_doc({
-				"doctype": "Repair Order Schedule Entry",
-				"parent": repair_order_name,
-				"parenttype": "Repair Order",
-				"parentfield": "schedule_entries",
-				"idx": idx,
-				"schedule_entry": entry.name,
-				"entry_type": entry.entry_type,
-				"scheduled_date": entry.scheduled_date,
-				"scheduled_time": entry.scheduled_time,
-				"estimated_duration": entry.estimated_duration,
-				"service_bay": entry.service_bay,
-				"assigned_technician": entry.assigned_technician,
-				"status": entry.status,
-			})
-			child.db_insert()
-	except Exception:
-		frappe.log_error(
-			title=f"Schedule Entry Sync Failed: {repair_order_name}",
-			message=frappe.get_traceback(),
-		)
 
 
 class ScheduleEntry(Document):
@@ -107,59 +59,58 @@ class ScheduleEntry(Document):
 
 	def get_display_vehicle(self) -> str:
 		"""Returns linked Repair Vehicle display (year, color, model, plate), or provisional vehicle info."""
+		from ism.utils.provisional_vehicle import parse_provisional_vehicle
 		from ism.utils.vehicle_display import format_vehicle_display
 
 		if self.repair_vehicle:
 			return format_vehicle_display(self.repair_vehicle, fallback=self.repair_vehicle)
 
+		pv = parse_provisional_vehicle(self)
 		has_structured = any(
 			[
-				cint(getattr(self, "provisional_vehicle_year", 0) or 0) > 0,
-				(getattr(self, "provisional_vehicle_model", None) or "").strip(),
-				(getattr(self, "provisional_vehicle_color", None) or "").strip(),
-				(getattr(self, "provisional_license_plate", None) or "").strip(),
-				(getattr(self, "provisional_vin_or_plate", None) or "").strip(),
+				cint(pv.get("year") or 0) > 0,
+				(pv.get("model") or "").strip(),
+				(pv.get("color") or "").strip(),
+				(pv.get("license_plate") or "").strip(),
+				(pv.get("vin_or_plate") or "").strip(),
 			]
 		)
 		if has_structured:
 			return format_vehicle_display(
 				{
-					"provisional_vehicle_year": getattr(self, "provisional_vehicle_year", None),
-					"provisional_vehicle_model": getattr(self, "provisional_vehicle_model", None),
-					"provisional_vehicle_color": getattr(self, "provisional_vehicle_color", None),
-					"provisional_license_plate": getattr(self, "provisional_license_plate", None),
-					"provisional_vin_or_plate": getattr(self, "provisional_vin_or_plate", None),
+					"model_year": pv.get("year"),
+					"model": pv.get("model"),
+					"color": pv.get("color"),
+					"license_plate": pv.get("license_plate"),
+					"provisional_vin_or_plate": pv.get("vin_or_plate"),
 				},
-				fallback=self.provisional_vehicle_info or "",
+				fallback=pv.get("info") or "",
 			)
-		if self.provisional_vehicle_info:
-			return self.provisional_vehicle_info
-		gen = (getattr(self, "provisional_vehicle_generation", None) or "").strip()
+		if pv.get("info"):
+			return pv["info"]
+		gen = (pv.get("generation") or "").strip()
 		if gen:
 			return gen
 		return ""
 
 	def _normalize_provisional_fields(self):
-		"""Trim leading/trailing whitespace on provisional intake text fields."""
-		from ism.utils.vehicle_display import normalize_license_plate, normalize_vehicle_color
+		"""Trim leading/trailing whitespace on provisional intake text fields and normalize provisional_vehicle_json."""
+		from ism.utils.provisional_vehicle import format_provisional_vehicle_json, parse_provisional_vehicle
 
 		for fieldname in (
 			"provisional_customer_name",
 			"provisional_phone",
 			"provisional_email",
-			"provisional_vehicle_info",
-			"provisional_vehicle_model",
-			"provisional_vehicle_generation",
-			"provisional_vin_or_plate",
 		):
 			val = getattr(self, fieldname, None)
 			if isinstance(val, str):
 				setattr(self, fieldname, val.strip())
 
-		if hasattr(self, "provisional_vehicle_color") and isinstance(self.provisional_vehicle_color, str):
-			self.provisional_vehicle_color = normalize_vehicle_color(self.provisional_vehicle_color) or ""
-		if hasattr(self, "provisional_license_plate") and isinstance(self.provisional_license_plate, str):
-			self.provisional_license_plate = normalize_license_plate(self.provisional_license_plate) or ""
+		raw_json = getattr(self, "provisional_vehicle_json", None)
+		if raw_json:
+			self.provisional_vehicle_json = format_provisional_vehicle_json(parse_provisional_vehicle(raw_json))
+		elif raw_json is not None:
+			self.provisional_vehicle_json = None
 
 	def _normalize_reschedule_count(self):
 		"""Default reschedule_count to 0 and reject negative values."""
@@ -252,8 +203,6 @@ class ScheduleEntry(Document):
 	def on_update(self):
 		prev_ro = getattr(self, "_prev_repair_order", None)
 		prev_tech = getattr(self, "_prev_assigned_technician", None)
-		if prev_ro and prev_ro != self.repair_order:
-			sync_repair_order_schedule_entries(prev_ro)
 		if self.repair_order:
 			if (
 				(self.assigned_technician != prev_tech or self.repair_order != prev_ro)
@@ -271,23 +220,18 @@ class ScheduleEntry(Document):
 					self.assigned_technician,
 					update_modified=False,
 				)
-			sync_repair_order_schedule_entries(self.repair_order)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},
 		)
 
 	def on_cancel(self):
-		if self.repair_order:
-			sync_repair_order_schedule_entries(self.repair_order)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},
 		)
 
 	def on_trash(self):
-		if self.repair_order:
-			sync_repair_order_schedule_entries(self.repair_order, exclude_entry=self.name)
 		frappe.publish_realtime(
 			"ism_calendar_update",
 			{"schedule_entry": self.name, "bay": self.service_bay, "date": str(self.scheduled_date)},
@@ -361,12 +305,11 @@ class ScheduleEntry(Document):
 				self.items_summary = "\n".join(summary_lines)
 
 	def validate_repair_order_requirement(self):
-		"""Enforce linked Repair Order if required by Schedule Entry Type."""
+		"""Enforce linked Repair Order if required by Schedule Entry entry_type."""
 		if not self.entry_type:
 			return
 
-		requires_ro = frappe.db.get_value("Schedule Entry Type", self.entry_type, "requires_repair_order")
-		if requires_ro and not self.repair_order:
+		if entry_type_requires_repair_order(self.entry_type) and not self.repair_order:
 			frappe.throw(
 				_("Schedule Entry of type '{0}' requires a linked Repair Order.").format(self.entry_type),
 				frappe.MandatoryError,
@@ -420,12 +363,13 @@ class ScheduleEntry(Document):
 				frappe.ValidationError,
 			)
 
-	def _resolve_required_skills_for_pool(self):
-		raw_snapshot = getattr(self, "required_skills_json", None)
+	def _resolve_required_capabilities_for_pool(self):
+		raw_snapshot = getattr(self, "required_capabilities_json", None)
 		if raw_snapshot:
-			parsed = normalize_skill_requirements(raw_snapshot)
+			parsed = parse_capabilities(raw_snapshot)
 			if parsed:
-				return parsed
+				_bay_caps, tech_caps = split_capabilities_by_target(parsed)
+				return tech_caps
 
 		raw_pkgs = getattr(self, "booked_packages_json", None)
 		if raw_pkgs:
@@ -448,9 +392,13 @@ class ScheduleEntry(Document):
 						if pid and str(pid).strip():
 							pkg_ids.append(str(pid).strip())
 				if pkg_ids:
-					return get_required_skills_for_packages(list(dict.fromkeys(pkg_ids)))
+					all_caps = get_required_capabilities_for_packages(list(dict.fromkeys(pkg_ids)))
+					_bay_caps, tech_caps = split_capabilities_by_target(all_caps)
+					return tech_caps
 
-		return get_required_skills_for_schedule_entry(self)
+		all_entry_caps = get_required_capabilities_for_schedule_entry(self)
+		_bay_caps, tech_caps = split_capabilities_by_target(all_entry_caps)
+		return tech_caps
 
 	def validate_technician_pool(self):
 		"""Validate technician pool capacity gating."""
@@ -468,29 +416,30 @@ class ScheduleEntry(Document):
 		if not settings.get("enable_technician_capacity"):
 			return
 
-		designation = settings.get("technician_designation") or "Technician"
-		emp = frappe.qb.DocType("Employee")
-		active_tech_rows = (
-			frappe.qb.from_(emp)
-			.select(emp.name)
-			.where(emp.designation == designation)
-			.where(emp.status == "Active")
-			.orderby(emp.name)
-			.for_update()
-			.run()
-		)
+		active_tech_rows = []
+		if frappe.db.exists("DocType", "Employee") and frappe.db.has_column("Employee", "is_shop_technician"):
+			emp = frappe.qb.DocType("Employee")
+			active_tech_rows = (
+				frappe.qb.from_(emp)
+				.select(emp.name)
+				.where(emp.status == "Active")
+				.where(emp.is_shop_technician == 1)
+				.orderby(emp.name)
+				.for_update()
+				.run()
+			)
 		if is_demo_mode() and not active_tech_rows:
 			return
 
-		req_skills = self._resolve_required_skills_for_pool()
-		if req_skills and not frappe.db.exists("Technician Profile", {"is_active": 1}):
-			req_skills = []
+		req_caps = self._resolve_required_capabilities_for_pool()
+		if req_caps and not has_any_configured_technician_capabilities():
+			req_caps = []
 		pool = _get_technician_pool_availability(
 			date=str(self.scheduled_date),
 			start_time=self.scheduled_time,
 			duration_minutes=self.estimated_duration or 60,
 			exclude_entry=self.name,
-			required_skills=req_skills or None,
+			required_capabilities=req_caps or None,
 			use_current_read=True,
 		)
 

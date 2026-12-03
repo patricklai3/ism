@@ -31,12 +31,6 @@ class TestPortalInvoices(ISMTestCase):
 		clear_email_rate_limits()
 		clear_portal_auth_rate_limits()
 		self._orig_print_format = frappe.db.get_single_value("ISM Settings", "portal_invoice_print_format")
-		self._orig_rcpt_limit = frappe.db.get_single_value(
-			"ISM Settings", "transactional_email_rate_limit_per_hour"
-		)
-		self._orig_ip_limit = frappe.db.get_single_value(
-			"ISM Settings", "transactional_email_ip_rate_limit_per_hour"
-		)
 		self.customer = self.create_test_customer(email_id="driver@example.com")
 		self.vehicle = self.create_test_vehicle(customer=self.customer.name)
 		self.item_code = self.get_or_create_test_item()
@@ -48,12 +42,6 @@ class TestPortalInvoices(ISMTestCase):
 			super().tearDown()
 		finally:
 			frappe.db.set_single_value("ISM Settings", "portal_invoice_print_format", self._orig_print_format)
-			frappe.db.set_single_value(
-				"ISM Settings", "transactional_email_rate_limit_per_hour", self._orig_rcpt_limit
-			)
-			frappe.db.set_single_value(
-				"ISM Settings", "transactional_email_ip_rate_limit_per_hour", self._orig_ip_limit
-			)
 			frappe.db.commit()
 			frappe.clear_cache(doctype="ISM Settings")
 			frappe.db.value_cache.clear()
@@ -301,11 +289,17 @@ class TestPortalInvoices(ISMTestCase):
 				email_sales_invoice_copy(ro.name, recipient_email=bad_email)
 
 		# Per-recipient rate limit propagation via P1 dispatch_transactional_email
-		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 2)
-		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 10)
-		frappe.clear_cache(doctype="ISM Settings")
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 2,
+					"transactional_email_ip_rate_limit_per_hour": 10,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			r1 = email_sales_invoice_copy(
 				ro.name, recipient_email="rltest@example.com", client_ip="198.51.100.1"
 			)
@@ -326,11 +320,17 @@ class TestPortalInvoices(ISMTestCase):
 
 		# Per-IP rate limit propagation via P1 dispatch_transactional_email
 		clear_email_rate_limits()
-		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 10)
-		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 1)
-		frappe.clear_cache(doctype="ISM Settings")
-
-		with patch("frappe.sendmail") as mock_sendmail:
+		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 10,
+					"transactional_email_ip_rate_limit_per_hour": 1,
+				},
+				clear=False,
+			),
+			patch("frappe.sendmail") as mock_sendmail,
+		):
 			ip1 = email_sales_invoice_copy(
 				ro.name, recipient_email="ip1@example.com", client_ip="198.51.100.99"
 			)
@@ -442,11 +442,15 @@ class TestPortalInvoices(ISMTestCase):
 
 		# 1. Per-recipient email quota exhausted -> _render_pdf_for_invoice NOT called on 2nd attempt
 		clear_email_rate_limits()
-		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 1)
-		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 10)
-		frappe.clear_cache(doctype="ISM Settings")
-
 		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 1,
+					"transactional_email_ip_rate_limit_per_hour": 10,
+				},
+				clear=False,
+			),
 			patch(
 				"ism.portal.invoices._render_pdf_for_invoice",
 				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),
@@ -470,11 +474,15 @@ class TestPortalInvoices(ISMTestCase):
 
 		# 2. Per-IP email quota exhausted -> _render_pdf_for_invoice NOT called on 2nd attempt
 		clear_email_rate_limits()
-		frappe.db.set_single_value("ISM Settings", "transactional_email_rate_limit_per_hour", 10)
-		frappe.db.set_single_value("ISM Settings", "transactional_email_ip_rate_limit_per_hour", 1)
-		frappe.clear_cache(doctype="ISM Settings")
-
 		with (
+			patch.dict(
+				frappe.conf,
+				{
+					"transactional_email_rate_limit_per_hour": 10,
+					"transactional_email_ip_rate_limit_per_hour": 1,
+				},
+				clear=False,
+			),
 			patch(
 				"ism.portal.invoices._render_pdf_for_invoice",
 				return_value=("Invoice-TEST.pdf", b"%PDF-1.4\n"),

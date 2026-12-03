@@ -23,7 +23,7 @@ from ism.ism.doctype.repair_vehicle.repair_vehicle import (
 	resolve_vehicle_identifier,
 )
 from ism.permissions import require_manager_or_advisor
-from ism.scheduling.capacity import parse_required_tags
+from ism.scheduling.skills import format_capabilities_json, parse_capabilities
 from ism.utils.tesla_manual import (
 	detect_service_side,
 	get_generation_catalog,
@@ -213,7 +213,7 @@ def import_tesla_procedure(
 			"correction_code": correction_code,
 			"frt": proc_data["frt"],
 			"labor_amount": flt(getattr(first_skipped, "labor_amount", 0), 2),
-			"required_equipment_tags": parse_required_tags(getattr(first_skipped, "required_equipment_tags", None)),
+			"required_capabilities": parse_capabilities(getattr(first_skipped, "required_capabilities_json", None)),
 			"service_row": first_skipped.as_dict() if hasattr(first_skipped, "as_dict") else None,
 			"count_added": 0,
 			"count_updated": 0,
@@ -258,8 +258,8 @@ def import_tesla_procedure(
 	action_taken = outcome["action"]
 	title = proc_data["title"]
 	correction_code = proc_data["correction_code"]
-	last_row_tags = (
-		parse_required_tags(getattr(last_row, "required_equipment_tags", None))
+	last_row_caps = (
+		parse_capabilities(getattr(last_row, "required_capabilities_json", None))
 		if last_row
 		else []
 	)
@@ -273,7 +273,7 @@ def import_tesla_procedure(
 				"correction_code": correction_code,
 				"frt": proc_data["frt"],
 				"action": action_taken,
-				"required_equipment_tags": last_row_tags,
+				"required_capabilities": last_row_caps,
 			},
 			doctype="Repair Order",
 			docname=ro.name,
@@ -293,7 +293,7 @@ def import_tesla_procedure(
 		"correction_code": correction_code,
 		"frt": proc_data["frt"],
 		"labor_amount": labor_amount,
-		"required_equipment_tags": last_row_tags,
+		"required_capabilities": last_row_caps,
 		"service_row": last_row.as_dict() if hasattr(last_row, "as_dict") else None,
 		"count_added": outcome["count_added"],
 		"count_updated": outcome["count_updated"],
@@ -386,28 +386,8 @@ def query_service_packages_for_vehicle(
 		order_by="modified desc",
 	)
 
-	names = [r["name"] for r in rows]
-	compat_by_parent: dict[str, list[dict[str, Any]]] = {}
-	if names:
-		compat_rows = frappe.get_all(
-			"Service Package Generation",
-			filters={"parenttype": "Service Package", "parent": ["in", names]},
-			fields=[
-				"parent",
-				"applicable_model",
-				"generation_name",
-				"year_from",
-				"month_from",
-				"year_to",
-				"month_to",
-			],
-		)
-		for crow in compat_rows:
-			compat_by_parent.setdefault(crow["parent"], []).append(crow)
-
 	eligible = []
 	for row in rows:
-		row["generation_compatibility"] = compat_by_parent.get(row["name"], [])
 		if v_model and not is_package_eligible_for_vehicle(
 			row,
 			vehicle_model=v_model,
@@ -494,14 +474,20 @@ def link_vehicle_customer(
 	vehicle: str,
 	customer: str,
 	is_primary: Any = False,
-	relationship: Optional[str] = None,
+	relationship: str | None = None,
+	contact_name: str | None = None,
+	contact_phone: str | None = None,
+	contact_email: str | None = None,
 ) -> dict[str, Any]:
-	"""Link or update a secondary or primary customer owner on a Repair Vehicle."""
+	"""Assign primary customer on a Repair Vehicle and optionally link/create a secondary driver Contact."""
 	require_manager_or_advisor()
 	frappe.has_permission("Repair Vehicle", "write", throw=True)
 	vehicle = _require_non_empty_str(vehicle, "Vehicle")
 	customer = _require_non_empty_str(customer, "Customer")
 	relationship = _optional_str(relationship, "Relationship")
+	contact_name = _optional_str(contact_name, "Contact Name")
+	contact_phone = _optional_str(contact_phone, "Contact Phone")
+	contact_email = _optional_str(contact_email, "Contact Email")
 
 	if not frappe.db.exists("Customer", customer):
 		frappe.throw(frappe._("Customer {0} does not exist.").format(customer), frappe.DoesNotExistError)
@@ -510,25 +496,49 @@ def link_vehicle_customer(
 	vehicle_name = resolve_vehicle_identifier(vehicle)
 	vdoc = frappe.get_doc("Repair Vehicle", vehicle_name)
 	vdoc.check_permission("write")
-	vdoc.add_customer(
-		customer=customer,
-		is_primary=_coerce_bool(is_primary),
-		relationship=relationship,
-	)
-	vdoc.reload()
-	return {
+
+	has_secondary_contact = bool(contact_name or contact_phone or contact_email)
+	primary_flag = _coerce_bool(is_primary)
+	if primary_flag or not vdoc.customer:
+		vdoc.add_customer(
+			customer=customer,
+			is_primary=True,
+			relationship=relationship,
+		)
+		vdoc.reload()
+
+	linked_contact_name: str | None = None
+	if has_secondary_contact:
+		frappe.has_permission("Contact", "create", throw=True)
+		display_name = contact_name or relationship or customer
+		name_parts = display_name.split(None, 1)
+		first_name = name_parts[0]
+		last_name = name_parts[1] if len(name_parts) > 1 else ""
+		contact_payload: dict[str, Any] = {
+			"doctype": "Contact",
+			"first_name": first_name,
+			"last_name": last_name,
+			"designation": relationship or "Secondary Driver",
+			"links": [{"link_doctype": "Customer", "link_name": vdoc.customer or customer}],
+		}
+		if contact_email:
+			contact_payload["email_ids"] = [{"email_id": contact_email, "is_primary": 1}]
+		if contact_phone:
+			contact_payload["phone_nos"] = [{"phone": contact_phone, "is_primary_mobile_no": 1}]
+		contact_doc = frappe.get_doc(contact_payload)
+		contact_doc.insert()
+		linked_contact_name = contact_doc.name
+
+	from ism.ism.doctype.repair_vehicle.vehicle_queries import _collect_vehicle_owners
+
+	result: dict[str, Any] = {
 		"vehicle": vdoc.name,
 		"primary_customer": vdoc.customer,
-		"owners": [
-			{
-				"customer": row.customer,
-				"customer_name": row.customer_name,
-				"is_primary": cint(row.is_primary),
-				"relationship": row.relationship or "",
-			}
-			for row in (vdoc.customers or [])
-		],
+		"owners": _collect_vehicle_owners(vdoc),
 	}
+	if linked_contact_name:
+		result["contact"] = linked_contact_name
+	return result
 
 
 def _require_non_empty_str(value: Any, label: str) -> str:
@@ -671,7 +681,7 @@ def _parse_raw_procedure_data(data: Optional[Union[dict[str, Any], str]]) -> dic
 
 def _ro_has_prior_authorization(ro) -> bool:
 	return bool(
-		ro.authorized_at
+		getattr(ro, "approval_logs", None)
 		or any(s.status == "Approved" for s in (ro.services or []))
 		or ro.approval_status in ("Approved", "Partially Approved")
 		or ro.status in ("Authorized - In Progress", "Waiting on Parts", "Work Completed", "Billed / Paid")
@@ -855,7 +865,7 @@ def _apply_operations_to_ro(
 		)
 		model_val = getattr(pkg, "applicable_model", None) or proc_data.get("applicable_model", "")
 		gen_val = getattr(pkg, "applicable_generation", None) or proc_data.get("applicable_generation", "")
-		tags_str = row_fields.get("required_equipment_tags") or ""
+		caps_json = row_fields.get("required_capabilities_json") or "[]"
 		parts_total = flt(row_fields.get("parts_total", 0.0), 2)
 		row_fields.update({
 			"applicable_model": model_val,
@@ -865,7 +875,7 @@ def _apply_operations_to_ro(
 			"labor_amount": labor_amount,
 			"total_amount": flt(labor_amount + parts_total, 2),
 			"tesla_manual_url": proc_url or row_fields.get("tesla_manual_url") or "",
-			"required_equipment_tags": tags_str,
+			"required_capabilities_json": caps_json,
 		})
 
 		if existing_service and conflict_policy == "overwrite":
@@ -884,7 +894,7 @@ def _apply_operations_to_ro(
 			existing_service.tesla_manual_url = row_fields["tesla_manual_url"]
 			existing_service.applicable_model = model_val
 			existing_service.applicable_generation = gen_val
-			existing_service.required_equipment_tags = tags_str
+			existing_service.required_capabilities_json = caps_json
 			if advisor_notes:
 				existing_service.advisor_notes = advisor_notes
 			affected_rows.append(existing_service)
@@ -929,7 +939,7 @@ def _extract_parts_for_side(pkg, side: str = "Both", company: Optional[str] = No
 			parts_total += amt
 			parts_list.append({
 				"item_code": row.item_code,
-				"item_name": row.item_name or item_doc.item_name,
+				"item_name": item_doc.item_name,
 				"qty": qty,
 				"uom": getattr(row, "uom", None) or item_doc.stock_uom or "Nos",
 				"rate": rate,
@@ -992,19 +1002,19 @@ def _upsert_service_package(proc_data, proc_url=""):
 		for t in (normalized.get("suggested_equipment_tags") or [])
 		if str(t).strip()
 	]
-	valid_tags = (
+	valid_caps = (
 		set(
 			frappe.get_all(
-				"Equipment Tag",
-				filters={"name": ["in", suggested_candidates]},
+				"Shop Capability",
+				filters={"name": ["in", suggested_candidates], "is_active": 1},
 				pluck="name",
 			)
 		)
-		if suggested_candidates and frappe.db.exists("DocType", "Equipment Tag")
+		if suggested_candidates and frappe.db.exists("DocType", "Shop Capability")
 		else set()
 	)
-	pkg_equipment_tags = [
-		{"equipment_tag": t} for t in dict.fromkeys(suggested_candidates) if t in valid_tags
+	pkg_capabilities = [
+		t for t in dict.fromkeys(suggested_candidates) if t in valid_caps
 	]
 	doc_fields = {
 		"doctype": "Service Package",
@@ -1014,7 +1024,7 @@ def _upsert_service_package(proc_data, proc_url=""):
 		"correction_code": correction_code,
 		"standard_labor_hours": frt or 1.0,
 		"is_flat_rate": 0,
-		"equipment_tags": pkg_equipment_tags,
+		"required_capabilities_json": format_capabilities_json(pkg_capabilities),
 		"is_symmetrical": cint(normalized["is_symmetrical"]),
 		"rh_correction_code": normalized["rh_correction_code"],
 		"tesla_manual_url": normalized["tesla_manual_url"],

@@ -958,7 +958,7 @@ def checkout_repair_order(
 		"grand_total": flt(ro.grand_total, 2),
 		"paid_amount": flt(getattr(ro, "paid_amount", 0.0), 2),
 		"outstanding_amount": flt(ro.outstanding_amount, 2),
-		"vehicle_released": cint(ro.vehicle_released),
+		"vehicle_released": 1 if ro.status == "Closed / Released" else 0,
 		"odometer_out": ro.odometer_out,
 		"checkout_date": ro.checkout_date,
 	}
@@ -1033,7 +1033,6 @@ def execute_toggle_ro_services_completion(
 		else:
 			target_service.completed_at = None
 			target_service.completed_by = None
-			target_service.actual_duration_hours = 0.0
 
 		if ro.docstatus == 1 and target_service.name and not str(target_service.name).startswith("new-"):
 			frappe.db.set_value(
@@ -1043,7 +1042,6 @@ def execute_toggle_ro_services_completion(
 					"is_completed": target_service.is_completed,
 					"completed_at": target_service.completed_at,
 					"completed_by": target_service.completed_by,
-					"actual_duration_hours": target_service.actual_duration_hours,
 				},
 				update_modified=False,
 			)

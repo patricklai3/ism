@@ -80,6 +80,14 @@ def default_offline_eval_manifest(target_date: Optional[str] = None) -> dict[str
 			"tire_quick": "Bay 4 - Tire & Quick Service",
 			"offline": "Bay 5 - Offline",
 		},
+		"capabilities": {
+			"lift": "Lift",
+			"alignment_rack": "Alignment Rack",
+			"ev_hv": "EV High Voltage",
+			"hv_battery_station": "HV Battery Station",
+			"adas_target": "ADAS Calibration Target",
+			"tire_balancer": "Tire Mount & Road Force Balancer",
+		},
 		"equipment_tags": {
 			"lift": "Lift",
 			"alignment_rack": "Alignment Rack",
@@ -993,7 +1001,7 @@ def _probe_partially_approved_deferred(ro_id: str, idx: int) -> ProbeSpec:
 	return ProbeSpec(
 		id=f"partially_approved_deferred_{idx}",
 		category="partially_approved_deferred",
-		description=f"Verify declined lines synced to Vehicle Deferred Service for {ro_id}",
+		description=f"Verify declined Repair Order Service lines returned as deferred services for {ro_id}",
 		command="deferred",
 		args=["deferred", "--repair-order", ro_id],
 		check_fn=_check,

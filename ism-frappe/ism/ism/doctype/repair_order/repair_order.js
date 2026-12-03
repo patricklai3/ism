@@ -397,7 +397,7 @@ function _show_checkout_release_dialog(frm, preview) {
 		</div>
 	`;
 
-	const has_active_phone_key = frm.doc.tesla_phone_key_status === "Provided";
+	const has_active_phone_key = frm.doc.phone_key_status === "Provided";
 
 	const checkout_fields = [
 		{
@@ -753,14 +753,16 @@ function open_import_tesla_procedure_dialog(frm) {
 	});
 	d.show();
 	if (frm.doc.vehicle) {
-		frappe.db
-			.get_value("Repair Vehicle", frm.doc.vehicle, ["model", "model_year", "vehicle_generation", "recommended_manual_url"])
-			.then((r) => {
-				const veh = r?.message;
+		frappe.call({
+			method: "ism.api.tesla.get_vehicle_intelligence",
+			args: { vehicle: frm.doc.vehicle, history_limit: 1 },
+			callback: (r) => {
+				const intel = r?.message;
+				const veh = intel?.vehicle;
 				if (!veh) return;
 				const labelParts = [veh.model_year, veh.model, veh.vehicle_generation].filter(Boolean);
 				const safeLabel = frappe.utils.escape_html(labelParts.join(" — "));
-				const manualUrl = veh.recommended_manual_url || "";
+				const manualUrl = intel.recommended_manual_url || veh.recommended_manual_url || "";
 				const htmlField = d.get_field("vehicle_manual_hint");
 				if (!htmlField) return;
 				if (manualUrl) {
@@ -778,7 +780,8 @@ function open_import_tesla_procedure_dialog(frm) {
 						`<div class="text-muted small mb-2"><strong>${__("Vehicle:")}</strong> ${safeLabel}</div>`
 					);
 				}
-			});
+			},
+		});
 	}
 }
 
@@ -1356,11 +1359,11 @@ frappe.ui.form.on("Repair Order", {
 		const status = frm.doc.status;
 		const is_approved = ["Approved", "Partially Approved"].includes(frm.doc.approval_status);
 		const show_workshop = is_approved || WORKSHOP_RO_STATUSES.includes(status);
+		const is_released = status === "Closed / Released";
 		const show_billing =
 			BILLING_RO_STATUSES.includes(status) ||
 			frm.doc.vehicle_location === "Completed / Parked in Lot" ||
-			Boolean(frm.doc.vehicle_released) ||
-			(Boolean(frm.doc.deposit_request_status) && frm.doc.deposit_request_status !== "None") ||
+			is_released ||
 			flt(frm.doc.deposit_amount) > 0;
 
 		const toggle_tab = (fieldname, show) => {
@@ -1377,6 +1380,7 @@ frappe.ui.form.on("Repair Order", {
 
 		const status = frm.doc.status;
 		if (CLOSED_RO_STATUSES.includes(status)) return;
+		const is_released = status === "Closed / Released";
 
 		const is_approved = ["Approved", "Partially Approved"].includes(frm.doc.approval_status);
 		const unapproved_rows = get_unapproved_service_rows(frm);
@@ -1418,7 +1422,7 @@ frappe.ui.form.on("Repair Order", {
 			open_apply_inspection_template_dialog(frm);
 		}, __("Actions"));
 
-		if (!frm.doc.vehicle_released) {
+		if (!is_released) {
 			frm.add_custom_button(__("❌ Cancel Repair Order"), () => {
 				frappe.confirm(
 					__("Cancel Repair Order {0}? This cannot be undone.", [frm.doc.name]),
@@ -1451,91 +1455,98 @@ frappe.ui.form.on("Repair Order", {
 		}
 
 		if (!frm.doc.sales_invoice && !CLOSED_RO_STATUSES.includes(status)) {
-			if (frm.doc.deposit_request_status !== "Requested") {
-				frm.add_custom_button(__("Request Online Deposit"), () => {
-					const d = new frappe.ui.Dialog({
-						title: __("Request Online Deposit"),
-						fields: [
-							{
-								fieldname: "amount",
-								fieldtype: "Currency",
-								label: __("Deposit Amount (CAD)"),
-								reqd: 1,
-							},
-							{
-								fieldname: "note",
-								fieldtype: "Data",
-								label: __("Note (Optional)"),
-							},
-						],
-						primary_action_label: __("Send Request"),
-						primary_action(values) {
-							if (ro_flt(values.amount, 2) <= 0) {
-								frappe.msgprint(__("Deposit amount must be greater than 0."));
-								return;
-							}
-							frappe.call({
-								method: "ism.api.payments.request_ro_deposit",
-								args: {
-									repair_order: frm.doc.name,
-									amount: ro_flt(values.amount, 2),
-									note: values.note || null,
-								},
-								freeze: true,
-								freeze_message: __("Requesting online deposit..."),
-								callback: (r) => {
-									if (!r.exc) {
-										d.hide();
-										frappe.show_alert({
-											message: __("Online deposit requested."),
-											indicator: "green",
-										});
-										frm.reload_doc();
+			frappe.call({
+				method: "ism.api.payments.get_ro_payment_ledger",
+				args: { repair_order: frm.doc.name },
+				callback: (r) => {
+					const depStatus = r?.message?.payment_state?.deposit_request?.status || "None";
+					if (depStatus !== "Requested") {
+						frm.add_custom_button(__("Request Online Deposit"), () => {
+							const d = new frappe.ui.Dialog({
+								title: __("Request Online Deposit"),
+								fields: [
+									{
+										fieldname: "amount",
+										fieldtype: "Currency",
+										label: __("Deposit Amount (CAD)"),
+										reqd: 1,
+									},
+									{
+										fieldname: "note",
+										fieldtype: "Data",
+										label: __("Note (Optional)"),
+									},
+								],
+								primary_action_label: __("Send Request"),
+								primary_action(values) {
+									if (ro_flt(values.amount, 2) <= 0) {
+										frappe.msgprint(__("Deposit amount must be greater than 0."));
+										return;
 									}
+									frappe.call({
+										method: "ism.api.payments.request_ro_deposit",
+										args: {
+											repair_order: frm.doc.name,
+											amount: ro_flt(values.amount, 2),
+											note: values.note || null,
+										},
+										freeze: true,
+										freeze_message: __("Requesting online deposit..."),
+										callback: (res) => {
+											if (!res.exc) {
+												d.hide();
+												frappe.show_alert({
+													message: __("Online deposit requested."),
+													indicator: "green",
+												});
+												frm.reload_doc();
+											}
+										},
+									});
 								},
 							});
-						},
-					});
-					d.show();
-				}, __("Billing"));
-			} else {
-				frm.add_custom_button(__("Cancel Deposit Request"), () => {
-					frappe.prompt(
-						[
-							{
-								fieldname: "reason",
-								fieldtype: "Data",
-								label: __("Reason (Optional)"),
-							},
-						],
-						(values) => {
-							frappe.call({
-								method: "ism.api.payments.cancel_ro_deposit_request",
-								args: {
-									repair_order: frm.doc.name,
-									reason: values.reason || null,
+							d.show();
+						}, __("Billing"));
+					} else {
+						frm.add_custom_button(__("Cancel Deposit Request"), () => {
+							frappe.prompt(
+								[
+									{
+										fieldname: "reason",
+										fieldtype: "Data",
+										label: __("Reason (Optional)"),
+									},
+								],
+								(values) => {
+									frappe.call({
+										method: "ism.api.payments.cancel_ro_deposit_request",
+										args: {
+											repair_order: frm.doc.name,
+											reason: values.reason || null,
+										},
+										freeze: true,
+										freeze_message: __("Cancelling deposit request..."),
+										callback: (res) => {
+											if (!res.exc) {
+												frappe.show_alert({
+													message: __("Deposit request cancelled."),
+													indicator: "orange",
+												});
+												frm.reload_doc();
+											}
+										},
+									});
 								},
-								freeze: true,
-								freeze_message: __("Cancelling deposit request..."),
-								callback: (r) => {
-									if (!r.exc) {
-										frappe.show_alert({
-											message: __("Deposit request cancelled."),
-											indicator: "orange",
-										});
-										frm.reload_doc();
-									}
-								},
-							});
-						},
-						__("Cancel Deposit Request"),
-						__("Cancel Request")
-					);
-				}, __("Billing"));
-			}
+								__("Cancel Deposit Request"),
+								__("Cancel Request")
+							);
+						}, __("Billing"));
+					}
+				},
+			});
 		}
 
-		if (status === "Work Completed" && !frm.doc.vehicle_released) {
+		if (status === "Work Completed" && !is_released) {
 			frm.add_custom_button(__("💳 Checkout & Release"), () => {
 				open_checkout_release_dialog(frm);
 			}).addClass("btn-primary font-weight-bold");
@@ -1674,7 +1685,7 @@ frappe.ui.form.on("Repair Order", {
 
 	setup_pin_to_drive_controls(frm) {
 		if (frm.is_new() || frm.doc.docstatus === 2) return;
-		if (frm.doc.pin_to_drive_status !== "Provided") return;
+		if (frm.doc.pin_status !== "Provided") return;
 		if (PIN_PURGE_RO_STATUSES.includes(frm.doc.status)) return;
 
 		const allowed_roles = [
@@ -1783,7 +1794,7 @@ frappe.ui.form.on("Repair Order", {
 
 	setup_phone_key_controls(frm) {
 		if (frm.is_new() || frm.doc.docstatus === 2) return;
-		if (frm.doc.tesla_phone_key_status !== "Provided") return;
+		if (frm.doc.phone_key_status !== "Provided") return;
 		if (PIN_PURGE_RO_STATUSES.includes(frm.doc.status)) return;
 
 		const allowed_roles = [
@@ -2023,7 +2034,7 @@ frappe.ui.form.on("Repair Order Service", {
 				frappe.model.set_value(cdt, cdn, "applicable_model", pkg.applicable_model || "");
 				frappe.model.set_value(cdt, cdn, "applicable_generation", pkg.applicable_generation || "");
 				frappe.model.set_value(cdt, cdn, "is_flat_rate", pkg.is_flat_rate ? 1 : 0);
-				frappe.model.set_value(cdt, cdn, "required_equipment_tags", pkg.required_equipment_tags || "");
+				frappe.model.set_value(cdt, cdn, "required_capabilities_json", pkg.required_capabilities_json || "[]");
 				frappe.model.set_value(cdt, cdn, "tesla_manual_url", pkg.tesla_manual_url || "");
 				if (pkg.service_position) {
 					frappe.model.set_value(cdt, cdn, "service_position", pkg.service_position);

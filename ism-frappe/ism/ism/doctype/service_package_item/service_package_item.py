@@ -1,6 +1,8 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
+from __future__ import annotations
+
 import frappe
 from frappe.model.document import Document
 
@@ -20,18 +22,21 @@ def normalize_part_side(side):
 
 
 def normalize_package_item_slot_and_side(row, is_symmetrical=1, enforce_package_symmetry=True):
-	"""Normalize slot_number, component_slot label, and side on a Service Package Item row."""
-	from ism.api.parts import format_slot_label, has_lhrh_designation, parse_slot_number
+	"""Normalize slot_number and side on a Service Package Item row."""
+	from ism.api.parts import has_lhrh_designation
 
 	slot_num = getattr(row, "slot_number", None)
 	if slot_num is None or slot_num == "":
-		slot_num = parse_slot_number(getattr(row, "component_slot", None))
+		slot_num = 1
 	row.slot_number = frappe.utils.cint(slot_num)
-	row.component_slot = format_slot_label(row.slot_number)
 
 	row.side = normalize_part_side(getattr(row, "side", None))
 	if enforce_package_symmetry and not is_symmetrical and row.side != "Both":
-		part_ident = f"{getattr(row, 'item_code', '') or ''} {getattr(row, 'item_name', '') or ''}"
+		item_code = getattr(row, "item_code", "") or ""
+		item_name = ""
+		if item_code and frappe.db.exists("Item", item_code):
+			item_name = frappe.db.get_value("Item", item_code, "item_name") or ""
+		part_ident = f"{item_code} {item_name}"
 		if not has_lhrh_designation(part_ident):
 			row.side = "Both"
 

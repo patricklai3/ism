@@ -157,15 +157,8 @@ def get_calendar_events(start, end, filters=None):
 		"customer",
 		"provisional_customer_name",
 		"repair_vehicle",
-		"provisional_vehicle_info",
-		"provisional_vehicle_year",
-		"provisional_vehicle_model",
-		"provisional_vin_or_plate",
+		"provisional_vehicle_json",
 	]
-	if frappe.db.has_column("Schedule Entry", "provisional_vehicle_color"):
-		query_fields.append("provisional_vehicle_color")
-	if frappe.db.has_column("Schedule Entry", "provisional_license_plate"):
-		query_fields.append("provisional_license_plate")
 
 	entries = frappe.get_list(
 		"Schedule Entry",
@@ -175,6 +168,8 @@ def get_calendar_events(start, end, filters=None):
 		order_by="scheduled_date asc, scheduled_time asc",
 		limit_page_length=1000,
 	)
+
+	from ism.utils.provisional_vehicle import parse_provisional_vehicle
 
 	vehicle_map = get_vehicle_display_map(
 		[entry.get("repair_vehicle") for entry in entries if entry.get("repair_vehicle")]
@@ -208,16 +203,17 @@ def get_calendar_events(start, end, filters=None):
 		if veh_name and veh_name in vehicle_map:
 			v_info = vehicle_map[veh_name]
 		else:
+			pv = parse_provisional_vehicle(entry)
 			v_info = build_vehicle_display_dict(
 				{
-					"model_year": entry.get("provisional_vehicle_year"),
-					"model": entry.get("provisional_vehicle_model"),
-					"color": entry.get("provisional_vehicle_color"),
-					"license_plate": entry.get("provisional_license_plate"),
-					"vin": entry.get("provisional_vin_or_plate"),
-					"display_title": entry.get("provisional_vehicle_info"),
+					"model_year": pv.get("year"),
+					"model": pv.get("model"),
+					"color": pv.get("color"),
+					"license_plate": pv.get("license_plate"),
+					"vin": pv.get("vin_or_plate"),
+					"display_title": pv.get("info"),
 				},
-				fallback=entry.get("provisional_vehicle_info") or veh_name or "",
+				fallback=pv.get("info") or veh_name or "",
 			)
 
 		events.append({

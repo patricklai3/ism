@@ -184,7 +184,7 @@ class TestUnifiedSignals(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Order",
 			ro_done.name,
-			{"status": "Work Completed", "grand_total": 250.0, "outstanding_amount": 250.0, "vehicle_released": 0},
+			{"status": "Work Completed", "grand_total": 250.0, "outstanding_amount": 250.0},
 			update_modified=False,
 		)
 
@@ -324,23 +324,15 @@ class TestUnifiedSignals(ISMTestCase):
 		)
 
 		# 1. tech_capture via emit_tech_capture_signal
-		from ism.board.projections import ensure_thread_for_ro
-
-		tkey = ensure_thread_for_ro(ro.name)
-		self.track("Shop Board Thread", tkey)
 		board_ev = frappe.get_doc(
 			{
 				"doctype": "Shop Board Event",
-				"thread": tkey,
-				"thread_type": "REPAIR_ORDER",
 				"repair_order": ro.name,
 				"actor_type": "TECH",
 				"actor_user": "Administrator",
 				"payload_type": "TEXT",
 				"body_text": "Front pads at 2mm",
 				"event_timestamp": now_datetime(),
-				"ai_status": "NONE",
-				"resolution_state": "NONE",
 			}
 		).insert(ignore_permissions=True)
 		self.track(board_ev)
@@ -375,7 +367,7 @@ class TestUnifiedSignals(ISMTestCase):
 
 		# 3. Portal quote decision (task) & PIN/Phone Key (quiet parent_comment)
 		ro.approval_status = "Approved"
-		ro.authorized_by = "Portal Signer"
+		ro.append("approval_logs", {"approval_datetime": now_datetime(), "signer_name": "Portal Signer", "channel": "Remote Web Link"})
 		with patch("frappe.publish_realtime"):
 			emit_portal_quote_approved_event(ro, {"row1": "Approved"}, "Portal Signer")
 			emit_portal_pin_submitted_event(ro.name, "Provided")
@@ -672,9 +664,9 @@ class TestUnifiedSignals(ISMTestCase):
 			"modified": ref_now,
 		}
 		active_ros = [
-			{**base_ro, "name": "RO-UNINVOICED-REL", "outstanding_amount": None, "vehicle_released": 1},
-			{**base_ro, "name": "RO-PAID-REL", "outstanding_amount": 0.0, "vehicle_released": 1},
-			{**base_ro, "name": "RO-PAID-UNREL", "outstanding_amount": 0.0, "vehicle_released": 0},
+			{**base_ro, "name": "RO-UNINVOICED-REL", "outstanding_amount": None},
+			{**base_ro, "name": "RO-PAID-REL", "status": "Closed / Released", "outstanding_amount": 0.0},
+			{**base_ro, "name": "RO-PAID-UNREL", "outstanding_amount": 0.0},
 		]
 
 		signals = _evaluate_ro_derived_signals(active_ros, [], today(), ref_now)

@@ -45,6 +45,3 @@ class ShopHealthSnapshot(Document):
 				frappe.throw(_("Details JSON must be a JSON object or array."), frappe.ValidationError)
 			if not isinstance(self.details_json, str):
 				self.details_json = json.dumps(parsed)
-
-		if not self.evaluated_by:
-			self.evaluated_by = frappe.session.user

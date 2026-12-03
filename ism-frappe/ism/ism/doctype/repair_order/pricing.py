@@ -9,7 +9,11 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from ism.api.parts import _resolve_default_warehouse as get_default_warehouse
-from ism.scheduling.capacity import format_required_tags, load_package_tags_map, parse_required_tags
+from ism.scheduling.skills import (
+	format_capabilities_json,
+	load_package_capabilities_map,
+	parse_capabilities,
+)
 
 
 def _get_default_labor_rate() -> float:
@@ -22,18 +26,17 @@ def _get_default_labor_rate() -> float:
 	return 140.0
 
 
-def _extract_package_tags(pkg: Any) -> List[str]:
-	"""Extract sorted deduplicated Equipment Tag names from a Service Package document or dict."""
-	raw_rows = getattr(pkg, "equipment_tags", None)
-	if raw_rows is None and isinstance(pkg, dict):
-		raw_rows = pkg.get("equipment_tags")
-	if raw_rows is None and getattr(pkg, "name", None):
-		return load_package_tags_map([pkg.name]).get(pkg.name, [])
-	tags = {
-		((row.get("equipment_tag") if isinstance(row, dict) else getattr(row, "equipment_tag", None)) or "").strip()
-		for row in (raw_rows or [])
-	}
-	return sorted(t for t in tags if t)
+def _extract_package_capabilities(pkg: Any) -> list[str]:
+	"""Extract sorted deduplicated Shop Capability names from a Service Package document or dict."""
+	raw_caps = getattr(pkg, "required_capabilities_json", None)
+	if raw_caps is None and isinstance(pkg, dict):
+		raw_caps = pkg.get("required_capabilities_json")
+	if raw_caps is not None:
+		return parse_capabilities(raw_caps)
+	pkg_name = pkg.get("name") if isinstance(pkg, dict) else getattr(pkg, "name", None)
+	if pkg_name:
+		return load_package_capabilities_map([str(pkg_name)]).get(str(pkg_name), [])
+	return []
 
 
 def _is_unset_scalar(val: Any) -> bool:
@@ -50,17 +53,14 @@ TERMINAL_RO_STATUSES = ("Cancelled", "Billed / Paid", "Closed / Released")
 
 
 def assert_ro_not_terminal(ro, action_label: str | None = None) -> None:
-	"""Reject mutations on Cancelled, Billed/Paid, Closed/Released, released, or actively invoiced ROs."""
+	"""Reject mutations on Cancelled, Billed/Paid, Closed/Released, or actively invoiced ROs."""
 	status = (getattr(ro, "status", None) or "").strip()
-	is_released = cint(getattr(ro, "vehicle_released", 0)) == 1
 	si_name = getattr(ro, "sales_invoice", None)
 	has_active_invoice = bool(
 		si_name and cint(frappe.db.get_value("Sales Invoice", si_name, "docstatus")) == 1
 	)
-	if status in TERMINAL_RO_STATUSES or is_released or has_active_invoice:
-		reason = status or (
-			_("Released") if is_released else _("Invoiced ({0})").format(si_name)
-		)
+	if status in TERMINAL_RO_STATUSES or has_active_invoice:
+		reason = status or _("Invoiced ({0})").format(si_name)
 		if action_label:
 			msg = _("Cannot {0} on Repair Order {1} in terminal state '{2}'.").format(
 				action_label, ro.name or _("(new)"), reason
@@ -113,7 +113,7 @@ def _expand_package_parts(
 		parts_total += amt
 		parts_list.append({
 			"item_code": row.item_code,
-			"item_name": row.item_name or item_doc.item_name,
+			"item_name": getattr(row, "item_name", None) or item_doc.item_name,
 			"part_source": part_source,
 			"qty": qty,
 			"uom": getattr(row, "uom", None) or item_doc.stock_uom or "Nos",
@@ -185,7 +185,7 @@ def build_service_package_row_fields(
 		"parts_total": parts_total,
 		"total_amount": flt(labor_amount + parts_total, 2),
 		"is_supplement": cint(is_supplement),
-		"required_equipment_tags": format_required_tags(_extract_package_tags(pkg)),
+		"required_capabilities_json": format_capabilities_json(_extract_package_capabilities(pkg)),
 		"tesla_manual_url": getattr(pkg, "tesla_manual_url", None),
 		"advisor_notes": advisor_notes or "",
 	}
@@ -251,8 +251,8 @@ def _auto_expand_service_row(
 		s.labor_rate = row_fields["labor_rate"]
 	if cint(getattr(s, "is_flat_rate", 0)) and _is_unset_scalar(getattr(s, "labor_amount", None)):
 		s.labor_amount = row_fields["labor_amount"]
-	if _is_unset_scalar(getattr(s, "required_equipment_tags", None)) and row_fields.get("required_equipment_tags"):
-		s.required_equipment_tags = row_fields["required_equipment_tags"]
+	if _is_unset_scalar(getattr(s, "required_capabilities_json", None)) and row_fields.get("required_capabilities_json"):
+		s.required_capabilities_json = row_fields["required_capabilities_json"]
 	if _is_unset_scalar(getattr(s, "tesla_manual_url", None)) and row_fields.get("tesla_manual_url"):
 		s.tesla_manual_url = row_fields["tesla_manual_url"]
 
@@ -306,7 +306,6 @@ def _normalize_service_parts(
 
 def calculate_service_totals(ro) -> None:
 	"""Calculate labor amounts, parts totals, and service totals with batched Warehouse validation."""
-	total_billed_hours = 0.0
 	default_wh = get_default_warehouse(ro.company)
 	default_rate = None
 
@@ -366,11 +365,6 @@ def calculate_service_totals(ro) -> None:
 		s.parts_total = parts_total
 		s.total_amount = max(0.0, flt(s.labor_amount + s.parts_total - row_discount, 2))
 
-		if s.status == "Approved":
-			total_billed_hours += labor_hours
-
-	ro.total_billed_hours = total_billed_hours
-
 
 def _compute_payment_status(
 	paid_amount: float,
@@ -424,7 +418,6 @@ def calculate_totals(ro) -> None:
 		frappe.throw(_("Order discount amount cannot be negative."), frappe.ValidationError)
 
 	net = max(0.0, flt(services_subtotal + shop_supplies + env_fee - order_discount, 2))
-	ro.net_total = net
 	ro.grand_total = net
 
 	target_total = net
@@ -454,7 +447,7 @@ def calculate_totals(ro) -> None:
 def _has_prior_authorization(ro) -> bool:
 	"""Return True if the Repair Order already has customer authorization in place."""
 	return bool(
-		ro.authorized_at
+		getattr(ro, "approval_logs", None)
 		or any(s.status == "Approved" for s in ro.services)
 		or ro.approval_status in ["Approved", "Partially Approved"]
 		or ro.status in ["Authorized - In Progress", "Waiting on Parts", "Work Completed", "Billed / Paid"]
@@ -633,7 +626,7 @@ def duplicate_service_row_opposite_side(ro, service_row_id=None, **kwargs) -> Di
 		"parts_total": parts_total,
 		"total_amount": flt(flt(target.labor_amount) + parts_total, 2),
 		"is_supplement": is_supp,
-		"required_equipment_tags": getattr(target, "required_equipment_tags", None) or "",
+		"required_capabilities_json": getattr(target, "required_capabilities_json", None) or "[]",
 		"tesla_manual_url": target.tesla_manual_url,
 		"advisor_notes": "",
 	})
@@ -805,23 +798,10 @@ def add_supplement_to_ro(
 	return {"status": "success", "service_title": title}
 
 
-def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[tuple[str, float, Optional[str]]]:
-	"""Resolve a Vehicle Deferred Service or Declined Repair Order Service row name for a vehicle."""
+def _lookup_deferred_row_by_id(vehicle: str | None, row_id: str) -> tuple[str, float, str | None, str] | None:
+	"""Resolve a Declined Repair Order Service row name for a vehicle."""
 	if not vehicle or not row_id:
 		return None
-
-	vds_row = frappe.db.get_value(
-		"Vehicle Deferred Service",
-		{"name": row_id, "parent": vehicle, "parenttype": "Repair Vehicle"},
-		["job_title", "estimated_amount", "status"],
-		as_dict=True,
-	)
-	if vds_row and (vds_row.get("job_title") or "").strip():
-		return (
-			vds_row["job_title"].strip(),
-			flt(vds_row.get("estimated_amount")),
-			None,
-		)
 
 	ros = frappe.qb.DocType("Repair Order Service")
 	parent_ro = frappe.qb.DocType("Repair Order")
@@ -829,7 +809,7 @@ def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[
 		frappe.qb.from_(ros)
 		.inner_join(parent_ro)
 		.on((parent_ro.name == ros.parent) & (ros.parenttype == "Repair Order"))
-		.select(ros.service_title, ros.total_amount, ros.service_package)
+		.select(ros.name, ros.service_title, ros.total_amount, ros.service_package)
 		.where(ros.name == row_id)
 		.where(ros.status == "Declined")
 		.where(parent_ro.vehicle == vehicle)
@@ -842,11 +822,12 @@ def _lookup_deferred_row_by_id(vehicle: Optional[str], row_id: str) -> Optional[
 			row["service_title"].strip(),
 			flt(row.get("total_amount")),
 			row.get("service_package") or None,
+			row["name"],
 		)
 	return None
 
 
-def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, Any]:
+def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> dict[str, Any]:
 	"""Add one or more previously deferred services to this Repair Order."""
 	ro.check_permission("write")
 	assert_ro_not_terminal(ro, _("add deferred services"))
@@ -871,15 +852,17 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 	default_rate = _get_default_labor_rate()
 	existing_titles = {s.service_title.strip().lower() for s in ro.services if s.service_title}
 
-	parsed_requests: List[tuple[str, float, Optional[str]]] = []
-	candidate_titles: List[str] = []
+	parsed_requests: list[tuple[str, float, str | None]] = []
+	candidate_titles: list[str] = []
+	source_row_ids: set[str] = set()
 	for item in deferred_items:
-		pkg_override: Optional[str] = None
+		pkg_override: str | None = None
 		if isinstance(item, str):
 			raw_str = item.strip()
 			resolved = _lookup_deferred_row_by_id(ro.vehicle, raw_str) if raw_str else None
 			if resolved:
-				title, est_amount, pkg_override = resolved
+				title, est_amount, pkg_override, source_id = resolved
+				source_row_ids.add(source_id)
 			else:
 				title = raw_str
 				est_amount = 0.0
@@ -888,12 +871,17 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 			raw_est = item.get("estimated_amount")
 			est_amount = flt(raw_est if raw_est is not None else item.get("estimated_cost", 0.0))
 			pkg_override = item.get("service_package") or None
-			if not title and item.get("name"):
+			if item.get("name"):
 				resolved = _lookup_deferred_row_by_id(ro.vehicle, str(item["name"]).strip())
 				if resolved:
-					title, resolved_est, pkg_override = resolved
+					resolved_title, resolved_est, resolved_pkg, source_id = resolved
+					source_row_ids.add(source_id)
+					if not title:
+						title = resolved_title
 					if not est_amount:
 						est_amount = resolved_est
+					if not pkg_override:
+						pkg_override = resolved_pkg
 		else:
 			continue
 		if not title or title.lower() in existing_titles:
@@ -902,7 +890,7 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 		parsed_requests.append((title, est_amount, pkg_override))
 		candidate_titles.append(title)
 
-	pkg_by_title: Dict[str, str] = {}
+	pkg_by_title: dict[str, str] = {}
 	if candidate_titles:
 		for pkg_row in frappe.get_all(
 			"Service Package",
@@ -919,7 +907,7 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 			):
 				pkg_by_title[pkg_name] = pkg_name
 
-	added_services: List[str] = []
+	added_services: list[str] = []
 	for title, est_amount, pkg_override in parsed_requests:
 		pkg_name = pkg_override or pkg_by_title.get(title)
 		if pkg_name:
@@ -963,6 +951,38 @@ def add_deferred_services_to_ro(ro, deferred_items=None, **kwargs) -> Dict[str, 
 		_update_supplement_approval_status(ro)
 
 	ro.save()
+
+	# Mark source declined Repair Order Service rows as Scheduled so they leave the open deferred queue
+	if ro.vehicle:
+		ros = frappe.qb.DocType("Repair Order Service")
+		if source_row_ids:
+			(
+				frappe.qb.update(ros)
+				.set(ros.deferred_status, "Scheduled")
+				.where(
+					(ros.name.isin(sorted(source_row_ids)))
+					& (ros.status == "Declined")
+					& ((ros.deferred_status == "Open") | (ros.deferred_status == "") | (ros.deferred_status.isnull()))
+				)
+			).run()
+		matching_ro_names = frappe.get_all(
+			"Repair Order",
+			filters={"vehicle": ro.vehicle, "status": ["!=", "Cancelled"]},
+			pluck="name",
+		)
+		if matching_ro_names:
+			(
+				frappe.qb.update(ros)
+				.set(ros.deferred_status, "Scheduled")
+				.where(
+					(ros.parenttype == "Repair Order")
+					& (ros.parent.isin(matching_ro_names))
+					& (ros.status == "Declined")
+					& (ros.service_title.isin(added_services))
+					& ((ros.deferred_status == "Open") | (ros.deferred_status == "") | (ros.deferred_status.isnull()))
+				)
+			).run()
+
 	return {"status": "success", "added_count": len(added_services), "added_services": added_services}
 
 
@@ -1031,13 +1051,12 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 				)
 			)
 
-	raw_tags = list(dict.fromkeys(parse_required_tags(getattr(target, "required_equipment_tags", None))))
-	valid_tags = (
-		set(frappe.get_all("Equipment Tag", filters={"name": ["in", raw_tags]}, pluck="name"))
-		if raw_tags and frappe.db.exists("DocType", "Equipment Tag")
-		else set()
+	raw_caps = parse_capabilities(getattr(target, "required_capabilities_json", None))
+	valid_caps = (
+		sorted(frappe.get_all("Shop Capability", filters={"name": ["in", raw_caps]}, pluck="name"))
+		if raw_caps and frappe.db.exists("DocType", "Shop Capability")
+		else []
 	)
-	pkg_equipment_tags = [{"equipment_tag": t} for t in raw_tags if t in valid_tags]
 
 	pkg = frappe.get_doc({
 		"doctype": "Service Package",
@@ -1046,7 +1065,7 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 		"applicable_generation": app_gen,
 		"correction_code": getattr(target, "correction_code", None),
 		"is_flat_rate": cint(getattr(target, "is_flat_rate", 0)),
-		"equipment_tags": pkg_equipment_tags,
+		"required_capabilities_json": json.dumps(valid_caps),
 		"standard_labor_hours": flt(target.labor_hours),
 		"hourly_rate": flt(target.labor_rate),
 		"service_rate": flt(target.labor_amount),
@@ -1054,7 +1073,6 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 		"items": [
 			{
 				"item_code": p.get("item_code"),
-				"item_name": p.get("item_name"),
 				"qty": flt(p.get("qty", 1.0)),
 				"rate": flt(p.get("rate", 0.0)),
 			}
@@ -1086,7 +1104,7 @@ def save_service_row_as_package(ro, service_row_id=None, package_name=None, **kw
 
 def fetch_service_package_details(service_package: str, side: Optional[str] = None) -> Dict[str, Any]:
 	"""Return package info and its parts list with batched stock lookup."""
-	from ism.api.parts import format_slot_label, get_items_available_stock_batch, parse_slot_number
+	from ism.api.parts import format_slot_label, get_items_available_stock_batch
 	from ism.utils.tesla_manual import (
 		detect_service_side,
 		get_category_for_correction_code,
@@ -1143,14 +1161,12 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 	for row in matching_rows:
 		row_side = getattr(row, "side", None) or "Both"
 		s_num = cint(getattr(row, "slot_number", None))
-		if s_num == 0 and getattr(row, "component_slot", None):
-			s_num = parse_slot_number(row.component_slot)
 
 		slot = format_slot_label(s_num)
 		is_def = cint(getattr(row, "is_default", 1))
 		item_doc = frappe.get_cached_doc("Item", row.item_code)
 		qty = flt(row.qty) or 1.0
-		part_source = getattr(row, "part_source", None) or getattr(item_doc, "part_source", "OEM") or "OEM"
+		part_source = getattr(item_doc, "part_source", "OEM") or "OEM"
 		if _is_customer_supplied_part(part_source):
 			part_source = "Customer Supplied"
 			rate = 0.0
@@ -1160,13 +1176,12 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 
 		part_info = {
 			"slot_number": s_num,
-			"component_slot": slot,
+			"slot_label": slot,
 			"item_code": row.item_code,
-			"item_name": row.item_name or item_doc.item_name,
+			"item_name": item_doc.item_name,
 			"part_source": part_source,
 			"part_condition": getattr(item_doc, "part_condition", "New") or "New",
 			"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
-			"revision": getattr(item_doc, "revision", "") or "",
 			"warranty_period": (
 				getattr(item_doc, "warranty_period", "12 Months / 20,000 km") or "12 Months / 20,000 km"
 			),
@@ -1220,26 +1235,20 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 		except Exception:
 			pass
 
-	compat_rows = [
-		{
-			"applicable_model": getattr(r, "applicable_model", "") or "",
-			"generation_name": getattr(r, "generation_name", "") or "",
-			"date_range": getattr(r, "date_range", "") or "",
-			"year_from": getattr(r, "year_from", None),
-			"month_from": getattr(r, "month_from", None),
-			"year_to": getattr(r, "year_to", None),
-			"month_to": getattr(r, "month_to", None),
-			"manual_base_url": getattr(r, "manual_base_url", "") or "",
-		}
-		for r in (getattr(pkg, "generation_compatibility", None) or [])
-	]
+	from ism.utils.tesla_manual import resolve_generation_entries
 
-	pkg_tags = _extract_package_tags(pkg)
+	compat_rows = resolve_generation_entries(
+		app_gen or "",
+		model=app_model or "",
+		manual_url=getattr(pkg, "tesla_manual_url", None) or "",
+	)
+
+	pkg_caps = _extract_package_capabilities(pkg)
 	return {
 		"package_name": title,
 		"applicable_model": app_model or "",
 		"applicable_generation": app_gen or "",
-		"generation_compatibility": compat_rows,
+		"generation_entries": compat_rows,
 		"correction_code": code,
 		"service_position": pos,
 		"is_symmetrical": is_symm,
@@ -1249,8 +1258,8 @@ def fetch_service_package_details(service_package: str, side: Optional[str] = No
 		"category": pkg_cat or "Maintenance",
 		"description": "",
 		"is_flat_rate": is_flat,
-		"equipment_tags": pkg_tags,
-		"required_equipment_tags": format_required_tags(pkg_tags),
+		"required_capabilities": pkg_caps,
+		"required_capabilities_json": format_capabilities_json(pkg_caps),
 		"standard_labor_hours": labor_hours,
 		"labor_hours": labor_hours,
 		"hourly_rate": hourly_rate,

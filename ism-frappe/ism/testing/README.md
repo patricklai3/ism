@@ -11,7 +11,7 @@ ISM uses a layered, deterministic testing and simulation stack backed by a clean
 2. **Layer 2 — Lifecycle Transaction Engine (`ism/testing/builder.py`, `manifest.py`)**:
    - `SimContext(seed, anchor_date, manifest, track_fn)` provides a seeded `random.Random`, relative anchor-clock helpers (`today`, `tomorrow`, `yesterday`, `day()`, `rel_date()`, `dt()`, `next_open_day()`), and `track()` integration.
    - `SimBuilder` walks real ISM domain APIs (`RepairOrder`, `authorize_jobs`, `submit_procurement_orders`, `create_purchase_invoice`, `ScheduleEntry`, `pick_up_vehicle`, `add_supplement`, `create_shop_action_item`, `toggle_service_completion`, `park_vehicle`, `record_deposit`, `process_payment_and_release`) up to any target `VALID_RO_STAGES` state.
-   - `seed_historical_telemetry(ctx, n_closed_ros=30)` seeds closed historical ROs across `T-60d..T-1d` with log-normal `actual_duration_hours` so `estimation_service.py` (`empirical=True`) computes empirical percentiles.
+   - `seed_historical_telemetry(ctx, n_closed_ros=30)` seeds closed historical ROs across `T-60d..T-1d` with log-normal `total_bay_hours` / time logs so `estimation_service.py` (`empirical=True`) computes empirical percentiles.
    - `SimManifest` maps logical handles to exact DB names and supports JSON round-trips, `resolve()`, and `interpolate()`.
 3. **Layer 3 — World Profiles & `monte_carlo(seed)` (`profiles.py`, `monte_carlo.py`)**:
    - **Profiles (`ism/testing/profiles.py`)**: `VALID_PROFILES = ("clean_master", "eval_standard", "swarm_crunch_day")`.
@@ -32,7 +32,7 @@ ISM uses a layered, deterministic testing and simulation stack backed by a clean
 
 - **Company & Ledger**: `company="Lightspeed EV"`, `company_abbr="LEV"`, `currency="CAD"`, `warehouse="Main Shop Stores - LEV"`, `tax_templates`: `sales_hst_13`, `purchase_hst_13` (13% HST), `price_lists`: `selling` (`Standard Selling`), `buying` (`Standard Buying`).
 - **Modes of Payment** (`modes_of_payment`): `debit_interac`, `credit_card`, `e_transfer`, `cash`, `bank_draft`, `wire_transfer` — all enabled and GL-mapped to `Operating Bank - LEV` or `Cash - LEV`.
-- **Canonical `ISM Settings`**: `08:00:00`–`17:00:00`, break `12:00:00`–`12:30:00`, `default_slot_interval=30`, `estimation_percentile=80.0`, `estimation_sigma=0.30`, `default_labor_rate=140.0`, `shop_supplies_percentage=0.0`, `shop_supplies_cap=0.0`, `cost_tolerance_percentage=10.0`, `cost_tolerance_flat_amount=20.0`.
+- **Canonical `ISM Settings`**: `08:00:00`–`17:00:00`, break `12:00:00`–`12:30:00`, `default_slot_interval=30`, `estimation_percentile=80.0`, `default_labor_rate=140.0`, `shop_supplies_percentage=0.0`, `shop_supplies_cap=0.0`, `cost_tolerance_percentage=10.0`, `cost_tolerance_flat_amount=20.0`.
 - **Workforce (`users`, `techs`, `leave_types`)**:
   - `users`: `manager` (`manager@lightspeedev.ca`), `advisor` (`advisor@lightspeedev.ca`), `parts` (`parts@lightspeedev.ca`), `tech` (`tech@lightspeedev.ca`, locked at `ISM Technician` + `Maintenance User` without `permlevel=1` write access).
   - `techs`: `marcus` (*Marcus Vance*), `elena` (*Elena Rostova*), `devon` (*Devon Brooks*), `noah` (*Noah Patel*), `inactive_tech` (*Victor Halvorsen*, `Left`).

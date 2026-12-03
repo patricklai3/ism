@@ -118,18 +118,15 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		self.assertFalse(meta.has_field("provisional_vin"))
 		self.assertFalse(meta.has_field("tab_appointment"))
 
-	def test_tier1_f29_ro_schedule_allocations_child_table_present(self):
-		"""F29: Repair Order has read-only schedule_entries child table."""
+	def test_tier1_f29_ro_schedule_allocations_child_table_removed(self):
+		"""F29: Redundant Repair Order Schedule Entry child table is removed (Schedule Entry links directly to RO)."""
 		meta = frappe.get_meta("Repair Order")
-		self.assertTrue(meta.has_field("schedule_entries"))
-		field = meta.get_field("schedule_entries")
-		self.assertEqual(field.fieldtype, "Table")
-		self.assertEqual(field.options, "Repair Order Schedule Entry")
-		self.assertTrue(field.read_only)
+		self.assertFalse(meta.has_field("schedule_entries"))
+		self.assertFalse(frappe.db.exists("DocType", "Repair Order Schedule Entry"))
 
-	# --- Feature 30: Schedule Entry Synchronization to Repair Order Child Table ---
-	def test_tier1_f30_schedule_entry_creation_syncs_to_ro_child_table(self):
-		"""F30: Creating a Schedule Entry automatically populates the RO child table."""
+	# --- Feature 30: Schedule Entry Link to Repair Order ---
+	def test_tier1_f30_schedule_entry_creation_links_to_ro(self):
+		"""F30: Creating a Schedule Entry links directly to the Repair Order."""
 		self._require_doctype("Schedule Entry")
 		ro = self.create_test_repair_order(customer=self.customer, vehicle=self.vehicle)
 
@@ -144,14 +141,18 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		)
 		self.track(se)
 
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 1)
-		self.assertEqual(ro.schedule_entries[0].schedule_entry, se.name)
-		self.assertEqual(ro.schedule_entries[0].service_bay, self.bay1)
-		self.assertEqual(ro.schedule_entries[0].status, se.status)
+		linked = frappe.get_all(
+			"Schedule Entry",
+			filters={"repair_order": ro.name},
+			fields=["name", "service_bay", "status"],
+		)
+		self.assertEqual(len(linked), 1)
+		self.assertEqual(linked[0].name, se.name)
+		self.assertEqual(linked[0].service_bay, self.bay1)
+		self.assertEqual(linked[0].status, se.status)
 
-	def test_tier1_f30_schedule_entry_update_syncs_to_ro_child_table(self):
-		"""F30: Updating a Schedule Entry (bay/status) updates the linked RO child table."""
+	def test_tier1_f30_schedule_entry_update_persists_on_linked_entry(self):
+		"""F30: Updating a Schedule Entry (bay/status) persists cleanly without touching RO."""
 		self._require_doctype("Schedule Entry")
 		ro = self.create_test_repair_order(customer=self.customer, vehicle=self.vehicle)
 
@@ -168,10 +169,14 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		se.status = "In Progress"
 		se.save(ignore_permissions=True)
 
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 1)
-		self.assertEqual(ro.schedule_entries[0].service_bay, self.bay2)
-		self.assertEqual(ro.schedule_entries[0].status, "In Progress")
+		linked = frappe.get_all(
+			"Schedule Entry",
+			filters={"repair_order": ro.name},
+			fields=["name", "service_bay", "status"],
+		)
+		self.assertEqual(len(linked), 1)
+		self.assertEqual(linked[0].service_bay, self.bay2)
+		self.assertEqual(linked[0].status, "In Progress")
 	# --- Feature 31: Supplemental Scheduling ---
 	def test_tier1_f31_multiple_schedule_entries_single_ro(self):
 		"""F31: Multiple Schedule Entries can be linked to a single active Repair Order."""
@@ -280,11 +285,9 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 			service_bay=self.bay1,
 		)
 		self.track(se)
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 1)
+		self.assertEqual(frappe.db.count("Schedule Entry", {"repair_order": ro.name}), 1)
 		se.delete(ignore_permissions=True)
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 0)
+		self.assertEqual(frappe.db.count("Schedule Entry", {"repair_order": ro.name}), 0)
 
 	def test_tier2_whitespace_in_provisional_details_on_schedule_entry(self):
 		"""Tier 2: Schedule Entry trims leading/trailing whitespace on provisional contact details."""
@@ -345,9 +348,8 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		)
 		self.track(se_initial)
 
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 1)
-		self.assertEqual(ro.schedule_entries[0].schedule_entry, se_initial.name)
+		linked_initial = frappe.get_all("Schedule Entry", filters={"repair_order": ro.name}, pluck="name")
+		self.assertEqual(linked_initial, [se_initial.name])
 
 		# Step 3: Supplemental Work Session (Parts Arrived)
 		se_supplemental = self.create_test_schedule_entry(
@@ -360,9 +362,9 @@ class TestRepairOrderSchedulingE2E(ISMTestCase):
 		)
 		self.track(se_supplemental)
 
-		# Verify both appointments share the single Repair Order and are in child table
-		ro.reload()
-		self.assertEqual(len(ro.schedule_entries), 2)
+		# Verify both appointments share the single Repair Order
+		linked_all = frappe.get_all("Schedule Entry", filters={"repair_order": ro.name}, pluck="name")
+		self.assertEqual(len(linked_all), 2)
 		self.assertEqual(se_initial.repair_order, ro.name)
 		self.assertEqual(se_supplemental.repair_order, ro.name)
 	def test_tier4_scenario_2_emergency_walkin_equipment_match(self):

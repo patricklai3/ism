@@ -36,10 +36,12 @@ def _add_slot_filter_args(
 	parser.add_argument("--days", type=int, default=3, help="Number of days to search (default 3)")
 	parser.add_argument("--duration", type=int, help=duration_help)
 	parser.add_argument(
+		"--capabilities",
 		"--tags",
 		"--equipment",
+		dest="capabilities",
 		action="append",
-		help="Required equipment tag (e.g. Lift, Alignment Rack, HV Diagnostic; repeatable or comma-separated)",
+		help="Required binary shop capability (e.g. Two-Post Lift, Alignment, High Voltage; repeatable or comma-separated)",
 	)
 	parser.add_argument("--bay", help="Filter by Service Bay ID or name")
 	parser.add_argument("--technician", "--tech", dest="technician", help="Filter by Technician Employee ID or name")
@@ -136,6 +138,11 @@ def _register_advisor_and_dispatch_parsers(sub: argparse._SubParsersAction) -> N
 	p_resched.add_argument("--bay", help="Service Bay ID or name")
 	p_resched.add_argument("--tech", help="Technician Employee ID or name")
 	p_resched.add_argument("--notes", help="Reschedule notes")
+	p_resched.add_argument(
+		"--learn-capabilities",
+		action="store_true",
+		help="Opt-in: record missing RO capabilities onto the explicitly assigned bay/technician",
+	)
 
 	p_astat = sub.add_parser("appointment-status", help="Update Schedule Entry status")
 	p_astat.add_argument("--schedule-entry", required=True)
@@ -202,6 +209,24 @@ def _register_advisor_and_dispatch_parsers(sub: argparse._SubParsersAction) -> N
 	p_book.add_argument("--provisional-customer", help="Walk-in / provisional customer name when booking without an RO")
 	p_book.add_argument("--provisional-vehicle", help="Provisional vehicle summary when booking without an RO")
 	p_book.add_argument("--notes", help="Booking notes")
+	p_book.add_argument(
+		"--learn-capabilities",
+		action="store_true",
+		help="Opt-in: record missing RO capabilities onto the explicitly assigned bay/technician",
+	)
+
+	p_rcap = sub.add_parser(
+		"record-capability",
+		help="Record a binary Shop Capability on a Service Bay or Shop Technician Employee",
+	)
+	p_rcap.add_argument(
+		"--resource-type",
+		required=True,
+		choices=("bay", "technician"),
+		help="Resource type to update (bay or technician)",
+	)
+	p_rcap.add_argument("--resource", required=True, help="Service Bay or Technician Employee ID/name")
+	p_rcap.add_argument("--capability", required=True, help="Shop Capability name (e.g. Alignment, High Voltage)")
 
 	p_def = sub.add_parser("deferred", help="List open deferred services for a vehicle or Repair Order")
 	p_def.add_argument("--repair-order")
@@ -330,16 +355,11 @@ def _register_floor_and_action_parsers(sub: argparse._SubParsersAction) -> None:
 
 	p_reb = sub.add_parser(
 		"rebalance-day",
-		help="Fetch schedule inputs and run off-server multi-objective technician rebalance simulation",
+		help="Fetch schedule inputs and run off-server binary-capability fairness + packing rebalance simulation",
 	)
 	p_reb.add_argument("--date", help="Target date to rebalance (ISO YYYY-MM-DD, defaults to today)")
-	p_reb.add_argument(
-		"--policy-mode",
-		choices=("Tiered Waterfall", "Equal Balance", "Weighted Share"),
-		help="Optional assignment policy mode override",
-	)
 	p_reb.add_argument("--window-days", type=int, help="Optional rolling fairness window override (1-30)")
-	p_reb.add_argument("--config", help="Optional path to custom technician_assignment.json policy/weights")
+	p_reb.add_argument("--config", help="Optional path to custom technician_assignment.json weights")
 	p_reb.add_argument("--output", help="Optional path to write apply_payload JSON for apply-rebalance")
 	p_reb.add_argument("--entries-json", help="Optional JSON array of Schedule Entry IDs to scope rebalancing (or @file.json)")
 

@@ -174,16 +174,28 @@ export class BoardRealtimeClient {
 		}
 	}
 
+	_extractRepairOrder(threadKey) {
+		if (!threadKey || typeof threadKey !== "string") return null;
+		const trimmed = threadKey.trim();
+		if (!trimmed) return null;
+		if (trimmed.startsWith("RO:")) {
+			return trimmed.slice(3).trim() || null;
+		}
+		return trimmed;
+	}
+
 	_emitSubscribe(threadKey) {
+		const roName = this._extractRepairOrder(threadKey);
+		if (!roName) return;
 		try {
 			if (this._usingFrappeRealtime && window.frappe && window.frappe.realtime) {
 				if (typeof window.frappe.realtime.doc_subscribe === "function") {
-					window.frappe.realtime.doc_subscribe("Shop Board Thread", threadKey);
+					window.frappe.realtime.doc_subscribe("Repair Order", roName);
 				} else if (window.frappe.realtime.socket) {
-					window.frappe.realtime.socket.emit("doc_subscribe", "Shop Board Thread", threadKey);
+					window.frappe.realtime.socket.emit("doc_subscribe", "Repair Order", roName);
 				}
 			} else if (this.socket) {
-				this.socket.emit("doc_subscribe", "Shop Board Thread", threadKey);
+				this.socket.emit("doc_subscribe", "Repair Order", roName);
 			}
 		} catch (_err) {
 			// ignore
@@ -191,15 +203,17 @@ export class BoardRealtimeClient {
 	}
 
 	_emitUnsubscribe(threadKey) {
+		const roName = this._extractRepairOrder(threadKey);
+		if (!roName) return;
 		try {
 			if (this._usingFrappeRealtime && window.frappe && window.frappe.realtime) {
 				if (typeof window.frappe.realtime.doc_unsubscribe === "function") {
-					window.frappe.realtime.doc_unsubscribe("Shop Board Thread", threadKey);
+					window.frappe.realtime.doc_unsubscribe("Repair Order", roName);
 				} else if (window.frappe.realtime.socket) {
-					window.frappe.realtime.socket.emit("doc_unsubscribe", "Shop Board Thread", threadKey);
+					window.frappe.realtime.socket.emit("doc_unsubscribe", "Repair Order", roName);
 				}
 			} else if (this.socket) {
-				this.socket.emit("doc_unsubscribe", "Shop Board Thread", threadKey);
+				this.socket.emit("doc_unsubscribe", "Repair Order", roName);
 			}
 		} catch (_err) {
 			// ignore

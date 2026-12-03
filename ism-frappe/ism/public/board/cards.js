@@ -115,15 +115,6 @@ function renderCaptureCard(event, { onOpenLightbox } = {}) {
 				.join("")}</div>`
 		: "";
 
-	const transcriptHtml = event.transcript
-		? `
-		<details class="transcript-accordion">
-			<summary>View Voice Transcript</summary>
-			<div class="transcript-accordion__text">${escapeHtml(event.transcript)}</div>
-		</details>
-	`
-		: "";
-
 	const meta = event.metadata || {};
 	const stampHtmlParts = [];
 	if (meta.bay_id) stampHtmlParts.push(`<span>${escapeHtml(`Bay: ${meta.bay_id}`)}</span>`);
@@ -147,7 +138,6 @@ function renderCaptureCard(event, { onOpenLightbox } = {}) {
 		${event.body_text ? `<div class="event-card__body">${escapeHtml(event.body_text)}</div>` : ""}
 		${audioHtml}
 		${photoHtml}
-		${transcriptHtml}
 		${stampHtml}
 	`;
 
@@ -161,7 +151,7 @@ function renderCaptureCard(event, { onOpenLightbox } = {}) {
 }
 
 export function renderEventCard(event, handlers = {}) {
-	if (!event || event.payload_type === "ACTION_CARD") {
+	if (!event) {
 		return document.createDocumentFragment();
 	}
 	if (event.payload_type === "STATE_MUTATION") {

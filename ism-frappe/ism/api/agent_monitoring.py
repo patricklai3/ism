@@ -37,6 +37,7 @@ from ism.scheduling.estimation_light import DEFAULT_SIGMA, estimate_total_durati
 from ism.scheduling.shifts import fetch_leaves_with_period
 from ism.scheduling.skills import load_active_technician_employee_ids, load_active_technician_profiles
 from ism.scheduling.time_utils import get_shop_settings, normalize_date, normalize_time
+from ism.utils.site_config import get_conf_float
 
 _ACTIVE_RO_STATUSES: Tuple[str, ...] = (
 	"Checked In",
@@ -81,7 +82,7 @@ def _resolve_next_open_date(target_date: str, holiday_list: Optional[str]) -> st
 def _load_ism_monitoring_settings() -> Dict[str, Any]:
 	shop = get_shop_settings()
 	raw_pct = 80.0
-	sigma = DEFAULT_SIGMA
+	sigma = get_conf_float("estimation_sigma", DEFAULT_SIGMA, min_value=0.01, max_value=2.0, clamp=True)
 	buffer_minutes = 0
 	default_labor_rate = 140.0
 	expiry_hours = 48
@@ -90,7 +91,6 @@ def _load_ism_monitoring_settings() -> Dict[str, Any]:
 		try:
 			doc = frappe.get_single("ISM Settings")
 			raw_pct = flt(getattr(doc, "estimation_percentile", 80.0) or 80.0)
-			sigma = flt(getattr(doc, "estimation_sigma", DEFAULT_SIGMA) or DEFAULT_SIGMA)
 			buffer_minutes = cint(getattr(doc, "buffer_padding_minutes", 0) or 0)
 			default_labor_rate = flt(getattr(doc, "default_labor_rate", 140.0) or 140.0)
 			expiry_hours = cint(getattr(doc, "authorization_token_expiry_hours", 48) or 48)
@@ -395,7 +395,7 @@ def get_cockpit_snapshot(
 			"name": b["name"],
 			"bay_name": b.get("bay_name") or b["name"],
 			"description": b.get("description"),
-			"equipment_tags": bay_tags_map.get(b["name"], []),
+			"capabilities": bay_tags_map.get(b["name"], []),
 			"desk_url": f"{base_url}/app/service-bay/{quote(b['name'], safe='')}",
 		}
 		for b in bays_raw
@@ -410,9 +410,7 @@ def get_cockpit_snapshot(
 		raw_profiles = {}
 	technician_profiles = {
 		emp_id: {
-			"assignment_tier": max(1, cint(prof.get("assignment_tier") or 1)),
-			"target_load_weight": flt(prof.get("target_load_weight") or 1.0),
-			"daily_soft_cap_pct": prof.get("daily_soft_cap_pct"),
+			"capabilities": list(prof.get("capabilities") or []),
 		}
 		for emp_id, prof in raw_profiles.items()
 	}
@@ -422,8 +420,7 @@ def get_cockpit_snapshot(
 				continue
 			emp_id = str(tech_row.get("employee") or "")
 			prof_meta = technician_profiles.get(emp_id) or {}
-			tech_row["assignment_tier"] = prof_meta.get("assignment_tier", 1)
-			tech_row["target_load_weight"] = prof_meta.get("target_load_weight", 1.0)
+			tech_row["capabilities"] = list(prof_meta.get("capabilities") or [])
 
 	raw_entries = frappe.get_list(
 		"Schedule Entry",
@@ -441,12 +438,7 @@ def get_cockpit_snapshot(
 			"customer",
 			"provisional_customer_name",
 			"repair_vehicle",
-			"provisional_vehicle_info",
-			"provisional_vehicle_year",
-			"provisional_vehicle_model",
-			"provisional_vin_or_plate",
-			*(["provisional_vehicle_color"] if frappe.db.has_column("Schedule Entry", "provisional_vehicle_color") else []),
-			*(["provisional_license_plate"] if frappe.db.has_column("Schedule Entry", "provisional_license_plate") else []),
+			"provisional_vehicle_json",
 			"service_bay",
 			"assigned_technician",
 			*(["assignment_mode"] if frappe.db.has_column("Schedule Entry", "assignment_mode") else []),
@@ -489,7 +481,11 @@ def get_cockpit_snapshot(
 		]
 		conflict_profiles = raw_profiles
 		if conflict_entries and not conflict_profiles:
-			active_emp_ids = load_active_technician_employee_ids(settings=settings)
+			active_emp_ids = list(load_active_technician_employee_ids(settings=settings))
+			for entry in conflict_entries:
+				assigned = str(entry.get("assigned_technician") or "").strip()
+				if assigned and assigned not in active_emp_ids:
+					active_emp_ids.append(assigned)
 			conflict_profiles, _using_fallback = _resolve_rebalance_profiles(active_emp_ids)
 		if conflict_entries and conflict_profiles:
 			emp_ids = sorted(conflict_profiles.keys())
@@ -536,11 +532,9 @@ def get_cockpit_snapshot(
 			"vehicle_location",
 			"picked_up_at",
 			"parked_at",
-			"authorized_at",
 			"grand_total",
 			"outstanding_amount",
 			"payment_status",
-			"vehicle_released",
 			"manual_parts_hold",
 			"progress_percent",
 			"creation",
@@ -553,6 +547,17 @@ def get_cockpit_snapshot(
 	from ism.utils.vehicle_display import get_vehicle_display_map
 
 	active_ro_names = [r["name"] for r in active_ros_raw]
+	ro_authorized_at_map: dict[str, Any] = {}
+	if active_ro_names:
+		for log_row in frappe.get_all(
+			"Repair Order Approval Log",
+			filters={"parent": ["in", active_ro_names], "parenttype": "Repair Order"},
+			fields=["parent", "approval_datetime"],
+			order_by="idx asc",
+			limit_page_length=0,
+		):
+			if log_row.get("approval_datetime"):
+				ro_authorized_at_map[log_row["parent"]] = log_row["approval_datetime"]
 	vehicle_display_map = get_vehicle_display_map(
 		[r.get("vehicle") for r in active_ros_raw if r.get("vehicle")]
 		+ [e.get("repair_vehicle") for e in raw_entries if e.get("repair_vehicle")]
@@ -690,12 +695,12 @@ def get_cockpit_snapshot(
 			"vehicle_location": ro.get("vehicle_location"),
 			"picked_up_at": _fmt_dt(ro.get("picked_up_at")),
 			"parked_at": _fmt_dt(ro.get("parked_at")),
-			"authorized_at": _fmt_dt(ro.get("authorized_at")),
+			"authorized_at": _fmt_dt(ro_authorized_at_map.get(ro_id)),
 			"approval_sent_at": _fmt_dt(sent_at),
 			"grand_total": flt(ro.get("grand_total"), 2),
 			"outstanding_amount": flt(ro.get("outstanding_amount"), 2),
 			"payment_status": ro.get("payment_status"),
-			"vehicle_released": cint(ro.get("vehicle_released")),
+			"vehicle_released": 1 if ro.get("status") == "Closed / Released" else 0,
 			"manual_parts_hold": cint(ro.get("manual_parts_hold")),
 			"progress_percent": flt(ro.get("progress_percent"), 1),
 			"creation": _fmt_dt(ro.get("creation")),
@@ -710,11 +715,14 @@ def get_cockpit_snapshot(
 			"desk_url": urls["desk"],
 		})
 
-	schedule_entries: List[Dict[str, Any]] = []
+	from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+	schedule_entries: list[dict[str, Any]] = []
 	for entry in raw_entries:
 		ro_id = entry.get("repair_order")
 		se_veh = entry.get("repair_vehicle")
 		se_v_info = vehicle_display_map.get(se_veh) if se_veh else None
+		pv = parse_provisional_vehicle(entry)
 		schedule_entries.append({
 			"name": entry["name"],
 			"entry_type": entry.get("entry_type"),
@@ -726,15 +734,15 @@ def get_cockpit_snapshot(
 			"completion_time": _fmt_time(entry.get("completion_time")),
 			"repair_order": ro_id,
 			"customer": entry.get("customer") or entry.get("provisional_customer_name"),
-			"vehicle": se_veh or entry.get("provisional_vehicle_info"),
-			"vehicle_display": (se_v_info or {}).get("display") or entry.get("provisional_vehicle_info") or se_veh or "",
+			"vehicle": se_veh or pv.get("info"),
+			"vehicle_display": (se_v_info or {}).get("display") or pv.get("info") or se_veh or "",
 			"vehicle_compact_display": (se_v_info or {}).get("compact_display") or "",
-			"provisional_vehicle_year": entry.get("provisional_vehicle_year"),
-			"provisional_vehicle_model": entry.get("provisional_vehicle_model"),
-			"provisional_vehicle_color": entry.get("provisional_vehicle_color"),
-			"provisional_license_plate": entry.get("provisional_license_plate"),
-			"provisional_vin_or_plate": entry.get("provisional_vin_or_plate"),
-			"provisional_vehicle_info": entry.get("provisional_vehicle_info"),
+			"provisional_vehicle_year": pv.get("year"),
+			"provisional_vehicle_model": pv.get("model"),
+			"provisional_vehicle_color": pv.get("color"),
+			"provisional_license_plate": pv.get("license_plate"),
+			"provisional_vin_or_plate": pv.get("vin_or_plate"),
+			"provisional_vehicle_info": pv.get("info"),
 			"service_bay": entry.get("service_bay"),
 			"assigned_technician": entry.get("assigned_technician"),
 			"assignment_mode": entry.get("assignment_mode") or "Auto",
@@ -768,9 +776,6 @@ def get_cockpit_snapshot(
 	for extra_col in (
 		"board_event",
 		"action_payload_json",
-		"clearing_condition_type",
-		"clearing_condition_json",
-		"auto_cleared",
 	):
 		if frappe.db.has_column("Shop Action Item", extra_col):
 			action_fields.append(extra_col)
@@ -814,7 +819,7 @@ def get_cockpit_snapshot(
 			"verdict",
 			"report_url",
 			"details_json",
-			"evaluated_by",
+			"owner",
 			"creation",
 		],
 		order_by="creation desc",
@@ -841,7 +846,7 @@ def get_cockpit_snapshot(
 				"verdict": snap.get("verdict"),
 				"report_url": snap.get("report_url"),
 				"details": parsed_details,
-				"evaluated_by": snap.get("evaluated_by"),
+				"evaluated_by": snap.get("owner"),
 				"creation": _fmt_dt(snap.get("creation")),
 				"previous_score": None,
 				"delta": None,
@@ -942,9 +947,7 @@ def get_pnl_digest_inputs(
 		codes = list({row["item_code"] for row in si_items if row.get("item_code")})
 		item_meta: Dict[str, Dict[str, Any]] = {}
 		if codes:
-			item_fields = ["name", "is_stock_item", "valuation_rate"]
-			if frappe.db.has_column("Item", "is_vehicle_part"):
-				item_fields.append("is_vehicle_part")
+			item_fields = ["name", "is_stock_item", "item_group", "valuation_rate"]
 			for row in frappe.get_all("Item", filters={"name": ["in", codes]}, fields=item_fields):
 				item_meta[row["name"]] = row
 
@@ -954,7 +957,7 @@ def get_pnl_digest_inputs(
 			amount = flt(row.get("base_net_amount")) or flt(row.get("net_amount"))
 			qty = flt(row.get("qty"))
 			is_stock = cint(meta.get("is_stock_item")) == 1
-			is_part = is_stock or cint(meta.get("is_vehicle_part")) == 1
+			is_part = is_stock or (meta.get("item_group") == "Parts")
 			is_labor = (code == "LABOR-STD") or (not is_stock and ("labor" in code.lower() or "labour" in code.lower()))
 			if is_labor:
 				labor_revenue += amount
@@ -1130,7 +1133,7 @@ def publish_health_snapshot(
 			"report_url": doc.report_url,
 			"previous_score": previous_score,
 			"delta": delta,
-			"evaluated_by": doc.evaluated_by,
+			"evaluated_by": doc.owner,
 		},
 		message=_("Published {0} health snapshot ({1}/100, {2}).").format(
 			doc.metric_key, doc.score, doc.grade

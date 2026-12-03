@@ -23,15 +23,11 @@
   "sec_notes",
   "details",
   "action_payload_json",
-  "sec_clearing",
-  "clearing_condition_type",
-  "clearing_condition_json",
   "sec_resolution",
   "resolution_notes",
   "col_break_res",
   "resolved_by",
-  "resolved_at",
-  "auto_cleared"
+  "resolved_at"
  ],
  "fields": [
   {
@@ -167,25 +163,6 @@
    "options": "JSON"
   },
   {
-   "fieldname": "sec_clearing",
-   "fieldtype": "Section Break",
-   "hidden": 1,
-   "label": "Legacy Clearing Metadata"
-  },
-  {
-   "fieldname": "clearing_condition_type",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "label": "Clearing Condition Type"
-  },
-  {
-   "fieldname": "clearing_condition_json",
-   "fieldtype": "Code",
-   "hidden": 1,
-   "label": "Clearing Condition JSON",
-   "options": "JSON"
-  },
-  {
    "fieldname": "sec_resolution",
    "fieldtype": "Section Break",
    "label": "Resolution"
@@ -210,13 +187,6 @@
    "fieldname": "resolved_at",
    "fieldtype": "Datetime",
    "label": "Resolved At",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "auto_cleared",
-   "fieldtype": "Check",
-   "label": "Auto Cleared",
    "read_only": 1
   }
  ],

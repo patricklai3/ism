@@ -1,17 +1,17 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-import secrets
-
 import frappe
-from cryptography.fernet import Fernet
 
-from ism.ism.doctype.schedule_entry_type.schedule_entry_type import STANDARD_SCHEDULE_ENTRY_TYPES
 from ism.portal.contracts import (
 	DEFAULT_PIN_PROMPT_DISCLAIMER,
-	PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS,
 	PORTAL_DEFAULT_INVOICE_PRINT_FORMAT,
 )
+from ism.scheduling.entry_types import (
+	LEGACY_ENTRY_TYPE_MAP,
+	is_valid_entry_type,
+)
+from ism.utils.site_config import ensure_portal_crypto_secrets
 
 STANDARD_INSPECTION_ITEMS = [
 	{"inspection_description": "Manufacturing Certification Label"},
@@ -25,82 +25,17 @@ STANDARD_INSPECTION_ITEMS = [
 	{"inspection_description": "Service Mode Alert Page"},
 ]
 
-DEFAULT_EQUIPMENT_TAGS = [
-	{"tag_name": "Lift", "description": "Standard automotive lift (2-post / 4-post)"},
-	{"tag_name": "EV High Voltage", "description": "High voltage isolation and battery service equipment"},
-	{"tag_name": "Alignment Rack", "description": "3D optical wheel alignment rack and sensor system"},
+DEFAULT_SHOP_CAPABILITIES = [
+	{"capability_name": "Lift", "applies_to": "Bay"},
+	{"capability_name": "EV High Voltage", "applies_to": "Bay"},
+	{"capability_name": "Alignment Rack", "applies_to": "Bay"},
+	{"capability_name": "Tires & Maintenance", "applies_to": "Technician"},
+	{"capability_name": "Brakes & Suspension", "applies_to": "Technician"},
+	{"capability_name": "Alignment", "applies_to": "Technician"},
+	{"capability_name": "General Diagnostics", "applies_to": "Technician"},
+	{"capability_name": "High Voltage & Battery", "applies_to": "Technician"},
+	{"capability_name": "Drive Unit & Thermal", "applies_to": "Technician"},
 ]
-
-DEFAULT_TECHNICIAN_SKILLS = [
-	{
-		"skill_name": "Tires & Maintenance",
-		"scarcity_weight": 1.0,
-		"description": "Tires, wheel balance, cabin filters, wipers, and routine maintenance",
-	},
-	{
-		"skill_name": "Brakes & Suspension",
-		"scarcity_weight": 1.0,
-		"description": "Brake pads, rotors, hydraulic flushes, control arms, and suspension links",
-	},
-	{
-		"skill_name": "Alignment",
-		"scarcity_weight": 1.1,
-		"description": "Four-wheel alignment, camber/thrust adjustments, and ADAS calibration",
-	},
-	{
-		"skill_name": "General Diagnostics",
-		"scarcity_weight": 1.2,
-		"description": "Electrical, chassis, NVH, and general vehicle fault diagnostics",
-	},
-	{
-		"skill_name": "High Voltage & Battery",
-		"scarcity_weight": 1.5,
-		"description": "HV isolation, battery pack service, pyro fuses, and HV safety procedures",
-	},
-	{
-		"skill_name": "Drive Unit & Thermal",
-		"scarcity_weight": 1.4,
-		"description": "EV drive unit service, inverter, heat pump, and thermal coolant systems",
-	},
-]
-
-_SCHEDULE_ENTRY_TYPE_METADATA = {
-	"Diagnostic": {
-		"color": "#1f538d",
-		"requires_repair_order": 0,
-		"default_skill": "General Diagnostics",
-		"default_difficulty_level": 2,
-		"description": "Initial vehicle inspection and diagnostic appointment",
-	},
-	"Repair": {
-		"color": "#2e7d32",
-		"requires_repair_order": 1,
-		"default_skill": "Brakes & Suspension",
-		"default_difficulty_level": 2,
-		"description": "Authorized vehicle repair service",
-	},
-	"Maintenance": {
-		"color": "#0284c7",
-		"requires_repair_order": 1,
-		"default_skill": "Tires & Maintenance",
-		"default_difficulty_level": 1,
-		"description": "Scheduled maintenance and inspection service",
-	},
-	"Meeting": {
-		"color": "#7b1fa2",
-		"requires_repair_order": 0,
-		"default_skill": None,
-		"default_difficulty_level": 1,
-		"description": "Internal staff or shop meeting",
-	},
-	"Internal Service": {
-		"color": "#ef6c00",
-		"requires_repair_order": 0,
-		"default_skill": "Tires & Maintenance",
-		"default_difficulty_level": 1,
-		"description": "Internal shop vehicle service or bay maintenance",
-	},
-}
 
 _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("authorization_token_expiry_hours", 48),
@@ -119,33 +54,16 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 	("scheduling_horizon_days", 30),
 	("technician_designation", "Technician"),
 	("estimation_percentile", 80.0),
-	("estimation_sigma", 0.30),
 	("default_diagnostic_duration", 60),
 	("default_labor_rate", 140.0),
 	("sms_default_country_code", "+1"),
-	("telnyx_webhook_tolerance_seconds", 300),
 	("sms_help_reply_text", "Reply STOP to unsubscribe from SMS alerts, or call the shop for assistance."),
-	("otp_code_length", 6),
-	("otp_ttl_seconds", 300),
-	("otp_resend_cooldown_seconds", 60),
-	("otp_max_verify_attempts", 5),
-	("otp_lockout_seconds", 900),
-	("otp_phone_rate_limit_per_hour", 5),
-	("otp_ip_rate_limit_per_hour", 20),
-	("portal_session_cookie_name", "ism_portal_session"),
-	("portal_session_ttl_days", 30),
-	("portal_session_cookie_samesite", "Lax"),
-	("transactional_email_rate_limit_per_hour", 5),
-	("transactional_email_ip_rate_limit_per_hour", 20),
 	("square_environment", "Disabled"),
-	("square_currency", "CAD"),
 	("self_serve_horizon_days", 30),
 	("media_storage_backend", "Frappe Private File"),
 	("gdrive_auth_mode", "OAuth2 Refresh Token"),
 	("media_max_audio_mb", 15),
 	("media_max_image_mb", 10),
-	("board_ai_provider", "Disabled"),
-	("portal_booking_token_ttl_days", PORTAL_BOOKING_TOKEN_DEFAULT_TTL_DAYS),
 	("portal_invoice_print_format", PORTAL_DEFAULT_INVOICE_PRINT_FORMAT),
 	("portal_pin_prompt_disclaimer", DEFAULT_PIN_PROMPT_DISCLAIMER),
 	("self_serve_booking_title", "Book Your Service Appointment"),
@@ -154,8 +72,6 @@ _ISM_SETTINGS_FALSY_DEFAULTS = (
 		"Select your vehicle and service package to view live drop-off times and book online.",
 	),
 	("self_serve_max_packages_per_booking", 5),
-	("self_serve_booking_ip_rate_limit_per_hour", 15),
-	("self_serve_booking_phone_rate_limit_per_day", 3),
 	("max_concurrent_bookings_per_phone", 2),
 )
 
@@ -165,18 +81,15 @@ _ISM_SETTINGS_NONE_DEFAULTS = (
 	("enable_technician_capacity", 1),
 	("buffer_padding_minutes", 0),
 	("sms_enforce_opt_out", 1),
-	("portal_session_secure_cookie", 1),
 	("customer_arrival_offset_minutes", 15),
 	("reschedule_cutoff_hours", 24),
 	("max_self_reschedules", 2),
 	("self_serve_min_lead_time_minutes", 120),
 	("enable_waiter_preference", 1),
-	("board_ai_auto_process", 0),
 	("enable_customer_portal", 1),
 	("enable_self_serve_booking", 0),
 	("customer_journey_demo_mode", 0),
 	("self_serve_require_email", 0),
-	("self_serve_honeypot_enabled", 1),
 )
 
 
@@ -211,29 +124,19 @@ def setup_default_ism_settings():
 			settings.set(fieldname, default_val)
 			changed = True
 
-	if not settings.self_serve_default_entry_type and frappe.db.exists("Schedule Entry Type", "Diagnostic"):
-		settings.self_serve_default_entry_type = "Diagnostic"
+	cur_entry_type = (settings.self_serve_default_entry_type or "").strip()
+	if not cur_entry_type or not is_valid_entry_type(cur_entry_type):
+		settings.self_serve_default_entry_type = LEGACY_ENTRY_TYPE_MAP.get(cur_entry_type, "Diagnostic")
 		changed = True
 
-	if not settings.sms_gateway_provider or settings.sms_gateway_provider == "Twilio":
+	if not settings.sms_gateway_provider or settings.sms_gateway_provider in ("Twilio", "Custom HTTP Webhook"):
 		settings.sms_gateway_provider = "Disabled"
-		changed = True
-
-	if not settings.portal_session_signing_secret and not settings.get_password(
-		"portal_session_signing_secret", raise_exception=False
-	):
-		settings.portal_session_signing_secret = secrets.token_urlsafe(48)
-		changed = True
-
-	if not settings.portal_pin_encryption_key and not settings.get_password(
-		"portal_pin_encryption_key", raise_exception=False
-	):
-		settings.portal_pin_encryption_key = Fernet.generate_key().decode("ascii")
 		changed = True
 
 	if changed or settings.is_new():
 		settings.save(ignore_permissions=True)
 
+	ensure_portal_crypto_secrets()
 	ensure_square_bank_account_and_mop()
 
 
@@ -375,34 +278,18 @@ def setup_parts_item_group():
 			frappe.logger("ism").warning(f"Could not seed 'Parts' Item Group: {exc}")
 
 
-def seed_equipment_tags():
-	"""Idempotently seed standard default Equipment Tag records."""
-	if not frappe.db.exists("DocType", "Equipment Tag"):
+def seed_shop_capabilities():
+	"""Idempotently seed standard default Shop Capability records."""
+	if not frappe.db.exists("DocType", "Shop Capability"):
 		return
-	existing = set(frappe.get_all("Equipment Tag", pluck="name"))
-	for tag in DEFAULT_EQUIPMENT_TAGS:
-		if tag["tag_name"] not in existing:
+	existing = set(frappe.get_all("Shop Capability", pluck="name"))
+	for cap in DEFAULT_SHOP_CAPABILITIES:
+		if cap["capability_name"] not in existing:
 			doc = frappe.get_doc({
-				"doctype": "Equipment Tag",
-				"tag_name": tag["tag_name"],
-				"description": tag["description"],
-			})
-			doc.insert(ignore_permissions=True)
-
-
-def seed_technician_skills():
-	"""Idempotently seed the 6 canonical Technician Skill categories."""
-	if not frappe.db.exists("DocType", "Technician Skill"):
-		return
-	existing = set(frappe.get_all("Technician Skill", pluck="name"))
-	for skill in DEFAULT_TECHNICIAN_SKILLS:
-		if skill["skill_name"] not in existing:
-			doc = frappe.get_doc({
-				"doctype": "Technician Skill",
-				"skill_name": skill["skill_name"],
+				"doctype": "Shop Capability",
+				"capability_name": cap["capability_name"],
+				"applies_to": cap.get("applies_to") or "Both",
 				"is_active": 1,
-				"scarcity_weight": skill["scarcity_weight"],
-				"description": skill["description"],
 			})
 			doc.insert(ignore_permissions=True)
 
@@ -519,79 +406,3 @@ def ensure_ism_roles():
 
 	_sync_missing_ism_custom_docperms()
 
-
-def seed_schedule_entry_types():
-	"""Seed standard Schedule Entry Types idempotently from canonical STANDARD_SCHEDULE_ENTRY_TYPES."""
-	if not frappe.db.exists("DocType", "Schedule Entry Type"):
-		return
-
-	has_skill_cols = frappe.db.has_column("Schedule Entry Type", "default_skill") and frappe.db.has_column(
-		"Schedule Entry Type", "default_difficulty_level"
-	)
-	existing_skills = (
-		set(frappe.get_all("Technician Skill", pluck="name"))
-		if has_skill_cols and frappe.db.exists("DocType", "Technician Skill")
-		else set()
-	)
-
-	query_fields = ["name", "requires_repair_order", "color", "description"]
-	if has_skill_cols:
-		query_fields.extend(["default_skill", "default_difficulty_level"])
-
-	existing_rows = {
-		row.name: row
-		for row in frappe.get_all(
-			"Schedule Entry Type",
-			fields=query_fields,
-		)
-	}
-
-	for type_name in sorted(STANDARD_SCHEDULE_ENTRY_TYPES):
-		spec = _SCHEDULE_ENTRY_TYPE_METADATA.get(
-			type_name,
-			{
-				"color": "#4b5563",
-				"requires_repair_order": 0,
-				"default_skill": None,
-				"default_difficulty_level": 1,
-				"description": type_name,
-			},
-		)
-		target_skill = spec.get("default_skill")
-		if target_skill and target_skill not in existing_skills:
-			target_skill = None
-		target_diff = int(spec.get("default_difficulty_level") or 1)
-
-		row = existing_rows.get(type_name)
-		if not row:
-			payload = {
-				"doctype": "Schedule Entry Type",
-				"type_name": type_name,
-				"requires_repair_order": spec["requires_repair_order"],
-				"color": spec["color"],
-				"description": spec["description"],
-			}
-			if has_skill_cols:
-				payload["default_skill"] = target_skill
-				payload["default_difficulty_level"] = target_diff
-			frappe.get_doc(payload).insert(ignore_permissions=True)
-			continue
-
-		needs_skill_backfill = bool(
-			has_skill_cols and target_skill and not (row.get("default_skill") or "").strip()
-		)
-		needs_update = (
-			int(row.get("requires_repair_order") or 0) != spec["requires_repair_order"]
-			or (row.get("color") or "") != spec["color"]
-			or (row.get("description") or "") != spec["description"]
-			or needs_skill_backfill
-		)
-		if needs_update:
-			existing = frappe.get_doc("Schedule Entry Type", type_name)
-			existing.requires_repair_order = spec["requires_repair_order"]
-			existing.color = spec["color"]
-			existing.description = spec["description"]
-			if needs_skill_backfill:
-				existing.default_skill = target_skill
-				existing.default_difficulty_level = target_diff
-			existing.save(ignore_permissions=True)

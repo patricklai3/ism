@@ -141,7 +141,6 @@ def quick_create_part(
 	part_source="OEM",
 	part_condition="New",
 	oem_part_number=None,
-	revision=None,
 	brand=None,
 	warranty_period="12 Months / 20,000 km",
 	unit_rate=0.0,
@@ -166,7 +165,6 @@ def quick_create_part(
 		part_source=part_source,
 		part_condition=part_condition,
 		oem_part_number=oem_part_number,
-		revision=revision,
 		brand=brand,
 		warranty_period=warranty_period,
 		unit_rate=unit_rate,
@@ -203,7 +201,7 @@ def bulk_import_parts(
 
 	Structured `items` accepts a list[dict], single dict, or JSON string.
 	Legacy delimited `raw_text` (or positional string passed as `items`) parses:
-	Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#
+	Part# | Description | Source | Condition | Rate | Cost | Qty | OEM#
 	"""
 	return _bulk_import_parts_impl(
 		items=items,

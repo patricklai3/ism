@@ -105,7 +105,6 @@ class TestRepairOrder(ISMTestCase):
 
 		# Service total: 180 (labor) + 120 (parts) = 300.0 (Repair Order is strictly pre-tax)
 		self.assertEqual(flt(service.total_amount), 300.0)
-		self.assertEqual(flt(ro.net_total), 300.0)
 		self.assertEqual(flt(ro.grand_total), 300.0)
 		ro_meta = frappe.get_meta("Repair Order")
 		self.assertIsNone(ro_meta.get_field("tax_rate"))
@@ -273,15 +272,12 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.services[0].status, "Approved")
 		self.assertEqual(ro.services[1].status, "Declined")
 		# Approved service total: 100 labor + 300 part = 400.0
-		self.assertEqual(flt(ro.net_total), 400.0)
-		self.assertIsNotNone(ro.audit_hash)
+		self.assertEqual(flt(ro.grand_total), 400.0)
+		self.assertTrue(ro.approval_logs)
+		self.assertIsNotNone(ro.approval_logs[-1].audit_hash)
 
-		# Verify declined service logged into Vehicle Deferred Service
-		deferred = frappe.get_all(
-			"Vehicle Deferred Service",
-			filters={"parent": self.vehicle.name, "job_title": "Transmission Flush"},
-		)
-		self.assertEqual(len(deferred), 1)
+		# Verify declined service is tracked canonically on Repair Order Service with deferred_status="Open"
+		self.assertEqual(ro.services[1].deferred_status, "Open")
 
 		# Verify get_deferred_services_for_vehicle returns properly formatted entries
 		deferred_api = get_deferred_services_for_vehicle(self.vehicle.name)
@@ -330,13 +326,9 @@ class TestRepairOrder(ISMTestCase):
 		ro2.reload()
 		ro2.toggle_service_completion(service_row_id=ro2.services[0].name, is_completed=1)
 
-		# Verify deferred service is marked 'Completed Later'
-		deferred_rec = frappe.db.get_value(
-			"Vehicle Deferred Service",
-			{"parent": self.vehicle.name, "job_title": "Transmission Flush"},
-			"status"
-		)
-		self.assertEqual(deferred_rec, "Completed Later")
+		# Verify declined source Repair Order Service is marked 'Completed'
+		ro.reload()
+		self.assertEqual(ro.services[1].deferred_status, "Completed")
 
 		# Verify it no longer appears in open recommendations
 		open_deferred = get_deferred_services_for_vehicle(self.vehicle.name)
@@ -377,7 +369,7 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.docstatus, 0)
 		self.assertEqual(ro.status, "Closed / Released")
 		self.assertEqual(ro.payment_status, "Paid")
-		self.assertEqual(ro.vehicle_released, 1)
+		self.assertEqual(res.get("vehicle_released"), 1)
 		self.assertEqual(ro.vehicle_location, "Released to Customer")
 		self.assertTrue(bool(ro.sales_invoice))
 
@@ -388,12 +380,11 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(si.update_stock, 1)
 
 		# Verify ERPNext vanilla Sales Tax is applied on Sales Invoice while RO stays strictly pre-tax
-		self.assertEqual(flt(si.net_total), flt(ro.net_total))
-		self.assertEqual(flt(ro.grand_total), flt(ro.net_total))
+		self.assertEqual(flt(si.net_total), flt(ro.grand_total))
 		self.assertGreater(len(si.taxes), 0)
 		self.assertEqual(flt(si.taxes[0].rate), 13.0)
-		self.assertEqual(flt(si.total_taxes_and_charges), flt(ro.net_total * 0.13, 2))
-		self.assertEqual(flt(si.grand_total), flt(ro.net_total + si.total_taxes_and_charges, 2))
+		self.assertEqual(flt(si.total_taxes_and_charges), flt(ro.grand_total * 0.13, 2))
+		self.assertEqual(flt(si.grand_total), flt(ro.grand_total + si.total_taxes_and_charges, 2))
 
 		# Verify items on Sales Invoice contain both labor and nested parts
 		item_codes = [item.item_code for item in si.items]
@@ -415,24 +406,23 @@ class TestRepairOrder(ISMTestCase):
 		self.assertRaises(frappe.ValidationError, ro.insert)
 
 	def test_get_vehicle_customers(self):
-		"""Verify get_vehicle_customers returns primary and linked customers for a vehicle."""
+		"""Verify get_vehicle_customers returns the primary customer and reflects primary reassignment."""
+		customers = get_vehicle_customers(self.vehicle.name)
+		self.assertEqual(len(customers), 1)
+		self.assertEqual(customers[0]["customer"], self.customer.name)
+		self.assertEqual(customers[0]["is_primary"], 1)
+
 		cust2 = self.create_test_customer(customer_name=f"{TEST_PREFIX}Secondary_Cust")
 		veh = frappe.get_doc("Repair Vehicle", self.vehicle.name)
-		veh.append("customers", {
-			"customer": cust2.name,
-			"relationship": "Authorized Driver",
-			"is_primary": 0,
-		})
-		veh.save()
-
-		customers = get_vehicle_customers(self.vehicle.name)
-		self.assertTrue(len(customers) >= 2)
-		cust_ids = [c["customer"] for c in customers]
-		self.assertIn(self.customer.name, cust_ids)
-		self.assertIn(cust2.name, cust_ids)
-
-		primary_entry = next(c for c in customers if c["customer"] == self.customer.name)
-		self.assertEqual(primary_entry["is_primary"], 1)
+		try:
+			veh.add_customer(cust2.name, is_primary=True)
+			reassigned = get_vehicle_customers(self.vehicle.name)
+			self.assertEqual(len(reassigned), 1)
+			self.assertEqual(reassigned[0]["customer"], cust2.name)
+			self.assertEqual(reassigned[0]["is_primary"], 1)
+		finally:
+			veh.reload()
+			veh.add_customer(self.customer.name, is_primary=True)
 
 	def test_submitted_repair_order_dynamic_lifecycle_and_supplements(self):
 		part1 = self.create_test_item("TEST-BRAKE-PAD-X", is_stock_item=0, standard_rate=150)
@@ -525,12 +515,14 @@ class TestRepairOrder(ISMTestCase):
 		ro.reload()
 		self.assertEqual(release_res.get("status"), "success")
 		self.assertEqual(ro.status, "Closed / Released")
-		self.assertEqual(ro.vehicle_released, 1)
+		self.assertEqual(release_res.get("vehicle_released"), 1)
 		self.assertEqual(ro.vehicle_location, "Released to Customer")
 		self.assertIsNotNone(ro.sales_invoice)
 
-	def test_delete_service_on_repair_order_recalculates_required_equipment_tags(self):
-		"""Verify adding/deleting service rows on Repair Order recalculates required_equipment_tags."""
+	def test_delete_service_on_repair_order_recalculates_required_capabilities(self):
+		"""Verify adding/deleting service rows on Repair Order recalculates required_capabilities_json."""
+		from ism.scheduling.skills import parse_capabilities
+
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -544,48 +536,48 @@ class TestRepairOrder(ISMTestCase):
 					"status": "Approved",
 					"labor_hours": 1.0,
 					"labor_rate": 100.0,
-					"required_equipment_tags": "",
+					"required_capabilities_json": "[]",
 				},
 				{
 					"service_title": "Alignment Service",
 					"status": "Approved",
 					"labor_hours": 1.5,
 					"labor_rate": 100.0,
-					"required_equipment_tags": "Lift, Alignment Rack, Lift",
+					"required_capabilities_json": '["Lift", "Alignment Rack", "Lift"]',
 				},
 			],
 		})
 		ro.insert()
 		self.track(ro)
-		# Child row tags normalized & union rolled up to RO
-		self.assertEqual(ro.services[1].required_equipment_tags, "Alignment Rack, Lift")
-		self.assertEqual(ro.required_equipment_tags, "Alignment Rack, Lift")
+		# Child row capabilities normalized & union rolled up to RO
+		self.assertEqual(parse_capabilities(ro.services[1].required_capabilities_json), ["Alignment Rack", "Lift"])
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), ["Alignment Rack", "Lift"])
 
-		# Delete the tagged service -> RO required_equipment_tags becomes empty
+		# Delete the tagged service -> RO required_capabilities_json becomes empty
 		ro.services.pop(1)
 		ro.save()
 		ro.reload()
 		self.assertEqual(len(ro.services), 1)
-		self.assertEqual(ro.required_equipment_tags or "", "")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), [])
 
-		# Add a service requiring Lift -> RO required_equipment_tags becomes Lift
+		# Add a service requiring Lift -> RO required_capabilities_json becomes ["Lift"]
 		ro.append("services", {
 			"service_title": "Brake Service",
 			"status": "Approved",
 			"labor_hours": 1.0,
 			"labor_rate": 100.0,
-			"required_equipment_tags": "Lift",
+			"required_capabilities_json": '["Lift"]',
 		})
 		ro.save()
 		ro.reload()
-		self.assertEqual(ro.required_equipment_tags, "Lift")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), ["Lift"])
 
-		# Clear services -> RO required_equipment_tags becomes empty
+		# Clear services -> RO required_capabilities_json becomes empty
 		ro.services = []
 		ro.save()
 		ro.reload()
 		self.assertEqual(len(ro.services), 0)
-		self.assertEqual(ro.required_equipment_tags or "", "")
+		self.assertEqual(parse_capabilities(ro.required_capabilities_json), [])
 
 	def test_unapproved_pickup_and_status_progression_blocked(self):
 		"""Verify that starting work, pulling car into bay, or advancing status without authorization is strictly blocked."""
@@ -688,9 +680,14 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.approval_status, "Approved")
 		self.assertEqual(ro.services[0].status, "Approved")
 		self.assertEqual(ro.status, "Authorized - In Progress")
-		self.assertEqual(ro.authorized_by, "Alice Smith")
-		self.assertIsNotNone(ro.audit_hash)
-		self.assertTrue(ro.signature_image.startswith("/files/sig_") or ro.signature_image.startswith("/private/files/sig_"))
+		self.assertTrue(ro.approval_logs)
+		latest_log = ro.approval_logs[-1]
+		self.assertEqual(latest_log.signer_name, "Alice Smith")
+		self.assertIsNotNone(latest_log.audit_hash)
+		self.assertTrue(
+			latest_log.signature_image.startswith("/files/sig_")
+			or latest_log.signature_image.startswith("/private/files/sig_")
+		)
 
 		# Bay pickup and service completion should now succeed
 		pickup_res = ro.pick_up_vehicle()
@@ -750,8 +747,9 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.services[0].status, "Approved")
 		self.assertEqual(ro.services[1].status, "Approved")
 		self.assertEqual(ro.status, "Authorized - In Progress")
-		self.assertEqual(ro.authorized_by, "Liam Chen")
-		self.assertIsNotNone(ro.audit_hash)
+		self.assertTrue(ro.approval_logs)
+		self.assertEqual(ro.approval_logs[-1].signer_name, "Liam Chen")
+		self.assertIsNotNone(ro.approval_logs[-1].audit_hash)
 
 	def test_manual_advisor_approval_and_cascade(self):
 		"""Verify that advisor manually setting approval_status to 'Approved' on submitted doc cascades to services."""
@@ -834,10 +832,11 @@ class TestRepairOrder(ISMTestCase):
 		ro.reload()
 		self.assertEqual(ro.approval_status, "Approved")
 		self.assertEqual(ro.status, "Authorized - In Progress")
-		self.assertEqual(ro.authorized_by, "Liam Chen")
-		self.assertEqual(ro.verbal_notes, "Customer signed on shop tablet")
+		self.assertTrue(ro.approval_logs)
+		self.assertEqual(ro.approval_logs[-1].signer_name, "Liam Chen")
+		self.assertEqual(ro.approval_logs[-1].notes, "Customer signed on shop tablet")
 		self.assertEqual(ro.services[0].status, "Approved")
-		self.assertIsNotNone(ro.audit_hash)
+		self.assertIsNotNone(ro.approval_logs[-1].audit_hash)
 
 	def test_method_signatures_do_not_contain_args_parameter(self):
 		"""Verify that no whitelisted controller methods contain 'args' in their parameters,
@@ -989,7 +988,7 @@ class TestRepairOrder(ISMTestCase):
 		ro.reload()
 		self.assertEqual(ro.approval_status, "Approved")
 		self.assertEqual(ro.services[0].status, "Approved")
-		self.assertTrue(bool(ro.signature_image))
+		self.assertTrue(bool(ro.approval_logs and ro.approval_logs[-1].signature_image))
 
 		# 4. Replay prevention: submitting again on already approved quote must fail
 		with self.assertRaises(frappe.ValidationError):
@@ -1072,11 +1071,8 @@ class TestRepairOrder(ISMTestCase):
 		finally:
 			frappe.set_user(orig_user)
 
-		# Administrator should be able to delete successfully (clean up auto-projected board thread first)
+		# Administrator should be able to delete successfully
 		frappe.set_user("Administrator")
-		if frappe.db.table_exists("Shop Board Thread"):
-			for tname in frappe.get_all("Shop Board Thread", filters={"repair_order": ro.name}, pluck="name"):
-				frappe.delete_doc("Shop Board Thread", tname, force=True, ignore_permissions=True)
 		frappe.delete_doc("Repair Order", ro.name)
 		self.assertFalse(frappe.db.exists("Repair Order", ro.name))
 
@@ -1173,10 +1169,22 @@ class TestRepairOrder(ISMTestCase):
 		template.insert()
 		self.track(template)
 
+		# 1b. Create an unowned vehicle so RO on_update links its primary owner
+		unowned_veh = frappe.get_doc({
+			"doctype": "Repair Vehicle",
+			"vin": "5YJ3E1EA8NF000098",
+			"model": "Model 3",
+			"model_year": "2022",
+			"color": "Pearl White",
+			"license_plate": "UNOWNED-1",
+		})
+		unowned_veh.insert(ignore_permissions=True)
+		self.track(unowned_veh)
+
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": new_customer.name,
-			"vehicle": self.vehicle.name,
+			"vehicle": unowned_veh.name,
 			"odometer_in": 35000,
 			"customer_concern": "Vibration during high speed braking",
 			"inspection_template": template.name,
@@ -1188,16 +1196,15 @@ class TestRepairOrder(ISMTestCase):
 		ro.insert()
 		self.track(ro)
 
-		# 1. Defaults and check-in date
-		self.assertIsNotNone(ro.check_in_date)
+		# 1. Defaults and check-in timestamp (ro.creation)
+		self.assertIsNotNone(ro.creation)
 		self.assertIsNone(ro.checkout_date)
 		self.assertEqual(len(ro.inspection_items), 2)
 		self.assertEqual(ro.inspection_template, template.name)
 
-		# 2. Customer should be linked to Repair Vehicle via on_update link_vehicle_to_customer
-		veh_doc = frappe.get_doc("Repair Vehicle", self.vehicle.name)
-		all_customers = [veh_doc.customer] + [row.customer for row in (veh_doc.customers or [])]
-		self.assertIn(new_customer.name, all_customers)
+		# 2. Customer should be linked to Repair Vehicle primary customer via on_update
+		veh_doc = frappe.get_doc("Repair Vehicle", unowned_veh.name)
+		self.assertEqual(veh_doc.customer, new_customer.name)
 
 		# 3. Test checkout date set upon payment and release
 		ro.append("services", {
@@ -1215,7 +1222,7 @@ class TestRepairOrder(ISMTestCase):
 		ro.reload()
 		self.assertEqual(ro.status, "Closed / Released")
 		self.assertEqual(ro.vehicle_location, "Released to Customer")
-		self.assertEqual(ro.vehicle_released, 1)
+		self.assertEqual(rel_res.get("vehicle_released"), 1)
 		self.assertIsNotNone(ro.checkout_date)
 
 	def test_get_filtered_vehicles(self):
@@ -1265,7 +1272,6 @@ class TestRepairOrder(ISMTestCase):
 		ro.insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.net_total), 100.0)
 		self.assertEqual(flt(ro.grand_total), 100.0)
 
 		# Dry-run checkout preview computes ERPNext taxes in-memory without writing any Sales Invoice
@@ -1286,7 +1292,6 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(res.get("invoice_grand_total")), 113.0)
 
 		ro.reload()
-		self.assertEqual(flt(ro.net_total), 100.0)
 		self.assertEqual(flt(ro.grand_total), 100.0)
 		self.assertEqual(flt(ro.paid_amount), 113.0)
 		self.assertEqual(flt(ro.outstanding_amount), 0.0)
@@ -1347,7 +1352,7 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(srv.labor_amount), 75.0)
 		self.assertEqual(flt(srv.parts_total), 150.0)
 		self.assertEqual(flt(srv.total_amount), 225.0)
-		self.assertEqual(flt(ro.net_total), 225.0)
+		self.assertEqual(flt(ro.grand_total), 225.0)
 
 		# 4. Save Repair Order again to verify validate() does not overwrite labor_amount
 		ro.save()
@@ -1374,8 +1379,7 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(flt(si.net_total), 225.0)
 
 	def test_quick_create_vehicle_autofills_customer_link(self):
-		"""Verify that Repair Vehicle DocType supports quick entry for customer,
-		and saving a vehicle with customer populated automatically syncs to child table
+		"""Verify that Repair Vehicle DocType supports quick entry for customer
 		and associates cleanly with Repair Order."""
 		veh_meta = frappe.get_meta("Repair Vehicle")
 		self.assertEqual(veh_meta.quick_entry, 1)
@@ -1399,11 +1403,8 @@ class TestRepairOrder(ISMTestCase):
 		new_veh.insert()
 		self.track(new_veh)
 
-		# Verify primary customer is set and synced to child table
+		# Verify primary customer is set cleanly on Repair Vehicle
 		self.assertEqual(new_veh.customer, self.customer.name)
-		self.assertGreaterEqual(len(new_veh.customers), 1)
-		self.assertEqual(new_veh.customers[0].customer, self.customer.name)
-		self.assertEqual(new_veh.customers[0].is_primary, 1)
 
 		# Verify that new vehicle can be assigned to Repair Order
 		ro = frappe.get_doc({
@@ -1861,7 +1862,6 @@ class TestRepairOrder(ISMTestCase):
 		}).insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.net_total), 100.0)
 		self.assertEqual(flt(ro.grand_total), 100.0)
 
 		savepoint = "test_zero_erpnext_sales_tax"
@@ -2156,7 +2156,7 @@ class TestRepairOrder(ISMTestCase):
 		self.assertEqual(ro.vehicle_location, "Completed / Parked in Lot")
 
 		# Unrelated save with already-completed row must still pass
-		ro.verbal_notes = "Parked and ready for advisor checkout"
+		ro.customer_concern = "Parked and ready for advisor checkout"
 		ro.save(ignore_permissions=True)
 
 		# Flipping 1 -> 0 while parked in lot must throw ValidationError
@@ -2184,7 +2184,6 @@ class TestRepairOrder(ISMTestCase):
 		}).insert()
 		self.track(ro)
 
-		self.assertEqual(flt(ro.net_total), 100.0)
 		self.assertEqual(flt(ro.grand_total), 100.0)
 
 		tax_account = (
@@ -2458,17 +2457,14 @@ class TestRepairOrder(ISMTestCase):
 					fn()
 
 		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
-			ro.status, ro.vehicle_released, ro.sales_invoice = terminal_status, 0, None
+			ro.status, ro.sales_invoice = terminal_status, None
 			assert_all_blocked(ro)
 
-		ro.status, ro.vehicle_released, ro.sales_invoice = "Work Completed", 1, None
-		assert_all_blocked(ro)
-
-		ro.status, ro.vehicle_released = "Work Completed", 0
+		ro.status = "Work Completed"
 		self.assertEqual(ro.process_payment_and_release(payment_method="Cash", odometer_out=57010).get("status"), "success")
 		ro.reload()
 		self.assertTrue(ro.sales_invoice)
-		ro.status, ro.vehicle_released = "Work Completed", 0
+		ro.status = "Work Completed"
 		assert_all_blocked(ro)
 
 	def test_terminal_ro_blocks_approval_and_service_completion(self):
@@ -2501,17 +2497,14 @@ class TestRepairOrder(ISMTestCase):
 					fn()
 
 		for terminal_status in ("Cancelled", "Billed / Paid", "Closed / Released"):
-			ro.status, ro.vehicle_released, ro.sales_invoice = terminal_status, 0, None
+			ro.status, ro.sales_invoice = terminal_status, None
 			assert_blocked(ro)
 
-		ro.status, ro.vehicle_released, ro.sales_invoice = "Work Completed", 1, None
-		assert_blocked(ro)
-
-		ro.status, ro.vehicle_released = "Work Completed", 0
+		ro.status = "Work Completed"
 		self.assertEqual(ro.process_payment_and_release(payment_method="Cash", odometer_out=58010).get("status"), "success")
 		ro.reload()
 		self.assertTrue(ro.sales_invoice)
-		ro.status, ro.vehicle_released, ro.vehicle_location = "Work Completed", 0, "In Bay / Being Serviced"
+		ro.status, ro.vehicle_location = "Work Completed", "In Bay / Being Serviced"
 		assert_blocked(ro)
 
 	def test_checkout_completes_schedule_entries_after_save_with_ignore_permissions(self):
@@ -2582,13 +2575,13 @@ class TestRepairOrder(ISMTestCase):
 		self.assertTrue(si_name)
 
 		# Reset status in DB to non-terminal so sales_invoice guard is isolated
-		frappe.db.set_value("Repair Order", ro.name, {"status": "Work Completed", "vehicle_released": 0})
+		frappe.db.set_value("Repair Order", ro.name, "status", "Work Completed")
 		with self.assertRaises(frappe.ValidationError):
 			stale_ro.cancel()
 		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), "Work Completed")
 
 	def test_cancel_blocked_by_live_db_vehicle_released_and_terminal_statuses(self):
-		"""CH-1009: Stale in-memory RO cannot cancel if DB has vehicle_released=1 or terminal status."""
+		"""CH-1009: Stale in-memory RO cannot cancel if DB has a terminal status."""
 		ro = frappe.get_doc({
 			"doctype": "Repair Order",
 			"customer": self.customer.name,
@@ -2606,12 +2599,6 @@ class TestRepairOrder(ISMTestCase):
 		self.track(ro)
 
 		stale_ro = frappe.get_doc("Repair Order", ro.name)
-		frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 1)
-		with self.assertRaises(frappe.ValidationError):
-			stale_ro.cancel()
-		self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), "Authorized - In Progress")
-
-		frappe.db.set_value("Repair Order", ro.name, "vehicle_released", 0)
 		for terminal_status in ("Billed / Paid", "Closed / Released"):
 			frappe.db.set_value("Repair Order", ro.name, "status", terminal_status)
 			with self.assertRaises(frappe.ValidationError):
@@ -2619,8 +2606,8 @@ class TestRepairOrder(ISMTestCase):
 			self.assertEqual(frappe.db.get_value("Repair Order", ro.name, "status"), terminal_status)
 
 		# In-memory terminal guards also block even if DB is still open
-		frappe.db.set_value("Repair Order", ro.name, {"status": "Authorized - In Progress", "vehicle_released": 0})
-		for field, value in (("vehicle_released", 1), ("status", "Billed / Paid"), ("status", "Closed / Released")):
+		frappe.db.set_value("Repair Order", ro.name, "status", "Authorized - In Progress")
+		for field, value in (("status", "Billed / Paid"), ("status", "Closed / Released")):
 			mem_ro = frappe.get_doc("Repair Order", ro.name)
 			setattr(mem_ro, field, value)
 			with self.assertRaises(frappe.ValidationError):

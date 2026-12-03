@@ -51,6 +51,7 @@ from ism.portal.pin_vault import (
 )
 from ism.scheduling.arrival_policy import format_customer_appointment_display
 from ism.scheduling.self_serve import evaluate_reschedule_eligibility
+from ism.utils.provisional_vehicle import parse_provisional_vehicle
 from ism.utils.vehicle_display import (
 	VEHICLE_DISPLAY_FIELDS,
 	build_vehicle_display_dict,
@@ -138,9 +139,7 @@ def derive_binary_visit_status(
 			if isinstance(pickup_hours_text, str)
 			else (get_public_portal_branding().get("pickup_hours_text") or "")
 		)
-		vehicle_released = bool(
-			cint(_field(ro_doc, "vehicle_released", 0) or 0) == 1 or ro_status == "Closed / Released"
-		)
+		vehicle_released = ro_status == "Closed / Released"
 		return {
 			"code": PORTAL_STATUS_READY_FOR_PICKUP,
 			"label": PORTAL_STATUS_LABELS[PORTAL_STATUS_READY_FOR_PICKUP],
@@ -160,7 +159,6 @@ def derive_binary_visit_status(
 		and ro_status in _PRE_DROP_OFF_RO_STATUSES
 		and has_active_scheduled_se
 		and not _field(ro_doc, "picked_up_at")
-		and not cint(_field(ro_doc, "vehicle_released", 0) or 0)
 	):
 		return {
 			"code": PORTAL_STATUS_SCHEDULED,
@@ -208,17 +206,14 @@ def _build_vehicle_section(ro_doc: Any, se_doc: Any) -> dict[str, Any]:
 			}
 
 	if se_doc is not None:
-		prov_year = _field(se_doc, "provisional_vehicle_year") or None
-		prov_model = (_field(se_doc, "provisional_vehicle_model") or "").strip() or None
-		prov_color = (_field(se_doc, "provisional_vehicle_color") or "").strip() or None
-		prov_plate = (
-			(_field(se_doc, "provisional_license_plate") or "").strip()
-			or (_field(se_doc, "provisional_vin_or_plate") or "").strip()
-			or None
-		)
-		prov_vin_or_plate = (_field(se_doc, "provisional_vin_or_plate") or "").strip() or None
+		pv = parse_provisional_vehicle(se_doc)
+		prov_year = pv.get("year")
+		prov_model = pv.get("model")
+		prov_color = pv.get("color")
+		prov_vin_or_plate = pv.get("vin_or_plate")
+		prov_plate = pv.get("license_plate") or prov_vin_or_plate
 		prov_vin = prov_vin_or_plate if (prov_vin_or_plate and len(prov_vin_or_plate) == 17) else None
-		prov_info = (_field(se_doc, "provisional_vehicle_info") or "").strip() or None
+		prov_info = pv.get("info")
 		prov_dict = {
 			"model_year": prov_year,
 			"model": prov_model,
@@ -284,16 +279,18 @@ def _build_quote_section(ro_doc: Any, *, is_read_only: bool) -> dict[str, Any] |
 
 	# Deferred import avoids circular dependency between ism.portal.__init__ and ism.api.approval.
 	from ism.api.approval import _serialize_approval_logs, _serialize_portal_services
+	from ism.ism.doctype.repair_order.authorization import get_latest_authorization_meta
 
 	services = list(getattr(ro_doc, "services", None) or [])
 	services_list = _to_plain_value(_serialize_portal_services(services))
 	has_pending_services = any(
 		(_field(svc, "status") or "") in _PENDING_SERVICE_STATUSES for svc in services
 	)
+	auth_meta = get_latest_authorization_meta(ro_doc)
 	already_submitted = bool(
 		not has_pending_services
 		and (_field(ro_doc, "approval_status") or "") in _SUBMITTED_APPROVAL_STATUSES
-		and (_field(ro_doc, "signature_image") or _field(ro_doc, "authorized_at"))
+		and (auth_meta.get("signature_image") or auth_meta.get("authorized_at"))
 	)
 	can_authorize = bool(not is_read_only and has_pending_services)
 
@@ -303,6 +300,7 @@ def _build_quote_section(ro_doc: Any, *, is_read_only: bool) -> dict[str, Any] |
 		"You and your employees may operate the vehicle for purpose of testing, inspection, or delivery."
 	)
 	approval_logs = _to_plain_value(_serialize_approval_logs(ro_doc))
+	canonical_total = flt(getattr(ro_doc, "grand_total", 0.0), 2)
 
 	return {
 		"repair_order": ro_doc.name,
@@ -312,18 +310,18 @@ def _build_quote_section(ro_doc: Any, *, is_read_only: bool) -> dict[str, Any] |
 		"odometer_in": getattr(ro_doc, "odometer_in", None),
 		"is_supplement": int(any(s.get("is_supplement") for s in services_list)),
 		"services": services_list,
-		"net_total": flt(getattr(ro_doc, "net_total", 0.0), 2),
-		"grand_total": flt(getattr(ro_doc, "grand_total", 0.0), 2),
+		"net_total": canonical_total,
+		"grand_total": canonical_total,
 		"cost_tolerance_percentage": flt(getattr(settings, "cost_tolerance_percentage", 0.0), 2),
 		"cost_tolerance_flat_amount": flt(getattr(settings, "cost_tolerance_flat_amount", 0.0), 2),
 		"disclaimer_text": disclaimer,
 		"has_pending_services": has_pending_services,
 		"can_authorize": can_authorize,
 		"already_submitted": already_submitted,
-		"authorized_by": getattr(ro_doc, "authorized_by", None),
-		"authorized_at": str(ro_doc.authorized_at) if getattr(ro_doc, "authorized_at", None) else None,
+		"authorized_by": auth_meta.get("authorized_by"),
+		"authorized_at": str(auth_meta["authorized_at"]) if auth_meta.get("authorized_at") else None,
 		"approval_logs": approval_logs,
-		"audit_hash": getattr(ro_doc, "audit_hash", None),
+		"audit_hash": auth_meta.get("audit_hash"),
 	}
 
 

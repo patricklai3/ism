@@ -2,8 +2,6 @@
 # For license information, please see license.txt
 
 import base64
-import hashlib
-import hmac
 import json
 import time
 from types import SimpleNamespace
@@ -34,7 +32,6 @@ from ism.comms.providers import (
 )
 from ism.comms.telnyx import (
 	process_telnyx_webhook_event,
-	verify_custom_hmac_webhook_signature,
 	verify_telnyx_webhook_signature,
 	verify_webhook_request,
 )
@@ -62,19 +59,6 @@ def _sign_ed25519(priv: Ed25519PrivateKey, raw_body: bytes, ts: int) -> dict[str
 	return {
 		"telnyx-signature-ed25519": base64.b64encode(sig).decode("ascii"),
 		"telnyx-timestamp": ts_str,
-	}
-
-
-def _sign_hmac(secret: str, raw_body: bytes, ts: int, *, prefix: str = "") -> dict[str, str]:
-	ts_str = str(ts)
-	digest = hmac.new(
-		secret.encode("utf-8"),
-		f"{ts_str}|".encode() + raw_body,
-		hashlib.sha256,
-	).hexdigest()
-	return {
-		"X-ISM-Webhook-Signature": f"{prefix}{digest}",
-		"X-ISM-Webhook-Timestamp": ts_str,
 	}
 
 
@@ -307,14 +291,12 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			)
 		)
 
-		# Configure Telnyx mode with BOTH Ed25519 public key AND HMAC secret
+		# Configure Telnyx mode with Ed25519 public key
 		self._configure_settings(
 			sms_gateway_provider="Telnyx",
 			telnyx_api_key="KEY_TELNYX_TEST_SECRET",
 			sms_sender_id="+14165550100",
 			telnyx_webhook_public_key=raw_b64_pub,
-			sms_webhook_hmac_secret="hmac_secret_must_not_bypass_telnyx",
-			telnyx_webhook_tolerance_seconds=300,
 		)
 
 		# 1. Valid Ed25519 accepted (200)
@@ -336,12 +318,15 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self.assertEqual(code, 401)
 		self.assertFalse(resp["ok"])
 
-		# 4. Zero silent HMAC downgrade in Telnyx mode (valid HMAC headers MUST be rejected 401)
-		hmac_headers = _sign_hmac("hmac_secret_must_not_bypass_telnyx", raw_body, now)
-		verified, reason = verify_webhook_request(raw_body, hmac_headers, now_ts=now)
+		# 4. Non-Ed25519 / legacy custom headers MUST be rejected (401)
+		legacy_headers = {
+			"X-ISM-Webhook-Signature": "sha256=deadbeef",
+			"X-ISM-Webhook-Timestamp": str(now),
+		}
+		verified, reason = verify_webhook_request(raw_body, legacy_headers, now_ts=now)
 		self.assertFalse(verified)
 		self.assertEqual(reason, "invalid_ed25519_signature")
-		code, resp = self._invoke_webhook(raw_body, hmac_headers)
+		code, resp = self._invoke_webhook(raw_body, legacy_headers)
 		self.assertEqual(code, 401)
 		self.assertFalse(resp["ok"])
 
@@ -353,16 +338,16 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		code, resp = self._invoke_webhook(raw_body, headers_ok)
 		self.assertEqual(code, 401)
 
-	def test_custom_hmac_and_mock_mode_webhook_verification(self):
+	def test_mock_mode_and_disabled_webhook_verification(self):
 		priv, raw_b64_pub, _pem_pub = _generate_ed25519_keypair()
 		now = int(time.time())
 		raw_body = json.dumps(
 			{
 				"data": {
-					"id": "evt_hmac_1",
+					"id": "evt_mock_wh_1",
 					"event_type": "message.received",
 					"payload": {
-						"id": "in_hmac_001",
+						"id": "in_mock_wh_001",
 						"from": {"phone_number": "+14165550162"},
 						"text": "Status check",
 					},
@@ -370,58 +355,45 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			}
 		).encode("utf-8")
 
-		self._configure_settings(
-			sms_gateway_provider="Custom HTTP Webhook",
-			sms_gateway_endpoint="https://relay.example.test/sms",
-			telnyx_webhook_public_key="",
-			sms_webhook_hmac_secret="custom_hmac_secret_xyz",
-			telnyx_webhook_tolerance_seconds=300,
-		)
-
-		# Valid HMAC with sha256= prefix succeeds
-		hmac_headers = _sign_hmac("custom_hmac_secret_xyz", raw_body, now, prefix="sha256=")
-		self.assertTrue(
-			verify_custom_hmac_webhook_signature(
-				raw_body,
-				hmac_headers["X-ISM-Webhook-Signature"],
-				hmac_headers["X-ISM-Webhook-Timestamp"],
-				"custom_hmac_secret_xyz",
-				now_ts=now,
-			)
-		)
-		code, resp = self._invoke_webhook(raw_body, hmac_headers)
-		self.assertEqual(code, 200)
-		self.assertTrue(resp["ok"])
-
-		# Invalid HMAC rejected (401)
-		bad_headers = _sign_hmac("wrong_secret", raw_body, now)
-		code, _resp = self._invoke_webhook(raw_body, bad_headers)
-		self.assertEqual(code, 401)
-
-		# Valid signature with invalid JSON -> 400
-		invalid_json = b"{not-valid-json"
-		bad_json_headers = _sign_hmac("custom_hmac_secret_xyz", invalid_json, now)
-		code, resp = self._invoke_webhook(invalid_json, bad_json_headers)
-		self.assertEqual(code, 400)
-		self.assertFalse(resp["ok"])
-
 		# Mock mode with Ed25519 key accepts Ed25519
 		self._configure_settings(
 			sms_gateway_provider="Mock (Deterministic Test)",
 			telnyx_webhook_public_key=raw_b64_pub,
-			sms_webhook_hmac_secret="",
 		)
 		ed_headers = _sign_ed25519(priv, raw_body, now)
 		code, resp = self._invoke_webhook(raw_body, ed_headers)
 		self.assertEqual(code, 200)
+		self.assertTrue(resp["ok"])
+		self.assertEqual(resp["action"], "inbound_logged")
+
+		# Duplicate event_id ignored
+		code, resp = self._invoke_webhook(raw_body, ed_headers)
+		self.assertEqual(code, 200)
 		self.assertEqual(resp["action"], "duplicate_ignored")
+
+		# Valid signature with invalid JSON -> 400
+		invalid_json = b"{not-valid-json"
+		bad_json_headers = _sign_ed25519(priv, invalid_json, now)
+		code, resp = self._invoke_webhook(invalid_json, bad_json_headers)
+		self.assertEqual(code, 400)
+		self.assertFalse(resp["ok"])
 
 		# Mock mode with NO credentials fails closed (401)
 		self._configure_settings(
 			sms_gateway_provider="Mock (Deterministic Test)",
 			telnyx_webhook_public_key="",
-			sms_webhook_hmac_secret="",
 		)
+		code, _resp = self._invoke_webhook(raw_body, ed_headers)
+		self.assertEqual(code, 401)
+
+		# Disabled provider rejects webhook (401)
+		self._configure_settings(
+			sms_gateway_provider="Disabled",
+			telnyx_webhook_public_key=raw_b64_pub,
+		)
+		verified, reason = verify_webhook_request(raw_body, ed_headers, now_ts=now)
+		self.assertFalse(verified)
+		self.assertEqual(reason, "provider_disabled")
 		code, _resp = self._invoke_webhook(raw_body, ed_headers)
 		self.assertEqual(code, 401)
 
@@ -481,7 +453,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		audit = frappe.get_doc("SMS Audit Log", audit_name)
 		self.assertEqual(audit.status, "Delivered")
 		self.assertIsNotNone(audit.delivered_at)
-		self.assertNotIn("849201", audit.webhook_payload_sanitized or "")
 		self.assertNotIn("849201", audit.message_preview or "")
 
 		# 4. Monotonic guard: late out-of-order message.sent with new event_id does NOT regress Delivered
@@ -622,7 +593,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 			is_opted_out=True,
 			source="Telnyx STOP Keyword",
 			last_keyword="STOP",
-			event_id="evt_rbac_1",
 		)
 
 		# System Manager / Administrator allowed
@@ -748,7 +718,7 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		race_phone = "+14165550188"
 		first_name = upsert_sms_opt_out(
 			race_phone, is_opted_out=True, source="Telnyx STOP Keyword",
-			last_keyword="STOP", event_id="evt_ch473_first", notes="First concurrent STOP",
+			last_keyword="STOP",
 		)
 		self.track("SMS Opt Out", first_name)
 
@@ -766,12 +736,12 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		with patch.object(frappe.db, "sql", side_effect=_stale_first_select):
 			second_name = upsert_sms_opt_out(
 				race_phone, is_opted_out=True, source="Telnyx STOP Keyword",
-				last_keyword="STOPALL", event_id="evt_ch473_second", notes="Second concurrent STOP",
+				last_keyword="STOPALL",
 			)
 		self.assertEqual(second_name, first_name)
 		self.assertGreaterEqual(select_calls, 2)
 		doc = frappe.get_doc("SMS Opt Out", first_name)
-		self.assertEqual((doc.is_opted_out, doc.last_keyword, doc.last_event_id), (1, "STOPALL", "evt_ch473_second"))
+		self.assertEqual((doc.is_opted_out, doc.last_keyword), (1, "STOPALL"))
 
 		deadlock_phone = "+14165550189"
 		real_get_doc, insert_attempts = frappe.get_doc, 0
@@ -797,7 +767,7 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		with patch("ism.comms.providers.frappe.get_doc", side_effect=_flaky_get_doc):
 			dl_name = upsert_sms_opt_out(
 				deadlock_phone, is_opted_out=True, source="Telnyx STOP Keyword",
-				last_keyword="STOP", event_id="evt_ch473_deadlock",
+				last_keyword="STOP",
 			)
 		self.track("SMS Opt Out", dl_name)
 		self.assertEqual(insert_attempts, 2)
@@ -809,7 +779,7 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		phone = "+14165550187"
 		opt_name = upsert_sms_opt_out(
 			phone, is_opted_out=True, source="Telnyx STOP Keyword",
-			last_keyword="STOP", event_id="evt_ch1013_init",
+			last_keyword="STOP",
 		)
 		self.track("SMS Opt Out", opt_name)
 
@@ -837,12 +807,12 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		):
 			recovered = upsert_sms_opt_out(
 				phone, is_opted_out=False, source="Customer Re-Opt-In (START)",
-				last_keyword="START", event_id="evt_ch1013_start",
+				last_keyword="START",
 			)
 		self.assertEqual(recovered, opt_name)
 		self.assertGreaterEqual(select_calls, 2)
 		reloaded_opt = frappe.get_doc("SMS Opt Out", opt_name)
-		self.assertEqual((reloaded_opt.is_opted_out, reloaded_opt.last_keyword, reloaded_opt.last_event_id), (0, "START", "evt_ch1013_start"))
+		self.assertEqual((reloaded_opt.is_opted_out, reloaded_opt.last_keyword), (0, "START"))
 
 		# 2. Telnyx outbound status event syncs locked row onto audit_doc even if get_doc returns stale snapshot
 		msg_id = "msg_ch1013_monotonic"
@@ -945,9 +915,8 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 		self.assertTrue(res.opted_out)
 
 	def test_ch1165_late_sent_after_failed_preserves_payload_no_false_signal_and_opt_out_phone_fallback(self):
-		"""CH-1165: Rejected status regression keeps payload, suppresses false failure signal, and opt-out uses target_phone."""
+		"""CH-1165: Rejected status regression suppresses false failure signal and opt-out uses target_phone."""
 		msg_id = "msg_ch1165_late_sent"
-		original_payload = '{"original":"failed_event"}'
 		audit_doc = frappe.get_doc(
 			{
 				"doctype": "SMS Audit Log",
@@ -958,7 +927,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 				"provider_message_id": msg_id,
 				"status": "Failed",
 				"last_webhook_event_id": "evt_ch1165_failed_1",
-				"webhook_payload_sanitized": original_payload,
 				"message_preview": "CH-1165 test",
 			}
 		).insert(ignore_permissions=True)
@@ -991,7 +959,6 @@ class TestCommsTelnyxAndWebhooks(ISMTestCase):
 
 			audit_doc.reload()
 			self.assertEqual(audit_doc.status, "Failed")
-			self.assertEqual(audit_doc.webhook_payload_sanitized, original_payload)
 
 			res_dup_fail = process_telnyx_webhook_event(dup_failed_payload)
 			self.assertEqual(res_dup_fail["status"], "Failed")

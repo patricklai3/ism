@@ -305,7 +305,7 @@ class TestSchedulingCapacity(ISMTestCase):
 			self.track(
 				self.create_test_schedule_entry(
 					repair_order=ro.name,
-					entry_type="Maintenance",
+					entry_type="Tire / Quick Service",
 					scheduled_date=target_date,
 					scheduled_time="08:00:00",
 					estimated_duration=120,
@@ -351,7 +351,7 @@ class TestSchedulingCapacity(ISMTestCase):
 			self.track(
 				self.create_test_schedule_entry(
 					repair_order=ro.name,
-					entry_type="Maintenance",
+					entry_type="Tire / Quick Service",
 					scheduled_date=target_date,
 					scheduled_time="08:00:00",
 					estimated_duration=120,
@@ -730,21 +730,25 @@ class TestSchedulingCapacity(ISMTestCase):
 		self.track(bay)
 		self.assertTrue(bay.name)
 
-	def test_tier1_f20_equipment_tag_creation(self):
-		"""F20: Equipment Tag DocType stores capability taxonomy."""
-		self._require_doctype("Equipment Tag")
-		tag = frappe.get_doc({
-			"doctype": "Equipment Tag",
-			"tag_name": "Sim Heavy Duty Crane",
+	def test_tier1_f20_shop_capability_creation(self):
+		"""F20: Shop Capability DocType stores unified binary capability taxonomy."""
+		self._require_doctype("Shop Capability")
+		cap = frappe.get_doc({
+			"doctype": "Shop Capability",
+			"capability_name": "Sim Heavy Duty Crane",
+			"applies_to": "Bay",
+			"is_active": 1,
 		}).insert(ignore_permissions=True)
-		self.track(tag)
-		self.assertEqual(tag.tag_name, "Sim Heavy Duty Crane")
+		self.track(cap)
+		self.assertEqual(cap.capability_name, "Sim Heavy Duty Crane")
 
-	def test_tier1_f21_schedule_entry_type_seed(self):
-		"""F21: Seeded entry types (Diagnostic, Repair, Meeting, etc.) exist with colors."""
-		self._require_doctype("Schedule Entry Type")
-		for name in ["Diagnostic", "Repair", "Meeting", "Maintenance", "Internal Service"]:
-			self.assertTrue(frappe.db.exists("Schedule Entry Type", name))
+	def test_tier1_f21_schedule_entry_type_config(self):
+		"""F21: Standard Schedule Entry types exist in Python entry_types config with colors."""
+		from ism.scheduling.entry_types import SCHEDULE_ENTRY_TYPES, STANDARD_SCHEDULE_ENTRY_TYPES
+
+		for name in STANDARD_SCHEDULE_ENTRY_TYPES:
+			self.assertIn(name, SCHEDULE_ENTRY_TYPES)
+			self.assertTrue(SCHEDULE_ENTRY_TYPES[name].get("color"))
 
 	def test_tier1_f22_schedule_entry_crud(self):
 		"""F22: Schedule Entry persists time window, bay, tech, and status."""
@@ -993,9 +997,6 @@ class TestSchedulingCapacity(ISMTestCase):
 		# Verify SE is linked to RO
 		se.reload()
 		self.assertEqual(se.repair_order, ro_name)
-		# Verify RO child table was synced
-		self.assertEqual(len(ro.schedule_entries), 1)
-		self.assertEqual(ro.schedule_entries[0].schedule_entry, se.name)
 
 	def test_tier1_slot_filtering_by_technician_overlap(self):
 		"""Test that get_available_slots filters out slots where the specified technician is booked."""

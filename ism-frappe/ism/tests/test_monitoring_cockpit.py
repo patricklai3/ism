@@ -192,7 +192,7 @@ class TestMonitoringCockpit(ISMTestCase):
 		"""Verify get_cockpit_snapshot batches RO states, FIFO deficits, and open PO coverage accurately."""
 		sup_name = f"{TEST_PREFIX}Cockpit Parts Sup"
 		cat = import_supplier_catalog(
-			raw_text="CKP-PAD-01 | Cockpit Brake Pad Set | OEM | New | 180.00 | 95.00 | 0 | A | 1044621-00-A",
+			raw_text="CKP-PAD-01 | Cockpit Brake Pad Set | OEM | New | 180.00 | 95.00 | 0 | 1044621-00-A",
 			supplier=sup_name,
 			default_source="OEM",
 			default_condition="New",
@@ -308,7 +308,7 @@ class TestMonitoringCockpit(ISMTestCase):
 
 		sup_name = f"{TEST_PREFIX}FIFO Billed Sup"
 		cat = import_supplier_catalog(
-			raw_text="CKP-FIFO-01 | Cockpit FIFO Rotor | OEM | New | 220.00 | 110.00 | 0 | A | 1044622-00-A",
+			raw_text="CKP-FIFO-01 | Cockpit FIFO Rotor | OEM | New | 220.00 | 110.00 | 0 | 1044622-00-A",
 			supplier=sup_name,
 			default_source="OEM",
 			default_condition="New",
@@ -884,15 +884,9 @@ class TestMonitoringCockpit(ISMTestCase):
 			"gender": "Male",
 			"date_of_birth": "1990-01-01",
 			"date_of_joining": "2020-01-01",
+			"is_shop_technician": 1,
 		}).insert(ignore_permissions=True)
 		self.track(emp)
-		prof = frappe.get_doc({
-			"doctype": "Technician Profile",
-			"employee": emp.name,
-			"is_active": 1,
-			"assignment_tier": 1,
-		}).insert(ignore_permissions=True)
-		self.track(prof)
 
 		se_carry = self.create_test_schedule_entry(
 			scheduled_date=prev_day,
@@ -953,7 +947,7 @@ class TestMonitoringCockpit(ISMTestCase):
 			mock_log_error.assert_called_once()
 
 	def test_ch1142_cockpit_snapshot_surfaces_leave_conflicts_in_generalist_fallback(self):
-		"""CH-1142: get_cockpit_snapshot surfaces leave conflicts even when zero active Technician Profiles exist."""
+		"""CH-1142: get_cockpit_snapshot surfaces leave conflicts even when shop technicians have no capabilities."""
 		from unittest.mock import patch
 
 		from frappe.utils import add_days, getdate
@@ -977,6 +971,8 @@ class TestMonitoringCockpit(ISMTestCase):
 				"gender": "Male",
 				"date_of_birth": "1990-01-01",
 				"date_of_joining": "2020-01-01",
+				"is_shop_technician": 1,
+				"capabilities_json": "[]",
 			}
 		).insert(ignore_permissions=True)
 		self.track(emp)
@@ -1008,17 +1004,9 @@ class TestMonitoringCockpit(ISMTestCase):
 		frappe.db.set_value("Leave Application", leave.name, "docstatus", 1)
 		leave.docstatus = 1
 
-		real_exists = frappe.db.exists
-
-		def _no_active_profiles_exists(dt, dn=None, *args, **kwargs):
-			if dt == "Technician Profile" and dn == {"is_active": 1}:
-				return None
-			return real_exists(dt, dn, *args, **kwargs)
-
 		with (
 			patch("ism.api.agent_monitoring.load_active_technician_profiles", return_value={}),
 			patch("ism.api.agent_assignment.load_active_technician_profiles", return_value={}),
-			patch("ism.api.agent_assignment.frappe.db.exists", side_effect=_no_active_profiles_exists),
 		):
 			snap = get_cockpit_snapshot(date=target_date)
 

@@ -7,7 +7,6 @@
  "field_order": [
   "inspection_description",
   "category",
-  "photo_required",
   "default_notes"
  ],
  "fields": [
@@ -23,12 +22,6 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Category"
-  },
-  {
-   "default": "0",
-   "fieldname": "photo_required",
-   "fieldtype": "Check",
-   "label": "Photo Required"
   },
   {
    "fieldname": "default_notes",

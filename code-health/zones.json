@@ -11,13 +11,10 @@
       "paths": [
         "ism-frappe/ism/ism/doctype/repair_order",
         "ism-frappe/ism/ism/doctype/repair_order_approval_log",
-        "ism-frappe/ism/ism/doctype/repair_order_schedule_entry",
         "ism-frappe/ism/ism/doctype/repair_order_service",
         "ism-frappe/ism/ism/doctype/repair_order_time_log",
         "ism-frappe/ism/ism/doctype/repair_vehicle",
-        "ism-frappe/ism/ism/doctype/repair_vehicle_customer",
         "ism-frappe/ism/ism/doctype/vehicle_check_in_item",
-        "ism-frappe/ism/ism/doctype/vehicle_deferred_service",
         "ism-frappe/ism/ism/doctype/inspection_template",
         "ism-frappe/ism/ism/doctype/inspection_template_item",
         "ism-frappe/ism/ism/doctype/ism_settings",
@@ -46,10 +43,8 @@
         "ism-frappe/ism/api/technician_availability.py",
         "ism-frappe/ism/api/technician_matrix.py",
         "ism-frappe/ism/ism/doctype/schedule_entry",
-        "ism-frappe/ism/ism/doctype/schedule_entry_type",
         "ism-frappe/ism/ism/doctype/service_bay",
-        "ism-frappe/ism/ism/doctype/service_bay_equipment",
-        "ism-frappe/ism/ism/doctype/equipment_tag"
+        "ism-frappe/ism/ism/doctype/shop_capability"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_scheduling_capacity,ism.tests.test_self_serve_scheduling,ism.tests.test_ro_scheduling_e2e,ism.tests.test_arrival_offset_policy",
       "last_audited_at": "2026-11-29T19:47:19Z",
@@ -71,8 +66,6 @@
         "ism-frappe/ism/api/parts_stock.py",
         "ism-frappe/ism/ism/doctype/storage_bin",
         "ism-frappe/ism/ism/doctype/service_package",
-        "ism-frappe/ism/ism/doctype/service_package_equipment",
-        "ism-frappe/ism/ism/doctype/service_package_generation",
         "ism-frappe/ism/ism/doctype/service_package_item"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_parts_management,ism.tests.test_bookable_catalog",
@@ -93,7 +86,6 @@
         "ism-frappe/ism/api/board.py",
         "ism-frappe/ism/signals.py",
         "ism-frappe/ism/ism/doctype/shop_board_event",
-        "ism-frappe/ism/ism/doctype/shop_board_thread",
         "ism-frappe/ism/ism/doctype/shop_action_item",
         "ism-frappe/ism/ism/doctype/shop_health_snapshot"
       ],
@@ -117,8 +109,7 @@
         "ism-frappe/ism/templates",
         "ism-frappe/ism/api/portal.py",
         "ism-frappe/ism/api/booking.py",
-        "ism-frappe/ism/ism/doctype/customer_portal_session",
-        "ism-frappe/ism/ism/doctype/portal_otp_challenge"
+        "ism-frappe/ism/ism/doctype/customer_portal_session"
       ],
       "verification_cmd": "powershell -ExecutionPolicy Bypass -File scripts\\test-in-slot.ps1 -Slot {slot} -Module ism.tests.test_portal_auth_and_sessions,ism.tests.test_booking_funnel_and_abuse,ism.tests.test_portal_visit_hub_and_features,ism.tests.test_portal_invoices",
       "last_audited_at": "2026-12-01T22:49:06Z",

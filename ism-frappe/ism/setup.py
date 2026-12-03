@@ -7,8 +7,7 @@ from ism.setup_tasks import (
 	BIN_DIMENSION_NAME,
 	BIN_REFERENCE_DOCTYPE,
 	DEFAULT_BIN_FIELDNAME,
-	DEFAULT_EQUIPMENT_TAGS,
-	DEFAULT_TECHNICIAN_SKILLS,
+	DEFAULT_SHOP_CAPABILITIES,
 	LEGACY_FIELDS_TO_REMOVE,
 	SLE_BIN_INDEX_NAME,
 	STANDARD_INSPECTION_ITEMS,
@@ -18,13 +17,11 @@ from ism.setup_tasks import (
 	backfill_service_package_models,
 	cleanup_legacy_custom_fields,
 	create_standard_inspection_template,
-	ensure_doctype_creation_enabled,
 	ensure_ism_roles,
-	seed_equipment_tags,
-	seed_schedule_entry_types,
-	seed_technician_skills,
+	seed_shop_capabilities,
 	setup_default_ism_settings,
 	setup_default_modes_of_payment,
+	setup_employee_technician_custom_fields,
 	setup_inventory_dimensions,
 	setup_item_custom_fields,
 	setup_leave_custom_fields,
@@ -36,18 +33,16 @@ from ism.setup_tasks import (
 def _run_setup_tasks(full=False):
 	"""Execute idempotent setup steps; full=True forces payment mode and custom field refresh."""
 	ensure_ism_roles()
-	seed_equipment_tags()
-	seed_technician_skills()
-	seed_schedule_entry_types()
+	seed_shop_capabilities()
 	setup_default_ism_settings()
 	create_standard_inspection_template()
-	ensure_doctype_creation_enabled()
 	setup_default_modes_of_payment(only_if_missing=not full)
 	setup_parts_item_group()
 	setup_item_custom_fields(force_update=full)
 	setup_inventory_dimensions(force_update=full)
 	setup_procurement_custom_fields(force_update=full)
 	setup_leave_custom_fields(force_update=full)
+	setup_employee_technician_custom_fields(force_update=full)
 	from ism.ism.doctype.repair_order_time_log.repair_order_time_log import (
 		on_doctype_update as ensure_repair_order_time_log_indexes,
 	)
@@ -69,8 +64,7 @@ __all__ = [
 	"BIN_DIMENSION_NAME",
 	"BIN_REFERENCE_DOCTYPE",
 	"DEFAULT_BIN_FIELDNAME",
-	"DEFAULT_EQUIPMENT_TAGS",
-	"DEFAULT_TECHNICIAN_SKILLS",
+	"DEFAULT_SHOP_CAPABILITIES",
 	"LEGACY_FIELDS_TO_REMOVE",
 	"SLE_BIN_INDEX_NAME",
 	"STANDARD_INSPECTION_ITEMS",
@@ -83,13 +77,11 @@ __all__ = [
 	"backfill_service_package_models",
 	"cleanup_legacy_custom_fields",
 	"create_standard_inspection_template",
-	"ensure_doctype_creation_enabled",
 	"ensure_ism_roles",
-	"seed_equipment_tags",
-	"seed_schedule_entry_types",
-	"seed_technician_skills",
+	"seed_shop_capabilities",
 	"setup_default_ism_settings",
 	"setup_default_modes_of_payment",
+	"setup_employee_technician_custom_fields",
 	"setup_inventory_dimensions",
 	"setup_item_custom_fields",
 	"setup_leave_custom_fields",

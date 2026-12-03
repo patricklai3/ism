@@ -9,11 +9,10 @@ from typing import Any
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, now_datetime
+from frappe.utils import now_datetime
 
 from ism.permissions import (
 	_ACTION_ITEM_PERM_FIELDS,
-	_has_linked_action_card,
 	_has_manager_only_action_item_fields,
 	_is_ro_terminal_for_tech_write,
 	is_manager_or_advisor,
@@ -38,8 +37,6 @@ def _assert_can_mutate_action_item(doc: Document) -> None:
 			board_event=getter("board_event"),
 			snoozed_until=getter("snoozed_until"),
 			action_payload_json=getter("action_payload_json"),
-			clearing_condition_type=getter("clearing_condition_type"),
-			clearing_condition_json=getter("clearing_condition_json"),
 		)
 
 	if _is_restricted_state(lambda field: getattr(doc, field, None)):
@@ -59,11 +56,6 @@ def _assert_can_mutate_action_item(doc: Document) -> None:
 		if db_row and _is_restricted_state(db_row.get):
 			frappe.throw(
 				_("Only ISM Service Advisors or Managers can modify linked or system-managed Action Items."),
-				frappe.PermissionError,
-			)
-		if _has_linked_action_card(doc_name):
-			frappe.throw(
-				_("Only ISM Service Advisors or Managers can modify Action Items linked to Board Action Cards."),
 				frappe.PermissionError,
 			)
 
@@ -98,8 +90,6 @@ class ShopActionItem(Document):
 		elif self.status in ("Open", "In Progress"):
 			self.resolved_by = None
 			self.resolved_at = None
-			if hasattr(self, "auto_cleared"):
-				self.auto_cleared = 0
 
 		if self.source and self.source not in _VALID_SOURCES:
 			frappe.throw(
@@ -112,11 +102,6 @@ class ShopActionItem(Document):
 				self.action_payload_json, "Action Payload JSON"
 			)
 
-		if hasattr(self, "clearing_condition_json") and self.clearing_condition_json is not None:
-			self.clearing_condition_json = _normalize_json_field(
-				self.clearing_condition_json, "Clearing Condition JSON"
-			)
-
 	@frappe.whitelist(methods=["POST"])
 	def resolve(self, resolution_notes: str | None = None) -> dict[str, Any]:
 		self.check_permission("write")
@@ -127,7 +112,6 @@ class ShopActionItem(Document):
 			return {
 				"status": "success",
 				"already_resolved": True,
-				"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
 				"resolved_by": self.resolved_by,
 				"resolved_at": self.resolved_at,
 				"message": _("Action item is already Resolved."),
@@ -141,7 +125,6 @@ class ShopActionItem(Document):
 		return {
 			"status": "success",
 			"already_resolved": False,
-			"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
 			"resolved_by": self.resolved_by,
 			"resolved_at": self.resolved_at,
 			"message": _("Action item marked as Resolved."),
@@ -157,7 +140,6 @@ class ShopActionItem(Document):
 			return {
 				"status": "success",
 				"already_dismissed": True,
-				"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
 				"resolved_by": self.resolved_by,
 				"resolved_at": self.resolved_at,
 				"message": _("Action item is already Dismissed."),
@@ -171,7 +153,6 @@ class ShopActionItem(Document):
 		return {
 			"status": "success",
 			"already_dismissed": False,
-			"auto_cleared": cint(getattr(self, "auto_cleared", 0)),
 			"resolved_by": self.resolved_by,
 			"resolved_at": self.resolved_at,
 			"message": _("Action item marked as Dismissed."),
@@ -193,8 +174,6 @@ def create_shop_action_item(
 	snoozed_until: str | None = None,
 	board_event: str | None = None,
 	action_payload_json: str | dict[str, Any] | None = None,
-	clearing_condition_type: str | None = None,
-	clearing_condition_json: str | dict[str, Any] | None = None,
 	**kwargs: Any,
 ) -> str:
 	del kwargs
@@ -213,7 +192,6 @@ def create_shop_action_item(
 		("Deduplication Key", dedup_key),
 		("Source", source),
 		("Board Event", board_event),
-		("Clearing Condition Type", clearing_condition_type),
 	):
 		if val is not None and not isinstance(val, str):
 			frappe.throw(_("{0} must be a string.").format(field_label), frappe.ValidationError)
@@ -222,17 +200,10 @@ def create_shop_action_item(
 	if clean_source and clean_source not in _VALID_SOURCES:
 		frappe.throw(_("Invalid Action Item source: {0}.").format(clean_source), frappe.ValidationError)
 
-	clean_clearing_type = (
-		clearing_condition_type.strip()
-		if isinstance(clearing_condition_type, str) and clearing_condition_type.strip()
-		else None
-	)
-
 	clean_board_event = (
 		board_event.strip() if isinstance(board_event, str) and board_event.strip() else None
 	)
 	clean_action_payload = _normalize_json_field(action_payload_json, "Action Payload JSON")
-	clean_clearing_json = _normalize_json_field(clearing_condition_json, "Clearing Condition JSON")
 
 	clean_dedup_key = dedup_key.strip() if isinstance(dedup_key, str) and dedup_key.strip() else None
 
@@ -277,8 +248,6 @@ def create_shop_action_item(
 			board_event=clean_board_event,
 			snoozed_until=snoozed_until,
 			action_payload_json=clean_action_payload,
-			clearing_condition_type=clean_clearing_type,
-			clearing_condition_json=clean_clearing_json,
 		):
 			frappe.throw(
 				_("Only ISM Service Advisors or Managers can set system-managed Action Item fields."),
@@ -330,10 +299,6 @@ def create_shop_action_item(
 				doc.board_event = clean_board_event
 			if action_payload_json is not None:
 				doc.action_payload_json = clean_action_payload
-			if clean_clearing_type is not None:
-				doc.clearing_condition_type = clean_clearing_type
-			if clearing_condition_json is not None:
-				doc.clearing_condition_json = clean_clearing_json
 			doc.save()
 			from ism.signals import nudge_paperclip_bridge
 
@@ -355,9 +320,6 @@ def create_shop_action_item(
 	doc.reported_by = resolved_reported_by
 	doc.details = clean_details
 	doc.action_payload_json = clean_action_payload
-	if clean_clearing_type is not None:
-		doc.clearing_condition_type = clean_clearing_type
-	doc.clearing_condition_json = clean_clearing_json
 	doc.insert()
 	from ism.signals import nudge_paperclip_bridge
 

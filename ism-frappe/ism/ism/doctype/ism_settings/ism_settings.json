@@ -11,8 +11,6 @@
   "disclaimer_text",
   "sb_sms_settings",
   "sms_gateway_provider",
-  "sms_gateway_endpoint",
-  "sms_gateway_api_key",
   "sms_sender_id",
   "enable_ready_for_pickup_sms",
   "sms_default_country_code",
@@ -20,26 +18,8 @@
   "telnyx_api_key",
   "telnyx_messaging_profile_id",
   "telnyx_webhook_public_key",
-  "sms_webhook_hmac_secret",
-  "telnyx_webhook_tolerance_seconds",
   "sms_enforce_opt_out",
   "sms_help_reply_text",
-  "sb_otp_and_sessions",
-  "otp_code_length",
-  "otp_ttl_seconds",
-  "otp_resend_cooldown_seconds",
-  "otp_max_verify_attempts",
-  "otp_lockout_seconds",
-  "otp_phone_rate_limit_per_hour",
-  "otp_ip_rate_limit_per_hour",
-  "cb_otp_and_sessions",
-  "portal_session_cookie_name",
-  "portal_session_ttl_days",
-  "portal_session_signing_secret",
-  "portal_session_cookie_samesite",
-  "portal_session_secure_cookie",
-  "transactional_email_rate_limit_per_hour",
-  "transactional_email_ip_rate_limit_per_hour",
   "sb_scheduling",
   "operating_hours_start",
   "operating_hours_end",
@@ -54,7 +34,6 @@
   "enable_technician_capacity",
   "sb_estimation",
   "estimation_percentile",
-  "estimation_sigma",
   "cb_estimation",
   "buffer_padding_minutes",
   "default_diagnostic_duration",
@@ -66,7 +45,6 @@
   "square_environment",
   "square_application_id",
   "square_location_id",
-  "square_currency",
   "cb_square_payments",
   "square_access_token",
   "square_webhook_signature_key",
@@ -91,9 +69,6 @@
   "self_serve_max_packages_per_booking",
   "cb_self_serve_booking",
   "self_serve_require_email",
-  "self_serve_booking_ip_rate_limit_per_hour",
-  "self_serve_booking_phone_rate_limit_per_day",
-  "self_serve_honeypot_enabled",
   "sb_media_storage",
   "media_storage_backend",
   "gdrive_auth_mode",
@@ -105,22 +80,11 @@
   "gdrive_root_folder_id",
   "media_max_audio_mb",
   "media_max_image_mb",
-  "sb_board_ai",
-  "board_ai_provider",
-  "board_ai_api_key",
-  "board_ai_endpoint",
-  "cb_board_ai",
-  "board_ai_model",
-  "board_ai_auto_process",
   "sb_customer_portal",
   "enable_customer_portal",
-  "portal_brand_name",
-  "portal_support_phone",
   "portal_pickup_hours_text",
   "cb_customer_portal",
-  "portal_booking_token_ttl_days",
   "portal_invoice_print_format",
-  "portal_pin_encryption_key",
   "portal_pin_prompt_disclaimer",
   "portal_phone_key_disclaimer",
   "sb_inventory_dimensions",
@@ -166,19 +130,7 @@
    "fieldname": "sms_gateway_provider",
    "fieldtype": "Select",
    "label": "SMS Gateway Provider",
-   "options": "Disabled\nTelnyx\nCustom HTTP Webhook\nMock (Deterministic Test)"
-  },
-  {
-   "depends_on": "eval:doc.sms_gateway_provider=='Custom HTTP Webhook'",
-   "fieldname": "sms_gateway_endpoint",
-   "fieldtype": "Data",
-   "label": "SMS Gateway Endpoint URL"
-  },
-  {
-   "depends_on": "eval:doc.sms_gateway_provider=='Custom HTTP Webhook'",
-   "fieldname": "sms_gateway_api_key",
-   "fieldtype": "Password",
-   "label": "API Key / Auth Token"
+   "options": "Disabled\nTelnyx\nMock (Deterministic Test)"
   },
   {
    "default": "ISM",
@@ -220,17 +172,6 @@
    "label": "Telnyx Webhook Public Key (Ed25519)"
   },
   {
-   "fieldname": "sms_webhook_hmac_secret",
-   "fieldtype": "Password",
-   "label": "Custom Webhook HMAC Secret"
-  },
-  {
-   "default": "300",
-   "fieldname": "telnyx_webhook_tolerance_seconds",
-   "fieldtype": "Int",
-   "label": "Webhook Replay Tolerance (Seconds)"
-  },
-  {
    "default": "1",
    "fieldname": "sms_enforce_opt_out",
    "fieldtype": "Check",
@@ -241,99 +182,6 @@
    "fieldname": "sms_help_reply_text",
    "fieldtype": "Small Text",
    "label": "HELP Keyword Auto-Reply Text"
-  },
-  {
-   "fieldname": "sb_otp_and_sessions",
-   "fieldtype": "Section Break",
-   "label": "OTP & Portal Sessions"
-  },
-  {
-   "default": "6",
-   "fieldname": "otp_code_length",
-   "fieldtype": "Int",
-   "label": "OTP Code Length"
-  },
-  {
-   "default": "300",
-   "fieldname": "otp_ttl_seconds",
-   "fieldtype": "Int",
-   "label": "OTP Expiry TTL (Seconds)"
-  },
-  {
-   "default": "60",
-   "fieldname": "otp_resend_cooldown_seconds",
-   "fieldtype": "Int",
-   "label": "OTP Resend Cooldown (Seconds)"
-  },
-  {
-   "default": "5",
-   "fieldname": "otp_max_verify_attempts",
-   "fieldtype": "Int",
-   "label": "OTP Max Verification Attempts"
-  },
-  {
-   "default": "900",
-   "fieldname": "otp_lockout_seconds",
-   "fieldtype": "Int",
-   "label": "OTP Lockout Window (Seconds)"
-  },
-  {
-   "default": "5",
-   "fieldname": "otp_phone_rate_limit_per_hour",
-   "fieldtype": "Int",
-   "label": "OTP Per-Phone Rate Limit (Per Hour)"
-  },
-  {
-   "default": "20",
-   "fieldname": "otp_ip_rate_limit_per_hour",
-   "fieldtype": "Int",
-   "label": "OTP Per-IP Rate Limit (Per Hour)"
-  },
-  {
-   "fieldname": "cb_otp_and_sessions",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "ism_portal_session",
-   "fieldname": "portal_session_cookie_name",
-   "fieldtype": "Data",
-   "label": "Portal Session Cookie Name"
-  },
-  {
-   "default": "30",
-   "fieldname": "portal_session_ttl_days",
-   "fieldtype": "Int",
-   "label": "Portal Session TTL (Days)"
-  },
-  {
-   "fieldname": "portal_session_signing_secret",
-   "fieldtype": "Password",
-   "label": "Portal Session Signing Secret"
-  },
-  {
-   "default": "Lax",
-   "fieldname": "portal_session_cookie_samesite",
-   "fieldtype": "Select",
-   "label": "Portal Session Cookie SameSite",
-   "options": "Lax\nStrict"
-  },
-  {
-   "default": "1",
-   "fieldname": "portal_session_secure_cookie",
-   "fieldtype": "Check",
-   "label": "Require Secure Portal Session Cookie"
-  },
-  {
-   "default": "5",
-   "fieldname": "transactional_email_rate_limit_per_hour",
-   "fieldtype": "Int",
-   "label": "Transactional Email Per-Recipient Limit (Per Hour)"
-  },
-  {
-   "default": "20",
-   "fieldname": "transactional_email_ip_rate_limit_per_hour",
-   "fieldtype": "Int",
-   "label": "Transactional Email Per-IP Limit (Per Hour)"
   },
   {
    "fieldname": "sb_scheduling",
@@ -419,13 +267,6 @@
    "label": "Estimation Percentile Target"
   },
   {
-   "default": "0.30",
-   "fieldname": "estimation_sigma",
-   "fieldtype": "Float",
-   "label": "Estimation Sigma (Dispersion)",
-   "precision": "2"
-  },
-  {
    "fieldname": "cb_estimation",
    "fieldtype": "Column Break"
   },
@@ -486,14 +327,6 @@
    "fieldname": "square_location_id",
    "fieldtype": "Data",
    "label": "Square Location ID"
-  },
-  {
-   "default": "CAD",
-   "fieldname": "square_currency",
-   "fieldtype": "Link",
-   "label": "Square Currency",
-   "options": "Currency",
-   "read_only": 1
   },
   {
    "fieldname": "cb_square_payments",
@@ -564,11 +397,12 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Default Schedule Entry Type assigned to website provisional bookings (must not require a Repair Order).",
+   "default": "Diagnostic",
+   "description": "Default schedule entry type assigned to website provisional bookings (must not require a Repair Order).",
    "fieldname": "self_serve_default_entry_type",
-   "fieldtype": "Link",
+   "fieldtype": "Select",
    "label": "Self-Serve Default Entry Type",
-   "options": "Schedule Entry Type"
+   "options": "Repair\nDiagnostic\nInspection\nTire / Quick Service\nInternal Hold"
   },
   {
    "default": "120",
@@ -598,7 +432,7 @@
   },
   {
    "default": "0",
-   "description": "Master feature flag for the hosted /book self-serve booking funnel and guest booking endpoints. Requires a configured SMS Gateway Provider (for OTP verification) — otherwise /book stays unavailable — and at least one Service Package with 'Allow Self-Serve Booking' enabled.",
+   "description": "Master feature flag for the hosted /book self-serve booking funnel and guest booking endpoints. Requires a configured SMS Gateway Provider (for OTP verification) \u2014 otherwise /book stays unavailable \u2014 and at least one Service Package with 'Allow Self-Serve Booking' enabled.",
    "fieldname": "enable_self_serve_booking",
    "fieldtype": "Check",
    "label": "Enable Self-Serve Booking"
@@ -642,27 +476,6 @@
    "fieldname": "self_serve_require_email",
    "fieldtype": "Check",
    "label": "Require Customer Email"
-  },
-  {
-   "default": "15",
-   "description": "Maximum booking OTP/commit requests allowed per client IP per hour (1-500).",
-   "fieldname": "self_serve_booking_ip_rate_limit_per_hour",
-   "fieldtype": "Int",
-   "label": "IP Rate Limit Per Hour"
-  },
-  {
-   "default": "3",
-   "description": "Maximum self-serve bookings allowed per phone number per rolling 24 hours (1-20).",
-   "fieldname": "self_serve_booking_phone_rate_limit_per_day",
-   "fieldtype": "Int",
-   "label": "Phone Rate Limit Per Day"
-  },
-  {
-   "default": "1",
-   "description": "Enables anti-bot hidden honeypot field and signed form-fill timing nonce on /book.",
-   "fieldname": "self_serve_honeypot_enabled",
-   "fieldtype": "Check",
-   "label": "Enable Anti-Bot Honeypot & Nonce"
   },
   {
    "fieldname": "sb_media_storage",
@@ -725,44 +538,6 @@
    "label": "Max Image Size (MB)"
   },
   {
-   "fieldname": "sb_board_ai",
-   "fieldtype": "Section Break",
-   "label": "Shop Board AI Settings"
-  },
-  {
-   "default": "Disabled",
-   "fieldname": "board_ai_provider",
-   "fieldtype": "Select",
-   "label": "Board AI Provider",
-   "options": "Disabled\nMock (Deterministic Test)\nGemini REST API\nOpenAI Compatible"
-  },
-  {
-   "fieldname": "board_ai_api_key",
-   "fieldtype": "Password",
-   "label": "Board AI API Key"
-  },
-  {
-   "fieldname": "board_ai_endpoint",
-   "fieldtype": "Data",
-   "label": "Board AI Endpoint URL"
-  },
-  {
-   "fieldname": "cb_board_ai",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "gemini-3.6-flash",
-   "fieldname": "board_ai_model",
-   "fieldtype": "Data",
-   "label": "Board AI Model (STT & Action Feed)"
-  },
-  {
-   "default": "0",
-   "fieldname": "board_ai_auto_process",
-   "fieldtype": "Check",
-   "label": "Auto-Process Board Captures"
-  },
-  {
    "fieldname": "sb_customer_portal",
    "fieldtype": "Section Break",
    "label": "Customer Portal Settings"
@@ -774,16 +549,6 @@
    "label": "Enable Customer Portal"
   },
   {
-   "fieldname": "portal_brand_name",
-   "fieldtype": "Data",
-   "label": "Portal Brand Name"
-  },
-  {
-   "fieldname": "portal_support_phone",
-   "fieldtype": "Data",
-   "label": "Portal Support Phone"
-  },
-  {
    "fieldname": "portal_pickup_hours_text",
    "fieldtype": "Small Text",
    "label": "Portal Pickup Hours Text"
@@ -793,23 +558,10 @@
    "fieldtype": "Column Break"
   },
   {
-   "default": "30",
-   "fieldname": "portal_booking_token_ttl_days",
-   "fieldtype": "Int",
-   "label": "Booking Portal Link TTL (Days)"
-  },
-  {
    "default": "Standard",
    "fieldname": "portal_invoice_print_format",
    "fieldtype": "Data",
    "label": "Portal Invoice Print Format"
-  },
-  {
-   "fieldname": "portal_pin_encryption_key",
-   "fieldtype": "Password",
-   "label": "PIN-to-Drive Encryption Key",
-   "no_copy": 1,
-   "read_only": 1
   },
   {
    "fieldname": "portal_pin_prompt_disclaimer",
@@ -836,7 +588,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-11-27 09:40:00.000000",
+ "modified": "2026-12-02 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "ISM Settings",

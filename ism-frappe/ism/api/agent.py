@@ -11,6 +11,7 @@ from frappe.utils import now_datetime
 from ism.api.agent_assignment import (
 	apply_rebalance_assignments as _apply_rebalance_assignments_impl,
 	get_rebalance_inputs as _get_rebalance_inputs_impl,
+	record_capability as _record_capability_impl,
 )
 from ism.api.agent_calibration import (
 	apply_time_calibration as _apply_time_calibration_impl,
@@ -274,20 +275,22 @@ def amend_quote(
 
 @frappe.whitelist()
 def find_available_slots(
-	repair_order: Optional[str] = None,
-	duration_minutes: Optional[int] = None,
-	start_date: Optional[str] = None,
-	target_date: Optional[str] = None,
+	repair_order: str | None = None,
+	duration_minutes: int | None = None,
+	start_date: str | None = None,
+	target_date: str | None = None,
 	days_ahead: int = 3,
-	equipment_tags: Optional[Union[List[str], str]] = None,
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
+	equipment_tags: list[str] | str | None = None,
+	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
 	include_summary: Any = False,
 	include_resources: Any = False,
 	max_slots: int = 15,
 	include_past: Any = False,
-	min_start_time: Optional[str] = None,
-) -> Dict[str, Any]:
+	min_start_time: str | None = None,
+) -> dict[str, Any]:
 	"""Query dual-resource capacity for available booking slots across shop operating hours."""
 	return _find_available_slots_impl(
 		repair_order=repair_order,
@@ -296,6 +299,8 @@ def find_available_slots(
 		target_date=target_date,
 		days_ahead=days_ahead,
 		equipment_tags=equipment_tags,
+		capabilities=capabilities,
+		required_capabilities=required_capabilities,
 		service_bay=service_bay,
 		technician=technician,
 		include_summary=include_summary,
@@ -308,18 +313,19 @@ def find_available_slots(
 
 @frappe.whitelist()
 def book_appointment(
-	repair_order: Optional[str] = None,
+	repair_order: str | None = None,
 	scheduled_date: str = "",
 	start_time: str = "",
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	entry_type: Optional[str] = None,
-	notes: Optional[str] = None,
-	estimated_duration: Optional[int] = None,
-	provisional_customer_name: Optional[str] = None,
-	provisional_vehicle_info: Optional[str] = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
+	entry_type: str | None = None,
+	notes: str | None = None,
+	estimated_duration: int | None = None,
+	provisional_customer_name: str | None = None,
+	provisional_vehicle_info: str | None = None,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
+	learn_capabilities: bool | int = False,
+) -> dict[str, Any]:
 	"""Allocate a linked or standalone Schedule Entry and broadcast ambient realtime update."""
 	return _book_appointment_impl(
 		repair_order=repair_order,
@@ -333,6 +339,7 @@ def book_appointment(
 		provisional_customer_name=provisional_customer_name,
 		provisional_vehicle_info=provisional_vehicle_info,
 		include_summary=include_summary,
+		learn_capabilities=learn_capabilities,
 	)
 
 
@@ -1004,15 +1011,16 @@ def dismiss_shop_action_item(
 @frappe.whitelist()
 def reschedule_appointment(
 	schedule_entry: str,
-	scheduled_date: Optional[str] = None,
-	start_time: Optional[str] = None,
-	duration_minutes: Optional[int] = None,
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	notes: Optional[str] = None,
+	scheduled_date: str | None = None,
+	start_time: str | None = None,
+	duration_minutes: int | None = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
+	notes: str | None = None,
 	include_summary: Any = False,
 	clear_bay: Any = False,
-) -> Dict[str, Any]:
+	learn_capabilities: bool | int = False,
+) -> dict[str, Any]:
 	"""Move an existing Schedule Entry to a new date, time, bay, or technician with capacity checks."""
 	return _reschedule_appointment_impl(
 		schedule_entry=schedule_entry,
@@ -1024,6 +1032,7 @@ def reschedule_appointment(
 		notes=notes,
 		include_summary=include_summary,
 		clear_bay=clear_bay,
+		learn_capabilities=learn_capabilities,
 	)
 
 
@@ -1044,12 +1053,14 @@ def intake_and_find_slots(
 	customer_email: Optional[str] = None,
 	company: Optional[str] = None,
 	odometer_in: Optional[int] = None,
-	start_date: Optional[str] = None,
-	target_date: Optional[str] = None,
+	start_date: str | None = None,
+	target_date: str | None = None,
 	days_ahead: int = 3,
-	duration_minutes: Optional[int] = None,
-	equipment_tags: Optional[Union[List[str], str]] = None,
-	service_bay: Optional[str] = None,
+	duration_minutes: int | None = None,
+	equipment_tags: list[str] | str | None = None,
+	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
+	service_bay: str | None = None,
 	technician: Optional[str] = None,
 	max_slots: int = 10,
 	include_past: Any = False,
@@ -1079,6 +1090,8 @@ def intake_and_find_slots(
 		days_ahead=days_ahead,
 		duration_minutes=duration_minutes,
 		equipment_tags=equipment_tags,
+		capabilities=capabilities,
+		required_capabilities=required_capabilities,
 		service_bay=service_bay,
 		technician=technician,
 		max_slots=max_slots,
@@ -1198,15 +1211,21 @@ def link_vehicle_customer(
 	vehicle: str,
 	customer: str,
 	is_primary: Any = False,
-	relationship: Optional[str] = None,
+	relationship: str | None = None,
+	contact_name: str | None = None,
+	contact_phone: str | None = None,
+	contact_email: str | None = None,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
-	"""Link or update a primary or secondary customer owner on a Repair Vehicle."""
+) -> dict[str, Any]:
+	"""Assign primary customer on a Repair Vehicle and optionally link a secondary driver Contact."""
 	return _link_vehicle_customer_impl(
 		vehicle=vehicle,
 		customer=customer,
 		is_primary=is_primary,
 		relationship=relationship,
+		contact_name=contact_name,
+		contact_phone=contact_phone,
+		contact_email=contact_email,
 		include_summary=include_summary,
 	)
 
@@ -1347,5 +1366,21 @@ def apply_rebalance_assignments(
 	return _apply_rebalance_assignments_impl(
 		target_date=target_date,
 		assignments=assignments,
+		include_summary=include_summary,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def record_capability(
+	resource_type: str,
+	resource_name: str,
+	capability: str,
+	include_summary: Any = False,
+) -> dict[str, Any]:
+	"""Idempotently record a binary Shop Capability on a Service Bay or shop technician Employee."""
+	return _record_capability_impl(
+		resource_type=resource_type,
+		resource_name=resource_name,
+		capability=capability,
 		include_summary=include_summary,
 	)

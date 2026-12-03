@@ -5,7 +5,7 @@
 
 Stores official Tesla driver invite URLs (``https://ts.la/...`` / ``https://*.tesla.com/...``)
 inside an RO-bound or Schedule-Entry-bound authenticated JSON envelope encrypted with
-``cryptography.fernet.Fernet`` (using ``ISM Settings.portal_pin_encryption_key``) and persisted
+``cryptography.fernet.Fernet`` (using ``portal_pin_encryption_key`` from ``site_config.json``) and persisted
 strictly in Frappe's ``__Auth`` table via ``set_encrypted_password``.
 
 Security invariants:
@@ -55,6 +55,12 @@ from ism.portal.events import (
 	emit_portal_schedule_entry_phone_key_purged_event,
 	emit_portal_schedule_entry_phone_key_submitted_event,
 )
+from ism.utils.provisional_vehicle import parse_provisional_vehicle
+from ism.utils.vehicle_access import (
+	get_phone_key_meta,
+	get_phone_key_status,
+	update_vehicle_access_json,
+)
 
 __all__ = [
 	"dispatch_vehicle_release_credential_sms",
@@ -79,38 +85,21 @@ __all__ = [
 ]
 
 _PHONE_KEY_FIELDNAME = "tesla_phone_key_encrypted"
-_PASSWORD_DUMMY_MASK = "********"
 _RO_PHONE_KEY_SELECT_FIELDS = (
 	"name",
 	"status",
 	"vehicle",
-	"vehicle_released",
-	"tesla_phone_key_status",
-	"tesla_phone_key_submitted_at",
-	"tesla_phone_key_updated_at",
-	"tesla_phone_key_released_at",
-	"tesla_phone_key_released_by",
-	"tesla_phone_key_purged_at",
-	"tesla_phone_key_last_viewed_by",
-	"tesla_phone_key_last_viewed_at",
-	"tesla_phone_key_view_count",
+	"phone_key_status",
+	"vehicle_access_json",
 )
 _SE_PHONE_KEY_SELECT_FIELDS = (
 	"name",
 	"status",
 	"repair_order",
 	"repair_vehicle",
-	"provisional_vehicle_model",
-	"provisional_vehicle_info",
-	"tesla_phone_key_status",
-	"tesla_phone_key_submitted_at",
-	"tesla_phone_key_updated_at",
-	"tesla_phone_key_released_at",
-	"tesla_phone_key_released_by",
-	"tesla_phone_key_purged_at",
-	"tesla_phone_key_last_viewed_by",
-	"tesla_phone_key_last_viewed_at",
-	"tesla_phone_key_view_count",
+	"provisional_vehicle_json",
+	"phone_key_status",
+	"vehicle_access_json",
 )
 
 
@@ -151,9 +140,13 @@ def _normalize_se_name(schedule_entry: Any) -> str:
 
 def _lock_repair_order_row(repair_order: str) -> frappe._dict:
 	ro_name = _normalize_ro_name(repair_order)
-	columns = ", ".join(_RO_PHONE_KEY_SELECT_FIELDS)
 	rows = frappe.db.sql(
-		f"SELECT {columns} FROM `tabRepair Order` WHERE name = %s FOR UPDATE",
+		"""
+		SELECT name, status, vehicle, phone_key_status, vehicle_access_json
+		FROM `tabRepair Order`
+		WHERE name = %s
+		FOR UPDATE
+		""",
 		(ro_name,),
 		as_dict=True,
 	)
@@ -177,9 +170,14 @@ def _get_repair_order_row(repair_order: str) -> frappe._dict:
 
 def _lock_schedule_entry_row(schedule_entry: str) -> frappe._dict:
 	se_name = _normalize_se_name(schedule_entry)
-	columns = ", ".join(_SE_PHONE_KEY_SELECT_FIELDS)
 	rows = frappe.db.sql(
-		f"SELECT {columns} FROM `tabSchedule Entry` WHERE name = %s FOR UPDATE",
+		"""
+		SELECT name, status, repair_order, repair_vehicle, provisional_vehicle_json,
+		       phone_key_status, vehicle_access_json
+		FROM `tabSchedule Entry`
+		WHERE name = %s
+		FOR UPDATE
+		""",
 		(se_name,),
 		as_dict=True,
 	)
@@ -288,9 +286,11 @@ def is_schedule_entry_tesla_vehicle(se_doc: Any) -> bool:
 	if se.get("repair_vehicle"):
 		return _is_repair_vehicle_tesla(se.get("repair_vehicle"))
 
+	pv = parse_provisional_vehicle(se)
 	return is_tesla_vehicle_info(
-		model=se.get("provisional_vehicle_model"),
-		provisional_info=se.get("provisional_vehicle_info"),
+		model=pv.get("model"),
+		vin=pv.get("vin_or_plate"),
+		provisional_info=pv.get("info"),
 	)
 
 
@@ -302,7 +302,7 @@ def _assert_customer_ro_phone_key_mutable(ro: frappe._dict) -> None:
 			frappe.ValidationError,
 		)
 
-	prev_status = ro.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	prev_status = get_phone_key_status(ro)
 	if prev_status in (PHONE_KEY_STATUS_RELEASED, PHONE_KEY_STATUS_PURGED):
 		frappe.throw(
 			_("Tesla Phone Key has already been {0} for this Repair Order.").format(prev_status.lower()),
@@ -318,7 +318,7 @@ def _assert_customer_se_phone_key_mutable(se: frappe._dict) -> None:
 			frappe.ValidationError,
 		)
 
-	prev_status = se.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	prev_status = get_phone_key_status(se)
 	if prev_status in (PHONE_KEY_STATUS_RELEASED, PHONE_KEY_STATUS_PURGED):
 		frappe.throw(
 			_("Tesla Phone Key has already been {0} for this appointment.").format(prev_status.lower()),
@@ -329,7 +329,8 @@ def _assert_customer_se_phone_key_mutable(se: frappe._dict) -> None:
 def get_ro_phone_key_state(repair_order: str) -> dict[str, Any]:
 	"""Return strictly non-sensitive staff metadata for Desk & /board (never reads __Auth)."""
 	row = _get_repair_order_row(repair_order)
-	pk_status = row.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(row)
+	meta = get_phone_key_meta(row)
 	has_phone_key = (pk_status == PHONE_KEY_STATUS_PROVIDED) and (
 		row.get("status") not in RO_PHONE_KEY_PURGE_STATUSES
 	)
@@ -341,14 +342,14 @@ def get_ro_phone_key_state(repair_order: str) -> dict[str, Any]:
 		"status": pk_status,
 		"has_phone_key": has_phone_key,
 		"can_reveal": can_reveal,
-		"submitted_at": _format_dt(row.get("tesla_phone_key_submitted_at")),
-		"updated_at": _format_dt(row.get("tesla_phone_key_updated_at")),
-		"released_at": _format_dt(row.get("tesla_phone_key_released_at")),
-		"released_by": row.get("tesla_phone_key_released_by") or None,
-		"purged_at": _format_dt(row.get("tesla_phone_key_purged_at")),
-		"last_viewed_by": row.get("tesla_phone_key_last_viewed_by") or None,
-		"last_viewed_at": _format_dt(row.get("tesla_phone_key_last_viewed_at")),
-		"view_count": cint(row.get("tesla_phone_key_view_count") or 0),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"released_at": _format_dt(meta.get("released_at")),
+		"released_by": meta.get("released_by") or None,
+		"purged_at": _format_dt(meta.get("purged_at")),
+		"last_viewed_by": meta.get("last_viewed_by") or None,
+		"last_viewed_at": _format_dt(meta.get("last_viewed_at")),
+		"view_count": cint(meta.get("view_count") or 0),
 	}
 
 
@@ -366,7 +367,8 @@ def get_ro_phone_key_customer_state(
 		ro = frappe._dict({field: getattr(ro_doc, field, None) for field in _RO_PHONE_KEY_SELECT_FIELDS})
 
 	resolved_is_tesla = bool(is_tesla) if is_tesla is not None else is_ro_tesla_vehicle(ro)
-	pk_status = ro.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(ro)
+	meta = get_phone_key_meta(ro)
 	ro_status = (ro.get("status") or "").strip()
 	is_locked = ro_status in RO_PHONE_KEY_MUTATION_LOCKED_STATUSES
 	is_terminal_key = pk_status in (PHONE_KEY_STATUS_RELEASED, PHONE_KEY_STATUS_PURGED)
@@ -385,10 +387,10 @@ def get_ro_phone_key_customer_state(
 		"can_submit": can_submit,
 		"can_update": can_update,
 		"can_remove": can_remove,
-		"submitted_at": _format_dt(ro.get("tesla_phone_key_submitted_at")),
-		"updated_at": _format_dt(ro.get("tesla_phone_key_updated_at")),
-		"released_at": _format_dt(ro.get("tesla_phone_key_released_at")),
-		"purged_at": _format_dt(ro.get("tesla_phone_key_purged_at")),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"released_at": _format_dt(meta.get("released_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
 		"disclaimer": _get_phone_key_disclaimer(),
 	}
 
@@ -426,18 +428,25 @@ def submit_ro_phone_key(
 	)
 
 	now_ts = now_datetime()
-	submitted_at = ro.get("tesla_phone_key_submitted_at") or now_ts
+	prev_meta = get_phone_key_meta(ro)
+	submitted_at = prev_meta.get("submitted_at") or now_ts
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"phone_key",
+		{
+			"submitted_at": submitted_at,
+			"updated_at": now_ts,
+			"released_at": None,
+			"released_by": None,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_PROVIDED,
-			"tesla_phone_key_encrypted": _PASSWORD_DUMMY_MASK,
-			"tesla_phone_key_submitted_at": submitted_at,
-			"tesla_phone_key_updated_at": now_ts,
-			"tesla_phone_key_released_at": None,
-			"tesla_phone_key_released_by": None,
-			"tesla_phone_key_purged_at": None,
+			"phone_key_status": PHONE_KEY_STATUS_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -457,15 +466,19 @@ def remove_ro_phone_key(
 	_assert_customer_ro_phone_key_mutable(ro)
 
 	remove_encrypted_password("Repair Order", ro.name, fieldname=_PHONE_KEY_FIELDNAME)
-	prev_status = ro.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	prev_status = get_phone_key_status(ro)
 
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"phone_key",
+		{"updated_at": now_datetime()},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_NOT_PROVIDED,
-			"tesla_phone_key_encrypted": None,
-			"tesla_phone_key_updated_at": now_datetime(),
+			"phone_key_status": PHONE_KEY_STATUS_NOT_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -520,7 +533,7 @@ def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> d
 			frappe.PermissionError,
 		)
 
-	pk_status = ro.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(ro)
 	if pk_status != PHONE_KEY_STATUS_PROVIDED:
 		return {
 			"available": False,
@@ -563,15 +576,22 @@ def get_ro_phone_key_for_staff(repair_order: str, *, channel: str = "Desk") -> d
 	invite_url = validate_tesla_phone_key_url(envelope.get("invite_url"))
 
 	now_ts = now_datetime()
-	new_count = cint(ro.get("tesla_phone_key_view_count") or 0) + 1
+	prev_meta = get_phone_key_meta(ro)
+	new_count = cint(prev_meta.get("view_count") or 0) + 1
+	next_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"phone_key",
+		{
+			"last_viewed_by": user,
+			"last_viewed_at": now_ts,
+			"view_count": new_count,
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
-		{
-			"tesla_phone_key_last_viewed_by": user,
-			"tesla_phone_key_last_viewed_at": now_ts,
-			"tesla_phone_key_view_count": new_count,
-		},
+		"vehicle_access_json",
+		next_access_json,
 		update_modified=False,
 	)
 
@@ -614,7 +634,7 @@ def purge_ro_phone_key(
 	ro_name = _normalize_ro_name(repair_order)
 	rows = frappe.db.sql(
 		"""
-		SELECT name, tesla_phone_key_status, tesla_phone_key_released_at, tesla_phone_key_released_by
+		SELECT name, phone_key_status, vehicle_access_json
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -629,30 +649,35 @@ def purge_ro_phone_key(
 		return False
 
 	row = rows[0]
-	prev_status = row.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	prev_status = get_phone_key_status(row)
+	prev_meta = get_phone_key_meta(row)
 	clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "Closed / Released"
 
 	if prev_status == PHONE_KEY_STATUS_PROVIDED:
 		now_ts = now_datetime()
 		target_status = PHONE_KEY_STATUS_RELEASED if released else PHONE_KEY_STATUS_PURGED
-		updates: dict[str, Any] = {
-			"tesla_phone_key_status": target_status,
-			"tesla_phone_key_encrypted": None,
-			"tesla_phone_key_purged_at": now_ts,
-		}
+		meta_updates: dict[str, Any] = {"purged_at": now_ts}
 		if released:
-			updates["tesla_phone_key_released_at"] = row.get("tesla_phone_key_released_at") or now_ts
-			updates["tesla_phone_key_released_by"] = (
-				row.get("tesla_phone_key_released_by")
+			meta_updates["released_at"] = prev_meta.get("released_at") or now_ts
+			meta_updates["released_by"] = (
+				prev_meta.get("released_by")
 				or released_by
 				or getattr(frappe.session, "user", None)
 				or "Administrator"
 			)
 
+		next_access_json = update_vehicle_access_json(
+			row.get("vehicle_access_json"),
+			"phone_key",
+			meta_updates,
+		)
 		frappe.db.set_value(
 			"Repair Order",
 			ro_name,
-			updates,
+			{
+				"phone_key_status": target_status,
+				"vehicle_access_json": next_access_json,
+			},
 			update_modified=False,
 		)
 		if released:
@@ -672,13 +697,6 @@ def purge_ro_phone_key(
 		emit_portal_phone_key_purged_event(ro_name, status=target_status, reason=clean_reason)
 		return True
 
-	frappe.db.set_value(
-		"Repair Order",
-		ro_name,
-		"tesla_phone_key_encrypted",
-		None,
-		update_modified=False,
-	)
 	return False
 
 
@@ -691,7 +709,8 @@ def get_schedule_entry_phone_key_state(schedule_entry: str) -> dict[str, Any]:
 		ro_state["schedule_entry"] = row.name
 		return ro_state
 
-	pk_status = row.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(row)
+	meta = get_phone_key_meta(row)
 	has_phone_key = (pk_status == PHONE_KEY_STATUS_PROVIDED) and (
 		row.get("status") not in SE_PHONE_KEY_PURGE_STATUSES
 	)
@@ -704,14 +723,14 @@ def get_schedule_entry_phone_key_state(schedule_entry: str) -> dict[str, Any]:
 		"status": pk_status,
 		"has_phone_key": has_phone_key,
 		"can_reveal": can_reveal,
-		"submitted_at": _format_dt(row.get("tesla_phone_key_submitted_at")),
-		"updated_at": _format_dt(row.get("tesla_phone_key_updated_at")),
-		"released_at": _format_dt(row.get("tesla_phone_key_released_at")),
-		"released_by": row.get("tesla_phone_key_released_by") or None,
-		"purged_at": _format_dt(row.get("tesla_phone_key_purged_at")),
-		"last_viewed_by": row.get("tesla_phone_key_last_viewed_by") or None,
-		"last_viewed_at": _format_dt(row.get("tesla_phone_key_last_viewed_at")),
-		"view_count": cint(row.get("tesla_phone_key_view_count") or 0),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"released_at": _format_dt(meta.get("released_at")),
+		"released_by": meta.get("released_by") or None,
+		"purged_at": _format_dt(meta.get("purged_at")),
+		"last_viewed_by": meta.get("last_viewed_by") or None,
+		"last_viewed_at": _format_dt(meta.get("last_viewed_at")),
+		"view_count": cint(meta.get("view_count") or 0),
 	}
 
 
@@ -735,7 +754,8 @@ def get_schedule_entry_phone_key_customer_state(
 	resolved_is_tesla = (
 		bool(is_tesla) if is_tesla is not None else is_schedule_entry_tesla_vehicle(se)
 	)
-	pk_status = se.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(se)
+	meta = get_phone_key_meta(se)
 	se_status = (se.get("status") or "").strip()
 	is_locked = se_status in SE_PHONE_KEY_MUTATION_LOCKED_STATUSES
 	is_terminal_key = pk_status in (PHONE_KEY_STATUS_RELEASED, PHONE_KEY_STATUS_PURGED)
@@ -754,10 +774,10 @@ def get_schedule_entry_phone_key_customer_state(
 		"can_submit": can_submit,
 		"can_update": can_update,
 		"can_remove": can_remove,
-		"submitted_at": _format_dt(se.get("tesla_phone_key_submitted_at")),
-		"updated_at": _format_dt(se.get("tesla_phone_key_updated_at")),
-		"released_at": _format_dt(se.get("tesla_phone_key_released_at")),
-		"purged_at": _format_dt(se.get("tesla_phone_key_purged_at")),
+		"submitted_at": _format_dt(meta.get("submitted_at")),
+		"updated_at": _format_dt(meta.get("updated_at")),
+		"released_at": _format_dt(meta.get("released_at")),
+		"purged_at": _format_dt(meta.get("purged_at")),
 		"disclaimer": _get_phone_key_disclaimer(),
 	}
 
@@ -801,18 +821,25 @@ def submit_schedule_entry_phone_key(
 	)
 
 	now_ts = now_datetime()
-	submitted_at = se.get("tesla_phone_key_submitted_at") or now_ts
+	prev_meta = get_phone_key_meta(se)
+	submitted_at = prev_meta.get("submitted_at") or now_ts
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"phone_key",
+		{
+			"submitted_at": submitted_at,
+			"updated_at": now_ts,
+			"released_at": None,
+			"released_by": None,
+			"purged_at": None,
+		},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_PROVIDED,
-			"tesla_phone_key_encrypted": _PASSWORD_DUMMY_MASK,
-			"tesla_phone_key_submitted_at": submitted_at,
-			"tesla_phone_key_updated_at": now_ts,
-			"tesla_phone_key_released_at": None,
-			"tesla_phone_key_released_by": None,
-			"tesla_phone_key_purged_at": None,
+			"phone_key_status": PHONE_KEY_STATUS_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -837,15 +864,19 @@ def remove_schedule_entry_phone_key(
 
 	_assert_customer_se_phone_key_mutable(se)
 	remove_encrypted_password("Schedule Entry", se.name, fieldname=_PHONE_KEY_FIELDNAME)
-	prev_status = se.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	prev_status = get_phone_key_status(se)
 
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"phone_key",
+		{"updated_at": now_datetime()},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_NOT_PROVIDED,
-			"tesla_phone_key_encrypted": None,
-			"tesla_phone_key_updated_at": now_datetime(),
+			"phone_key_status": PHONE_KEY_STATUS_NOT_PROVIDED,
+			"vehicle_access_json": next_access_json,
 		},
 		update_modified=True,
 	)
@@ -910,7 +941,7 @@ def get_schedule_entry_phone_key_for_staff(
 			frappe.PermissionError,
 		)
 
-	pk_status = se.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	pk_status = get_phone_key_status(se)
 	if pk_status != PHONE_KEY_STATUS_PROVIDED:
 		return {
 			"available": False,
@@ -955,15 +986,22 @@ def get_schedule_entry_phone_key_for_staff(
 	invite_url = validate_tesla_phone_key_url(envelope.get("invite_url"))
 
 	now_ts = now_datetime()
-	new_count = cint(se.get("tesla_phone_key_view_count") or 0) + 1
+	prev_meta = get_phone_key_meta(se)
+	new_count = cint(prev_meta.get("view_count") or 0) + 1
+	next_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"phone_key",
+		{
+			"last_viewed_by": user,
+			"last_viewed_at": now_ts,
+			"view_count": new_count,
+		},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
-		{
-			"tesla_phone_key_last_viewed_by": user,
-			"tesla_phone_key_last_viewed_at": now_ts,
-			"tesla_phone_key_view_count": new_count,
-		},
+		"vehicle_access_json",
+		next_access_json,
 		update_modified=False,
 	)
 
@@ -1015,8 +1053,9 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 		)
 		return False
 
-	ro_pk_status = ro.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
-	se_pk_status = se.get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	ro_pk_status = get_phone_key_status(ro)
+	se_pk_status = get_phone_key_status(se)
+	se_meta = get_phone_key_meta(se)
 
 	if ro_pk_status in (
 		PHONE_KEY_STATUS_PROVIDED,
@@ -1024,16 +1063,21 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 		PHONE_KEY_STATUS_PURGED,
 	):
 		remove_encrypted_password("Schedule Entry", se.name, fieldname=_PHONE_KEY_FIELDNAME)
-		se_update: dict[str, Any] = {"tesla_phone_key_encrypted": None}
 		if se_pk_status == PHONE_KEY_STATUS_PROVIDED:
-			se_update["tesla_phone_key_status"] = PHONE_KEY_STATUS_PURGED
-			se_update["tesla_phone_key_purged_at"] = now_datetime()
-		frappe.db.set_value(
-			"Schedule Entry",
-			se.name,
-			se_update,
-			update_modified=False,
-		)
+			se_access_json = update_vehicle_access_json(
+				se.get("vehicle_access_json"),
+				"phone_key",
+				{"purged_at": now_datetime()},
+			)
+			frappe.db.set_value(
+				"Schedule Entry",
+				se.name,
+				{
+					"phone_key_status": PHONE_KEY_STATUS_PURGED,
+					"vehicle_access_json": se_access_json,
+				},
+				update_modified=False,
+			)
 		return False
 
 	if se_pk_status != PHONE_KEY_STATUS_PROVIDED:
@@ -1078,32 +1122,42 @@ def transfer_schedule_entry_phone_key_to_ro(schedule_entry: str, repair_order: s
 	)
 
 	now_ts = now_datetime()
+	ro_access_json = update_vehicle_access_json(
+		ro.get("vehicle_access_json"),
+		"phone_key",
+		{
+			"submitted_at": se_meta.get("submitted_at") or now_ts,
+			"updated_at": se_meta.get("updated_at") or now_ts,
+			"released_at": None,
+			"released_by": None,
+			"purged_at": None,
+			"last_viewed_by": se_meta.get("last_viewed_by") or None,
+			"last_viewed_at": se_meta.get("last_viewed_at") or None,
+			"view_count": cint(se_meta.get("view_count") or 0),
+		},
+	)
 	frappe.db.set_value(
 		"Repair Order",
 		ro.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_PROVIDED,
-			"tesla_phone_key_encrypted": _PASSWORD_DUMMY_MASK,
-			"tesla_phone_key_submitted_at": se.get("tesla_phone_key_submitted_at") or now_ts,
-			"tesla_phone_key_updated_at": se.get("tesla_phone_key_updated_at") or now_ts,
-			"tesla_phone_key_released_at": None,
-			"tesla_phone_key_released_by": None,
-			"tesla_phone_key_purged_at": None,
-			"tesla_phone_key_last_viewed_by": se.get("tesla_phone_key_last_viewed_by") or None,
-			"tesla_phone_key_last_viewed_at": se.get("tesla_phone_key_last_viewed_at") or None,
-			"tesla_phone_key_view_count": cint(se.get("tesla_phone_key_view_count") or 0),
+			"phone_key_status": PHONE_KEY_STATUS_PROVIDED,
+			"vehicle_access_json": ro_access_json,
 		},
 		update_modified=False,
 	)
 
 	remove_encrypted_password("Schedule Entry", se.name, fieldname=_PHONE_KEY_FIELDNAME)
+	se_access_json = update_vehicle_access_json(
+		se.get("vehicle_access_json"),
+		"phone_key",
+		{"purged_at": now_ts},
+	)
 	frappe.db.set_value(
 		"Schedule Entry",
 		se.name,
 		{
-			"tesla_phone_key_status": PHONE_KEY_STATUS_PURGED,
-			"tesla_phone_key_encrypted": None,
-			"tesla_phone_key_purged_at": now_ts,
+			"phone_key_status": PHONE_KEY_STATUS_PURGED,
+			"vehicle_access_json": se_access_json,
 		},
 		update_modified=False,
 	)
@@ -1127,7 +1181,7 @@ def purge_schedule_entry_phone_key(
 	se_name = _normalize_se_name(schedule_entry)
 	rows = frappe.db.sql(
 		"""
-		SELECT name, tesla_phone_key_status
+		SELECT name, phone_key_status, vehicle_access_json
 		FROM `tabSchedule Entry`
 		WHERE name = %s
 		FOR UPDATE
@@ -1141,27 +1195,30 @@ def purge_schedule_entry_phone_key(
 	if not rows:
 		return False
 
-	prev_status = rows[0].get("tesla_phone_key_status") or PHONE_KEY_STATUS_NOT_PROVIDED
+	row = rows[0]
+	prev_status = get_phone_key_status(row)
 	clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "Cancelled"
 
 	if prev_status == PHONE_KEY_STATUS_PROVIDED:
 		now_ts = now_datetime()
 		target_status = PHONE_KEY_STATUS_RELEASED if released else PHONE_KEY_STATUS_PURGED
-		updates: dict[str, Any] = {
-			"tesla_phone_key_status": target_status,
-			"tesla_phone_key_encrypted": None,
-			"tesla_phone_key_purged_at": now_ts,
-		}
+		meta_updates: dict[str, Any] = {"purged_at": now_ts}
 		if released:
-			updates["tesla_phone_key_released_at"] = now_ts
-			updates["tesla_phone_key_released_by"] = (
-				getattr(frappe.session, "user", None) or "Administrator"
-			)
+			meta_updates["released_at"] = now_ts
+			meta_updates["released_by"] = getattr(frappe.session, "user", None) or "Administrator"
 
+		next_access_json = update_vehicle_access_json(
+			row.get("vehicle_access_json"),
+			"phone_key",
+			meta_updates,
+		)
 		frappe.db.set_value(
 			"Schedule Entry",
 			se_name,
-			updates,
+			{
+				"phone_key_status": target_status,
+				"vehicle_access_json": next_access_json,
+			},
 			update_modified=False,
 		)
 		_insert_audit_comment(
@@ -1179,13 +1236,6 @@ def purge_schedule_entry_phone_key(
 		)
 		return True
 
-	frappe.db.set_value(
-		"Schedule Entry",
-		se_name,
-		"tesla_phone_key_encrypted",
-		None,
-		update_modified=False,
-	)
 	return False
 
 
@@ -1198,7 +1248,7 @@ def purge_stale_closed_phone_keys() -> int:
 		SELECT name, status
 		FROM `tabRepair Order`
 		WHERE status IN %s
-		  AND tesla_phone_key_status = %s
+		  AND phone_key_status = %s
 		""",
 		(purge_statuses, PHONE_KEY_STATUS_PROVIDED),
 		as_dict=True,
@@ -1242,7 +1292,7 @@ def purge_stale_closed_phone_keys() -> int:
 		FROM `tabSchedule Entry`
 		WHERE status IN %s
 		  AND IFNULL(repair_order, '') = ''
-		  AND tesla_phone_key_status = %s
+		  AND phone_key_status = %s
 		""",
 		(se_purge_statuses, PHONE_KEY_STATUS_PROVIDED),
 		as_dict=True,
@@ -1326,7 +1376,7 @@ def dispatch_vehicle_release_credential_sms(
 		if not target_phone:
 			return False
 
-		shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Automotive"
+		shop_name = (get_public_portal_branding().get("company_name") or "").strip() or "ISM Auto Service"
 		vehicle_display = (
 			format_vehicle_display(vehicle, fallback=_("your vehicle"))
 			if vehicle

@@ -122,30 +122,32 @@ def resolve_technician_identifier(technician: str | None) -> str | None:
 	if frappe.db.exists("Employee", cleaned):
 		return cleaned
 
-	settings = get_shop_settings()
-	tech_desig = settings.get("technician_designation")
+	emp_fields = ["name", "employee_name"]
+	has_shop_tech = frappe.db.has_column("Employee", "is_shop_technician")
+	if has_shop_tech:
+		emp_fields.append("is_shop_technician")
 	employees = frappe.get_all(
 		"Employee",
 		filters={"status": "Active"},
-		fields=["name", "employee_name", "designation"],
+		fields=emp_fields,
 		order_by="employee_name asc",
 	)
 	lowered = cleaned.lower()
 
-	def _prefer_tech_desig(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-		if not tech_desig or len(rows) <= 1:
+	def _prefer_shop_tech(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+		if not has_shop_tech or len(rows) <= 1:
 			return rows
-		techs = [r for r in rows if r.get("designation") == tech_desig]
+		techs = [r for r in rows if cint(r.get("is_shop_technician") or 0) == 1]
 		return techs or rows
 
-	exact = _prefer_tech_desig([e for e in employees if (e.get("employee_name") or "").lower() == lowered])
+	exact = _prefer_shop_tech([e for e in employees if (e.get("employee_name") or "").lower() == lowered])
 	if len(exact) == 1:
 		return exact[0]["name"]
 	if len(exact) > 1:
 		opts = ", ".join(f"{e['employee_name']} ({e['name']})" for e in exact[:5])
 		frappe.throw(_("Ambiguous Technician '{0}'. Matching employees: {1}.").format(cleaned, opts), frappe.ValidationError)
 
-	partial = _prefer_tech_desig([e for e in employees if lowered in (e.get("employee_name") or "").lower()])
+	partial = _prefer_shop_tech([e for e in employees if lowered in (e.get("employee_name") or "").lower()])
 	if len(partial) == 1:
 		return partial[0]["name"]
 	if len(partial) > 1:

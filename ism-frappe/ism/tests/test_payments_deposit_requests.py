@@ -135,7 +135,7 @@ class TestPaymentsDepositRequests(ISMTestCase):
 
 	def test_default_none_pre_estimate_allowed_and_estimate_cap_enforced(self):
 		ro = self._create_ro()
-		self.assertEqual(ro.deposit_request_status, DEPOSIT_REQ_NONE)
+		self.assertEqual(get_ro_payment_state(ro.name)["deposit_request"]["status"], DEPOSIT_REQ_NONE)
 		self.assertEqual(flt(ro.grand_total), 0.0)
 
 		# Invalid amounts rejected
@@ -298,14 +298,12 @@ class TestPaymentsDepositRequests(ISMTestCase):
 				card_last4="4242",
 				square_receipt_url="https://squareup.com/receipt/preview/test",
 			)
-			frappe.db.set_value(
-				"Repair Order",
-				ro.name,
-				{
-					"deposit_request_status": DEPOSIT_REQ_PAID,
-					"deposit_request_transaction": tx.name,
-				},
-			)
+			for req_name in frappe.get_all(
+				"ISM Payment Transaction",
+				filters={"repair_order": ro.name, "status": "Requested"},
+				pluck="name",
+			):
+				frappe.db.set_value("ISM Payment Transaction", req_name, "status", "Voided")
 			s2 = get_ro_payment_state(ro.name)
 			self.assertEqual(s2["portal_payment_badge"], "Deposit Paid")
 			self.assertIsNone(s2["payable_intent"])

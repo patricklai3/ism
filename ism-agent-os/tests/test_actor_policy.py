@@ -66,6 +66,7 @@ class TestActorPolicy(unittest.TestCase):
 		# Disallowed cross-resource writes must delegate cleanly
 		expected_delegations = [
 			(["book", "--date", "2026-12-02", "--time", "09:00:00", "--repair-order", "RO-1"], "capacity-actor"),
+			(["record-capability", "--resource-type", "technician", "--resource", "EMP-1", "--capability", "Alignment"], "capacity-actor"),
 			(["job-status", "--repair-order", "RO-1", "--action", "hold"], "capacity-actor"),
 			(["procure", "--parts-json", '[{"item_code":"P1","qty":1,"supplier":"OEM","unit_cost":80}]'], "parts-actor"),
 			(["checkout", "--repair-order", "RO-1", "--payment-method", "Card", "--odometer-out", "105", "--confirm"], "billing-actor"),

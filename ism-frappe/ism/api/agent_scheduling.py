@@ -50,7 +50,11 @@ from ism.scheduling.capacity import (
 	get_required_tags_for_repair_order,
 	load_bay_tags_map,
 )
-from ism.scheduling.skills import load_active_technician_profiles
+from ism.scheduling.entry_types import entry_type_requires_repair_order
+from ism.scheduling.skills import (
+	get_required_capabilities_for_repair_order,
+	load_active_technician_profiles,
+)
 from ism.scheduling.time_utils import effective_end_time, get_shop_settings, normalize_date, normalize_time
 
 _VALID_SCHEDULE_ENTRY_STATUSES = (
@@ -90,7 +94,7 @@ def _infer_schedule_entry_type(ro: Any, entry_type: Optional[str] = None) -> str
 		)
 		for s in services
 	)
-	if has_repair_work and frappe.db.exists("Schedule Entry Type", "Repair"):
+	if has_repair_work:
 		return "Repair"
 	return "Diagnostic"
 
@@ -231,20 +235,22 @@ def _parse_equipment_tags(equipment_tags: Any) -> Optional[List[str]]:
 
 @frappe.whitelist()
 def find_available_slots(
-	repair_order: Optional[str] = None,
-	duration_minutes: Optional[int] = None,
-	start_date: Optional[str] = None,
-	target_date: Optional[str] = None,
+	repair_order: str | None = None,
+	duration_minutes: int | None = None,
+	start_date: str | None = None,
+	target_date: str | None = None,
 	days_ahead: int = 3,
-	equipment_tags: Optional[Union[List[str], str]] = None,
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
+	equipment_tags: list[str] | str | None = None,
+	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
 	include_summary: Any = False,
 	include_resources: Any = False,
 	max_slots: int = 15,
 	include_past: Any = False,
-	min_start_time: Optional[str] = None,
-) -> Dict[str, Any]:
+	min_start_time: str | None = None,
+) -> dict[str, Any]:
 	"""Query dual-resource capacity for available booking slots across shop operating hours."""
 	import ism.api.agent as agent_mod
 
@@ -263,12 +269,18 @@ def find_available_slots(
 	cap_limit = optional_int(max_slots, "Max Slots", min_val=1, max_val=100, default=15) or 15
 	explicit_dur = optional_int(duration_minutes, "Duration Minutes", min_val=1, default=None)
 	parsed_tags = _parse_equipment_tags(equipment_tags)
+	parsed_caps_a = _parse_equipment_tags(capabilities)
+	parsed_caps_b = _parse_equipment_tags(required_capabilities)
+	if parsed_caps_a is None and parsed_caps_b is None:
+		parsed_caps = None
+	else:
+		parsed_caps = sorted(set(parsed_caps_a or []) | set(parsed_caps_b or []))
 
 	resolved_bay = resolve_service_bay_identifier(raw_bay) if raw_bay else None
 	resolved_tech = resolve_technician_identifier(raw_tech) if raw_tech else None
 
 	dur = 60
-	estimate_meta: Optional[Dict[str, Any]] = None
+	estimate_meta: dict[str, Any] | None = None
 	ro_doc = _get_ro_doc(repair_order, ptype="read") if repair_order else None
 	if explicit_dur is not None:
 		dur = max(15, explicit_dur)
@@ -276,10 +288,19 @@ def find_available_slots(
 		estimate_meta = estimate_repair_order(repair_order)
 		dur = estimate_meta.get("total_duration_minutes", 60)
 
-	if equipment_tags is None and ro_doc is not None:
-		derived_tags = get_required_tags_for_repair_order(ro_doc)
-		if derived_tags:
-			parsed_tags = derived_tags
+	if (
+		equipment_tags is None
+		and capabilities is None
+		and required_capabilities is None
+		and ro_doc is not None
+	):
+		derived_caps = get_required_capabilities_for_repair_order(ro_doc)
+		if derived_caps:
+			parsed_caps = derived_caps
+		else:
+			derived_tags = get_required_tags_for_repair_order(ro_doc)
+			if derived_tags:
+				parsed_tags = derived_tags
 
 	norm_start = normalize_date(raw_start) if raw_start else None
 	norm_target = normalize_date(raw_target) if raw_target else None
@@ -298,6 +319,7 @@ def find_available_slots(
 		start_date=start_dt,
 		end_date=end_dt,
 		required_tags=parsed_tags,
+		required_capabilities=parsed_caps,
 		service_bay=resolved_bay,
 		skip_holidays=True,
 		vehicle_identity={"repair_order": repair_order} if repair_order else None,
@@ -377,18 +399,19 @@ def find_available_slots(
 
 @frappe.whitelist()
 def book_appointment(
-	repair_order: Optional[str] = None,
+	repair_order: str | None = None,
 	scheduled_date: str = "",
 	start_time: str = "",
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	entry_type: Optional[str] = None,
-	notes: Optional[str] = None,
-	estimated_duration: Optional[int] = None,
-	provisional_customer_name: Optional[str] = None,
-	provisional_vehicle_info: Optional[str] = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
+	entry_type: str | None = None,
+	notes: str | None = None,
+	estimated_duration: int | None = None,
+	provisional_customer_name: str | None = None,
+	provisional_vehicle_info: str | None = None,
 	include_summary: Any = False,
-) -> Dict[str, Any]:
+	learn_capabilities: bool | int = False,
+) -> dict[str, Any]:
 	"""Allocate a linked or standalone Schedule Entry and broadcast ambient realtime update."""
 	import ism.api.agent as agent_mod
 
@@ -428,15 +451,11 @@ def book_appointment(
 		summary_subject = f"**Repair Order**: `{ro.name}` ({ro.customer})"
 	else:
 		resolved_entry_type = entry_type or "Diagnostic"
-		if frappe.db.exists("Schedule Entry Type", resolved_entry_type):
-			requires_ro = frappe.db.get_value(
-				"Schedule Entry Type", resolved_entry_type, "requires_repair_order"
+		if entry_type_requires_repair_order(resolved_entry_type):
+			frappe.throw(
+				_("Schedule Entry of type '{0}' requires a linked Repair Order.").format(resolved_entry_type),
+				frappe.MandatoryError,
 			)
-			if cint(requires_ro):
-				frappe.throw(
-					_("Schedule Entry of type '{0}' requires a linked Repair Order.").format(resolved_entry_type),
-					frappe.MandatoryError,
-				)
 		settings = get_shop_settings()
 		dur = max(15, explicit_dur if explicit_dur is not None else int(settings.get("default_diagnostic_duration") or 60))
 		booking_notes = notes
@@ -457,6 +476,7 @@ def book_appointment(
 		notes=booking_notes,
 		provisional_customer_name=provisional_customer_name if not ro else None,
 		provisional_vehicle_info=provisional_vehicle_info if not ro else None,
+		learn_capabilities=coerce_bool(learn_capabilities),
 	)
 	if entry_dict.get("status") == "conflict" or entry_dict.get("conflict"):
 		return build_agent_envelope(
@@ -497,15 +517,16 @@ def book_appointment(
 @frappe.whitelist()
 def reschedule_appointment(
 	schedule_entry: str,
-	scheduled_date: Optional[str] = None,
-	start_time: Optional[str] = None,
-	duration_minutes: Optional[int] = None,
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	notes: Optional[str] = None,
+	scheduled_date: str | None = None,
+	start_time: str | None = None,
+	duration_minutes: int | None = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
+	notes: str | None = None,
 	include_summary: Any = False,
 	clear_bay: Any = False,
-) -> Dict[str, Any]:
+	learn_capabilities: bool | int = False,
+) -> dict[str, Any]:
 	"""Move an existing Schedule Entry to a new date, time, bay, or technician with capacity checks."""
 	require_manager_or_advisor()
 	frappe.has_permission("Schedule Entry", "write", throw=True)
@@ -557,7 +578,7 @@ def reschedule_appointment(
 
 	merged_notes = (f"{doc.notes}\n{notes_str}".strip() if doc.notes else notes_str) if notes_str else None
 
-	alloc_kwargs: Dict[str, Any] = {
+	alloc_kwargs: dict[str, Any] = {
 		"repair_order": doc.repair_order,
 		"entry_type": doc.entry_type or "Diagnostic",
 		"scheduled_date": target_date,
@@ -567,6 +588,7 @@ def reschedule_appointment(
 		"assigned_technician": target_tech,
 		"notes": merged_notes,
 		"schedule_entry_name": doc.name,
+		"learn_capabilities": coerce_bool(learn_capabilities),
 	}
 	if should_clear_bay and "clear_bay" in inspect.signature(allocate_schedule_entry).parameters:
 		alloc_kwargs["clear_bay"] = True
@@ -608,10 +630,10 @@ def intake_and_find_slots(
 	vehicle_color: Optional[str] = None,
 	color: Optional[str] = None,
 	license_plate: Optional[str] = None,
-	services: Optional[Union[List[Any], str]] = None,
-	parts: Optional[Union[List[Any], str]] = None,
-	notes: Optional[str] = None,
-	concern: Optional[str] = None,
+	services: list[Any] | str | None = None,
+	parts: list[Any] | str | None = None,
+	notes: str | None = None,
+	concern: str | None = None,
 	customer_phone: Optional[str] = None,
 	customer_email: Optional[str] = None,
 	company: Optional[str] = None,
@@ -619,9 +641,11 @@ def intake_and_find_slots(
 	start_date: Optional[str] = None,
 	target_date: Optional[str] = None,
 	days_ahead: int = 3,
-	duration_minutes: Optional[int] = None,
-	equipment_tags: Optional[Union[List[str], str]] = None,
-	service_bay: Optional[str] = None,
+	duration_minutes: int | None = None,
+	equipment_tags: list[str] | str | None = None,
+	capabilities: list[str] | str | None = None,
+	required_capabilities: list[str] | str | None = None,
+	service_bay: str | None = None,
 	technician: Optional[str] = None,
 	max_slots: int = 10,
 	include_past: Any = False,
@@ -668,6 +692,8 @@ def intake_and_find_slots(
 		target_date=target_date,
 		days_ahead=span,
 		equipment_tags=equipment_tags,
+		capabilities=capabilities,
+		required_capabilities=required_capabilities,
 		service_bay=service_bay,
 		technician=technician,
 		include_resources=include_resources,
@@ -973,7 +999,7 @@ def get_tech_overview(date: Optional[str] = None, include_summary: Any = False) 
 	except Exception:
 		profiles = {}
 
-	data_payload: Dict[str, Any]
+	data_payload: dict[str, Any]
 	if isinstance(overview, dict):
 		data_payload = dict(overview)
 		tech_rows = data_payload.get("technicians")
@@ -986,11 +1012,7 @@ def get_tech_overview(date: Optional[str] = None, include_summary: Any = False) 
 				row_copy = dict(row)
 				emp_id = str(row_copy.get("employee") or "")
 				prof = profiles.get(emp_id) or {}
-				tier = max(1, cint(prof.get("assignment_tier") or 1))
-				tier_label = "Workhorse" if tier == 1 else ("Buffer" if tier == 2 else "Reserve")
-				row_copy["assignment_tier"] = tier
-				row_copy["tier_label"] = tier_label
-				row_copy["target_load_weight"] = float(prof.get("target_load_weight") or 1.0)
+				row_copy["capabilities"] = list(prof.get("capabilities") or [])
 				enriched_rows.append(row_copy)
 			data_payload["technicians"] = enriched_rows
 	else:

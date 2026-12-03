@@ -126,13 +126,16 @@ def emit_portal_quote_approved_event(
 	signer_name: str,
 ) -> None:
 	"""Emit legacy approval realtime, portal realtime, and deduplicated Shop Action Item."""
+	from ism.ism.doctype.repair_order.authorization import get_latest_authorization_meta
+
+	auth_meta = get_latest_authorization_meta(ro_doc)
 	frappe.publish_realtime(
 		"ism_ro_approval_updated",
 		{
 			"repair_order": ro_doc.name,
 			"status": ro_doc.status,
 			"approval_status": ro_doc.approval_status,
-			"authorized_by": ro_doc.authorized_by,
+			"authorized_by": auth_meta.get("authorized_by") or (signer_name or "").strip() or None,
 			"vehicle": ro_doc.vehicle,
 			"customer": ro_doc.customer,
 		},

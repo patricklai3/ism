@@ -15,6 +15,7 @@ from frappe.utils import add_days, cint, flt, get_url, getdate, now_datetime, to
 
 from ism.api._validation import optional_str, parse_json_arg, require_str
 from ism.api.agent_serializers import build_agent_envelope
+from ism.api.technician_matrix import record_capability as record_capability
 from ism.permissions import require_manager_or_advisor
 from ism.scheduling.assignment import (
 	REBALANCEABLE_STATUSES,
@@ -36,10 +37,13 @@ from ism.scheduling.shifts import (
 	is_interval_within_shift,
 )
 from ism.scheduling.skills import (
-	get_required_skills_for_schedule_entry,
+	get_required_capabilities_for_schedule_entry,
+	has_any_configured_technician_capabilities,
 	is_technician_qualified,
 	load_active_technician_employee_ids,
 	load_active_technician_profiles,
+	parse_weekly_schedule,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -82,66 +86,48 @@ def _resolve_rebalance_profiles(
 	emp_ids: Sequence[str],
 	emp_name_map: dict[str, str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
-	"""Load active Technician Profiles, or synthesize generalist fallbacks when zero active profiles exist.
+	"""Load active shop technician profiles from Employee custom fields.
 
-	Returns ``(profiles_by_emp_id, using_generalist_fallback)``. Strict profile/skill enforcement
-	remains active whenever at least one active ``Technician Profile`` exists in the database.
+	Returns ``(profiles_by_emp_id, using_generalist_fallback)``. Strict binary capability enforcement
+	is active whenever at least one active shop technician has >= 1 capability configured.
 	"""
 	if not emp_ids:
 		return ({}, False)
 
-	profiles = load_active_technician_profiles(emp_ids)
-	if profiles:
-		return (profiles, False)
-
-	has_profile_dt = bool(frappe.db.exists("DocType", "Technician Profile"))
-	if has_profile_dt and frappe.db.exists("Technician Profile", {"is_active": 1}):
-		return ({}, False)
-
-	inactive_ids: set[str] = set()
-	if has_profile_dt:
-		rows = frappe.get_all(
-			"Technician Profile",
-			filters={"employee": ["in", list(emp_ids)], "is_active": 0},
-			pluck="employee",
-			ignore_permissions=True,
-		)
-		inactive_ids = {str(emp) for emp in rows if emp}
-
-	names = emp_name_map or {}
-	fallback_profiles: dict[str, dict[str, Any]] = {}
-	for emp_id in emp_ids:
-		if emp_id in inactive_ids:
-			continue
-		fallback_profiles[emp_id] = {
-			"name": None,
-			"employee": emp_id,
-			"employee_name": names.get(emp_id) or emp_id,
-			"is_active": 1,
-			"assignment_tier": 1,
-			"target_load_weight": 1.0,
-			"daily_soft_cap_pct": None,
-			"skills": {},
-			"weekly_schedule": {},
+	profiles = dict(load_active_technician_profiles(emp_ids))
+	name_map = emp_name_map or {}
+	if not profiles:
+		synthesized = {
+			emp_id: {
+				"employee": emp_id,
+				"employee_name": name_map.get(emp_id) or emp_id,
+				"is_active": 1,
+				"capabilities": [],
+				"weekly_schedule": {},
+			}
+			for emp_id in emp_ids
+			if emp_id
 		}
-	return (fallback_profiles, True)
+		return (synthesized, True)
+
+	generalist_fallback = not has_any_configured_technician_capabilities(profiles)
+	return (profiles, generalist_fallback)
 
 
 def _serialize_weekly_schedule(raw_schedule: Any) -> dict[str, dict[str, Any]]:
+	parsed = parse_weekly_schedule(raw_schedule)
 	out: dict[str, dict[str, Any]] = {}
-	if not isinstance(raw_schedule, dict):
-		return out
 	for day in DAY_NAMES:
-		row = raw_schedule.get(day)
+		row = parsed.get(day)
 		if not isinstance(row, dict):
 			continue
+		is_working = bool(row.get("is_working", True))
 		out[day] = {
-			"day_of_week": day,
-			"is_working_day": 1 if cint(row.get("is_working_day", 1)) else 0,
-			"shift_start": _fmt_time(row.get("shift_start")),
-			"shift_end": _fmt_time(row.get("shift_end")),
-			"break_start": _fmt_time(row.get("break_start")),
-			"break_end": _fmt_time(row.get("break_end")),
+			"is_working": is_working,
+			"start_time": _fmt_time(row.get("start_time")) if is_working else None,
+			"end_time": _fmt_time(row.get("end_time")) if is_working else None,
+			"break_start": _fmt_time(row.get("break_start")) if is_working else None,
+			"break_end": _fmt_time(row.get("break_end")) if is_working else None,
 		}
 	return out
 
@@ -354,62 +340,36 @@ def get_rebalance_inputs(
 		"holiday_dates": holiday_dates,
 	}
 
-	# 1. Active Technician Skills
-	skills_out: list[dict[str, Any]] = []
-	if frappe.db.exists("DocType", "Technician Skill"):
+	# 1. Active Technician Shop Capabilities
+	capabilities_out: list[dict[str, Any]] = []
+	if frappe.db.exists("DocType", "Shop Capability"):
 		for row in frappe.get_all(
-			"Technician Skill",
-			filters={"is_active": 1},
-			fields=["name", "scarcity_weight", "description"],
+			"Shop Capability",
+			filters={"is_active": 1, "applies_to": ["in", ["Technician", "Both"]]},
+			fields=["name", "applies_to"],
 			order_by="name asc",
 			ignore_permissions=True,
 			limit_page_length=0,
 		):
-			skills_out.append(
+			capabilities_out.append(
 				{
 					"name": str(row["name"]),
-					"scarcity_weight": max(0.1, flt(row.get("scarcity_weight") or 1.0)),
-					"description": row.get("description") or "",
+					"applies_to": str(row.get("applies_to") or "Both"),
 				}
 			)
 
-	# 2. Active Technician Employees + Profiles
+	# 2. Active Shop Technician Employees (strictly whitelisted non-PII fields)
 	emp_ids = load_active_technician_employee_ids(settings=shop)
-	emp_name_map: dict[str, str] = {}
-	if emp_ids and frappe.db.exists("DocType", "Employee"):
-		for row in frappe.get_all(
-			"Employee",
-			filters={"name": ["in", emp_ids]},
-			fields=["name", "employee_name"],
-			ignore_permissions=True,
-			limit_page_length=0,
-		):
-			emp_name_map[str(row["name"])] = str(row.get("employee_name") or row["name"])
-
-	profiles, generalist_fallback = _resolve_rebalance_profiles(emp_ids, emp_name_map)
+	profiles, generalist_fallback = _resolve_rebalance_profiles(emp_ids)
 	technicians_out: list[dict[str, Any]] = []
 	for emp_id in sorted(profiles.keys()):
 		prof = profiles[emp_id]
-		skills_serialized = {
-			skill_name: {
-				"skill": skill_name,
-				"max_difficulty": cint(comp.get("max_difficulty") or 0),
-				"skill_role": str(comp.get("skill_role") or "Standard"),
-			}
-			for skill_name, comp in (prof.get("skills") or {}).items()
-		}
 		technicians_out.append(
 			{
 				"employee": emp_id,
-				"employee_name": prof.get("employee_name") or emp_name_map.get(emp_id) or emp_id,
-				"profile_name": prof.get("name"),
-				"is_active": cint(prof.get("is_active", 1)),
-				"assignment_tier": max(1, cint(prof.get("assignment_tier") or 1)),
-				"target_load_weight": max(0.01, flt(prof.get("target_load_weight") or 1.0)),
-				"daily_soft_cap_pct": (
-					flt(prof["daily_soft_cap_pct"]) if prof.get("daily_soft_cap_pct") not in (None, "") else None
-				),
-				"skills": skills_serialized,
+				"employee_name": prof.get("employee_name") or emp_id,
+				"is_active": 1,
+				"capabilities": list(prof.get("capabilities") or []),
 				"weekly_schedule": _serialize_weekly_schedule(prof.get("weekly_schedule")),
 			}
 		)
@@ -432,7 +392,7 @@ def get_rebalance_inputs(
 		"creation",
 		"modified",
 	]
-	for opt_col in ("assignment_locked", "assignment_mode", "assignment_reason", "is_comeback", "required_skills_json"):
+	for opt_col in ("assignment_locked", "assignment_mode", "assignment_reason", "is_comeback", "required_capabilities_json"):
 		if frappe.db.has_column("Schedule Entry", opt_col):
 			se_fields.append(opt_col)
 
@@ -464,7 +424,7 @@ def get_rebalance_inputs(
 		row: dict[str, Any],
 		sched_str: str,
 		comp_str: str | None,
-		reqs: list[list[Any]],
+		reqs: list[str],
 		frt_hours: float,
 	) -> dict[str, Any]:
 		return {
@@ -484,7 +444,7 @@ def get_rebalance_inputs(
 			"assignment_mode": (row.get("assignment_mode") or "Auto").strip() or "Auto",
 			"assignment_reason": row.get("assignment_reason") or "",
 			"is_comeback": cint(row.get("is_comeback") or 0),
-			"required_skills": reqs,
+			"required_capabilities": reqs,
 			"frt_hours": frt_hours,
 			"creation": _fmt_dt(row.get("creation")),
 			"modified": _fmt_dt(row.get("modified")),
@@ -510,14 +470,13 @@ def get_rebalance_inputs(
 			comp_str = derived_comp
 
 		overlaps_target = bool(sched_str and sched_str <= iso_date and (comp_str or sched_str) >= iso_date)
-		reqs: list[list[Any]] = []
+		reqs: list[str] = []
 		if overlaps_target:
 			target_day_rows.append(row)
-			reqs = (
-				[]
-				if generalist_fallback
-				else [[s, d] for s, d in get_required_skills_for_schedule_entry(row)]
-			)
+			if generalist_fallback:
+				reqs = []
+			else:
+				_bay_caps, reqs = split_capabilities_by_target(get_required_capabilities_for_schedule_entry(row))
 			ro_name = (row.get("repair_order") or "").strip()
 			if ro_name and ro_name not in target_ro_names:
 				target_ro_names.append(ro_name)
@@ -677,13 +636,13 @@ def get_rebalance_inputs(
 		"shop_hours": shop_hours,
 		"counts": {
 			"technicians": len(technicians_out),
-			"skills": len(skills_out),
+			"capabilities": len(capabilities_out),
 			"leaves": len(leaves_out),
 			"window_entries": len(window_entries_out),
 			"target_day_entries": len(target_day_rows),
 			"leave_conflicts": len(leave_conflicts),
 		},
-		"skills": skills_out,
+		"capabilities": capabilities_out,
 		"technicians": technicians_out,
 		"leaves": leaves_out,
 		"window_entries": window_entries_out,
@@ -777,7 +736,7 @@ def apply_rebalance_assignments(
 				SELECT `name`, `status`, `repair_order`, `entry_type`, `service_bay`,
 				       `assigned_technician`, `scheduled_date`, `scheduled_time`,
 				       `estimated_duration`, `completion_date`, `completion_time`,
-				       `booked_packages_json`, `assignment_locked`, `required_skills_json`
+				       `booked_packages_json`, `assignment_locked`, `required_capabilities_json`
 				FROM `tabSchedule Entry`
 				WHERE `name` = %s
 				LOCK IN SHARE MODE
@@ -838,7 +797,10 @@ def apply_rebalance_assignments(
 				continue
 
 			profile = profiles.get(to_tech)
-			reqs = [] if generalist_fallback else get_required_skills_for_schedule_entry(row)
+			if generalist_fallback:
+				reqs = []
+			else:
+				_bay_caps, reqs = split_capabilities_by_target(get_required_capabilities_for_schedule_entry(row))
 			if not profile or not is_technician_qualified(profile, reqs):
 				skipped.append({"schedule_entry": se_name, "to_tech": to_tech, "skip_reason": "unqualified"})
 				continue

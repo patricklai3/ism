@@ -71,7 +71,6 @@ class TestPartsManagement(ISMTestCase):
 
 		item = frappe.get_doc("Item", expected_code)
 		self.assertEqual(item.is_stock_item, 1)
-		self.assertEqual(item.is_vehicle_part, 1)
 		self.assertEqual(item.part_source, "OEM")
 		self.assertEqual(item.part_condition, "New")
 		self.assertEqual(item.oem_part_number, part_num)
@@ -80,10 +79,15 @@ class TestPartsManagement(ISMTestCase):
 		self.assertEqual(item.warranty_period, "12 Months / 20,000 km")
 
 	def test_bulk_import_parts(self):
-		"""Verify bulk TSV import parses lines and creates multiple items."""
+		"""Verify bulk TSV import parses 8-column delimited lines including OEM part number."""
 		p1 = f"{TEST_PREFIX}BLK1"
 		p2 = f"{TEST_PREFIX}BLK2"
-		raw_tsv = f"{p1}\tBulk Part 1\tOEM\tNew\t150.0\t90.0\t1\n{p2}\tBulk Part 2\tAFT\tUsed\t75.0\t40.0\t2"
+		oem1 = "1044341-00-D"
+		oem2 = "1044342-00-C"
+		raw_tsv = (
+			f"{p1}\tBulk Part 1\tOEM\tNew\t150.0\t90.0\t1\t{oem1}\n"
+			f"{p2}\tBulk Part 2\tAFT\tUsed\t75.0\t40.0\t2\t{oem2}"
+		)
 
 		res = bulk_import_parts(raw_tsv)
 		self.assertEqual(res["total_created"], 2)
@@ -96,11 +100,13 @@ class TestPartsManagement(ISMTestCase):
 		it1 = frappe.get_doc("Item", code1)
 		self.assertEqual(it1.part_source, "OEM")
 		self.assertEqual(it1.part_condition, "New")
+		self.assertEqual(it1.oem_part_number, oem1)
 		self.assertEqual(flt(it1.standard_rate), 150.0)
 
 		it2 = frappe.get_doc("Item", code2)
 		self.assertEqual(it2.part_source, "Aftermarket")
 		self.assertEqual(it2.part_condition, "Used")
+		self.assertEqual(it2.oem_part_number, oem2)
 		self.assertEqual(flt(it2.standard_rate), 75.0)
 
 	def test_get_component_alternates(self):
@@ -416,8 +422,11 @@ class TestPartsManagement(ISMTestCase):
 		self.assertIsNotNone(synced_item, "Part must be persisted when explicitly saving Service Package")
 		self.assertEqual(flt(synced_item.qty), 1.0)
 		self.assertEqual(flt(synced_item.rate), 220.0)
-		self.assertEqual(synced_item.part_source, "OEM")
-		self.assertEqual(synced_item.part_condition, "New")
+		item_meta = frappe.db.get_value(
+			"Item", part["item_code"], ["part_source", "part_condition"], as_dict=True
+		)
+		self.assertEqual(item_meta.part_source, "OEM")
+		self.assertEqual(item_meta.part_condition, "New")
 
 	def test_search_and_quick_create_service_package(self):
 		"""Verify searching and quick creating Service Packages with vehicle model support."""
@@ -540,14 +549,12 @@ class TestPartsManagement(ISMTestCase):
 		row1 = next((r for r in doc1.items if r.item_code == part["item_code"]), None)
 		self.assertIsNotNone(row1)
 		self.assertEqual(row1.slot_number, 2)
-		self.assertEqual(row1.component_slot, "Slot 2")
 
 		# Secondary package pkg2 must have slot_number = 0 (Unassigned)
 		doc2 = frappe.get_doc("Service Package", pkg2["name"])
 		row2 = next((r for r in doc2.items if r.item_code == part["item_code"]), None)
 		self.assertIsNotNone(row2)
 		self.assertEqual(row2.slot_number, 0)
-		self.assertEqual(row2.component_slot, "Unassigned")
 
 	def test_repair_order_sync_permanently_assigns_unassigned_part(self):
 		"""Verify that using an unassigned part in a Repair Order permanently assigns it in the Service Package."""
@@ -568,7 +575,6 @@ class TestPartsManagement(ISMTestCase):
 		# Verify initially unassigned
 		pkg_doc = frappe.get_doc("Service Package", pkg_name)
 		self.assertEqual(pkg_doc.items[0].slot_number, 0)
-		self.assertEqual(pkg_doc.items[0].component_slot, "Unassigned")
 
 		# Create Repair Order using this service and assign part to Slot 2
 		customer = self.create_test_customer()
@@ -606,7 +612,6 @@ class TestPartsManagement(ISMTestCase):
 		# Verify RO-level slot assignment does not mutate the underlying Service Package catalog template
 		pkg_doc.reload()
 		self.assertEqual(pkg_doc.items[0].slot_number, 0)
-		self.assertEqual(pkg_doc.items[0].component_slot, "Unassigned")
 		ro_parts = json.loads(ro.services[0].parts)
 		self.assertEqual(ro_parts[0]["component_slot"], "Slot 2")
 
@@ -816,7 +821,7 @@ class TestPartsManagement(ISMTestCase):
 		self.assertEqual(len(rfq.suppliers), 1)
 		self.assertEqual(rfq.suppliers[0].supplier, sup_b)
 		self.assertEqual(len(rfq.items), 1)
-		self.assertEqual(getattr(rfq, "repair_order", None), ro.name)
+		self.assertFalse(frappe.get_meta("Request for Quotation").has_field("repair_order"))
 
 		# Verify suppliers were linked into Item's supplier_items child table
 		p1_doc = frappe.get_doc("Item", p1["item_code"])
@@ -1286,7 +1291,6 @@ class TestPartsManagement(ISMTestCase):
 				"unit_rate": 180.0,
 				"valuation_rate": 110.0,
 				"qty": 3,
-				"revision": "B",
 				"oem_part_number": "1044621-00-B",
 			},
 			{
@@ -1323,7 +1327,6 @@ class TestPartsManagement(ISMTestCase):
 
 		self.assertEqual(it1.part_source, "OEM")
 		self.assertEqual(it1.part_condition, "Reconditioned")
-		self.assertEqual(it1.revision, "B")
 		self.assertEqual(flt(it1.standard_rate), 180.0)
 		self.assertEqual(it2.part_source, "Aftermarket")
 		self.assertEqual(flt(it2.valuation_rate), 55.0)
@@ -1675,10 +1678,8 @@ class TestPartsManagement(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Vehicle",
 			veh.name,
-			{
-				"vehicle_generation": None,
-				"recommended_manual_url": "https://service.tesla.com/docs/ModelX/Palladium/ServiceManual/en-us/",
-			},
+			"vehicle_generation",
+			None,
 			update_modified=False,
 		)
 		backfill_service_package_models()
@@ -1686,8 +1687,10 @@ class TestPartsManagement(ISMTestCase):
 		self.assertGreaterEqual(v_updated, 1)
 		veh.reload()
 		self.assertEqual(veh.vehicle_generation, "Model X Mar 2021 - May 2025")
+		from ism.utils.tesla.catalog import get_tesla_manual_url_for_vehicle
+
 		self.assertEqual(
-			veh.recommended_manual_url,
+			get_tesla_manual_url_for_vehicle(veh),
 			"https://service.tesla.com/docs/ModelX/ServiceManual/Palladium/en-us/",
 		)
 

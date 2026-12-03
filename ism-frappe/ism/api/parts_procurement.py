@@ -409,12 +409,10 @@ def _create_purchase_order(ro_name, company, supplier, items, target_wh, should_
 
 
 def _create_rfq(ro_name, company, rfq_suppliers, rfq_parts, target_wh, should_submit):
+	del ro_name
 	rfq = frappe.new_doc("Request for Quotation")
 	rfq.company = company
 	rfq.transaction_date = today()
-
-	if hasattr(rfq, "repair_order") or frappe.db.has_column("Request for Quotation", "repair_order"):
-		rfq.repair_order = ro_name
 
 	for sup in rfq_suppliers:
 		rfq.append("suppliers", {"supplier": sup})

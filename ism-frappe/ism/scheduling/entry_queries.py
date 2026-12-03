@@ -39,12 +39,7 @@ VEHICLE_CONFLICT_FIELDS: Tuple[str, ...] = (
 	"provisional_customer_name",
 	"provisional_phone",
 	"provisional_email",
-	"provisional_vehicle_info",
-	"provisional_vehicle_model",
-	"provisional_vehicle_year",
-	"provisional_vehicle_color",
-	"provisional_license_plate",
-	"provisional_vin_or_plate",
+	"provisional_vehicle_json",
 	"service_bay",
 	"assigned_technician",
 	"scheduled_date",
@@ -583,10 +578,14 @@ def extract_vehicle_identity(
 	elif repair_vehicle and _is_canonical_vin(_canonical_alnum(repair_vehicle)):
 		_record_vin_or_plate(repair_vehicle, force_kind="vin")
 
+	from ism.utils.provisional_vehicle import parse_provisional_vehicle
+
+	pv = parse_provisional_vehicle(entry)
+
 	_record_vin_or_plate(_get_entry_attr(entry, "vin"), force_kind="vin")
 	_record_vin_or_plate(_get_entry_attr(entry, "license_plate"), force_kind="plate")
-	_record_vin_or_plate(_get_entry_attr(entry, "provisional_license_plate"), force_kind="plate")
-	_record_vin_or_plate(_get_entry_attr(entry, "provisional_vin_or_plate"))
+	_record_vin_or_plate(pv.get("license_plate"), force_kind="plate")
+	_record_vin_or_plate(pv.get("vin_or_plate"))
 	_record_vin_or_plate(_get_entry_attr(entry, "vin_or_plate"))
 
 	prov_phone = _canonical_phone(
@@ -618,7 +617,7 @@ def extract_vehicle_identity(
 
 	raw_model = (
 		(veh_meta.get("model") if veh_meta else None)
-		or _get_entry_attr(entry, "provisional_vehicle_model")
+		or pv.get("model")
 		or _get_entry_attr(entry, "vehicle_model")
 	)
 	norm_model = _clean_text(raw_model)
@@ -626,7 +625,7 @@ def extract_vehicle_identity(
 
 	raw_color = (
 		(veh_meta.get("color") if veh_meta else None)
-		or _get_entry_attr(entry, "provisional_vehicle_color")
+		or pv.get("color")
 		or _get_entry_attr(entry, "vehicle_color")
 	)
 	norm_color = normalize_vehicle_color(raw_color)
@@ -634,11 +633,11 @@ def extract_vehicle_identity(
 
 	year_val = _clean_year(
 		(veh_meta.get("model_year") if veh_meta else None)
-		or _get_entry_attr(entry, "provisional_vehicle_year")
+		or pv.get("year")
 		or _get_entry_attr(entry, "vehicle_year")
 	)
 
-	raw_info_text = _clean_text(_get_entry_attr(entry, "provisional_vehicle_info"))
+	raw_info_text = _clean_text(pv.get("info"))
 	raw_info_key = raw_info_text.lower() if raw_info_text else None
 
 	has_owner = bool(strong_owners or fallback_owner)

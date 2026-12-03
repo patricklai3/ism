@@ -50,6 +50,7 @@ from ism.comms.contracts import SMSDispatchRequest, get_client_ip, mask_phone_e1
 from ism.comms.email_dispatch import dispatch_transactional_email
 from ism.comms.otp import (
 	consume_verified_otp_challenge,
+	release_consumed_otp_challenge,
 	request_sms_otp,
 	verify_sms_otp,
 )
@@ -916,6 +917,8 @@ def initiate_booking_otp(
 				http_status=phone_guard.http_status,
 			)
 
+	from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
 	shop_settings = get_shop_settings()
 	holiday_fn = build_holiday_checker(shop_settings.get("holiday_list"), iso_date)
 	veh_conflicts = find_conflicting_vehicle_entries(
@@ -923,12 +926,14 @@ def initiate_booking_otp(
 			"provisional_customer_name": normalized["customer_name"],
 			"provisional_phone": normalized["phone"],
 			"provisional_email": normalized["email"],
-			"provisional_vehicle_model": normalized["vehicle_model"],
-			"provisional_vehicle_year": normalized["vehicle_year"],
-			"provisional_vehicle_color": normalized["vehicle_color"],
-			"provisional_license_plate": normalized["license_plate"],
-			"provisional_vin_or_plate": normalized["vin_or_plate"],
-			"provisional_vehicle_info": normalized["provisional_vehicle_info"],
+			"provisional_vehicle_json": build_provisional_vehicle_json(
+				model=normalized["vehicle_model"],
+				year=normalized["vehicle_year"],
+				color=normalized["vehicle_color"],
+				license_plate=normalized["license_plate"],
+				vin_or_plate=normalized["vin_or_plate"],
+				info=normalized["provisional_vehicle_info"],
+			),
 		},
 		scheduled_date=iso_date,
 		scheduled_time=internal_start_time,
@@ -1195,7 +1200,9 @@ def verify_and_commit_booking(
 		if not verify_res.verified:
 			return _map_otp_verify_error(verify_res)
 
-	# Step 5: Atomic single-use OTP consume + provisional Schedule Entry commit inside savepoint.
+	# Step 5: Atomic single-use Redis OTP consume + provisional Schedule Entry commit inside savepoint.
+	consume_token = secrets.token_hex(12)
+	otp_consumed = False
 	frappe.db.savepoint(_COMMIT_SAVEPOINT_NAME)
 	try:
 		if not is_demo_bypass:
@@ -1203,10 +1210,12 @@ def verify_and_commit_booking(
 				clean_challenge_id,
 				expected_purpose=BOOKING_OTP_PURPOSE,
 				expected_phone=phone_e164,
+				consume_token=consume_token,
 			)
 			if not consume_res.verified:
 				_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
 				return _map_otp_consume_error(consume_res)
+			otp_consumed = True
 
 			phone_guard = check_phone_daily_limit_and_duplicate(
 				phone_e164=phone_e164,
@@ -1217,6 +1226,7 @@ def verify_and_commit_booking(
 			)
 			if not phone_guard.allowed:
 				_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
+				release_consumed_otp_challenge(clean_challenge_id, consume_token=consume_token)
 				return _error_result(
 					error_code=phone_guard.error_code or "RATE_LIMITED",
 					error=phone_guard.error or "Unable to schedule another appointment right now.",
@@ -1251,6 +1261,8 @@ def verify_and_commit_booking(
 		except frappe.ValidationError as exc:
 			_clear_thrown_messages(prior_len)
 			_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
+			if otp_consumed:
+				release_consumed_otp_challenge(clean_challenge_id, consume_token=consume_token)
 			reason_code = getattr(exc, "reason_code", None)
 			if reason_code == "vehicle_conflict":
 				return _error_result(
@@ -1281,6 +1293,8 @@ def verify_and_commit_booking(
 			)
 	except Exception:
 		_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
+		if otp_consumed:
+			release_consumed_otp_challenge(clean_challenge_id, consume_token=consume_token)
 		raise
 	else:
 		_release_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
@@ -1295,15 +1309,6 @@ def verify_and_commit_booking(
 	if not is_demo_bypass:
 		record_phone_daily_booking(phone_e164)
 
-	challenge_doc_name = (
-		None
-		if is_demo_bypass
-		else frappe.db.get_value(
-			"Portal OTP Challenge",
-			{"challenge_id": clean_challenge_id},
-			"name",
-		)
-	)
 	matched_customer = _find_unique_customer_by_phone(phone_e164)
 
 	session_info = issue_portal_session(
@@ -1312,7 +1317,6 @@ def verify_and_commit_booking(
 		customer=matched_customer,
 		phone_e164=phone_e164,
 		schedule_entry=booking_reference,
-		source_otp_challenge=challenge_doc_name,
 		client_ip=resolved_ip,
 		user_agent=resolved_ua,
 		set_response_cookie=set_response_cookie,

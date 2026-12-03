@@ -8,12 +8,8 @@ from frappe.utils import now_datetime
 
 from ism.board.contracts import (
 	ACTOR_TYPES,
-	AI_STATUSES,
 	IMMUTABLE_EVENT_FIELDS,
 	PAYLOAD_TYPES,
-	RESOLUTION_STATES,
-	TARGET_ROLES,
-	THREAD_TYPES,
 )
 
 
@@ -25,31 +21,19 @@ class ShopBoardEvent(Document):
 		if isinstance(self.idempotency_key, str):
 			self.idempotency_key = self.idempotency_key.strip() or None
 
-		if self.thread and (not self.thread_type or not self.repair_order):
-			thread_meta = frappe.db.get_value(
-				"Shop Board Thread",
-				self.thread,
-				["thread_type", "repair_order"],
-				as_dict=True,
-			)
-			if thread_meta:
-				if not self.thread_type:
-					self.thread_type = thread_meta.get("thread_type")
-				if not self.repair_order and thread_meta.get("repair_order"):
-					self.repair_order = thread_meta.get("repair_order")
-
 	def validate(self):
 		if isinstance(self.idempotency_key, str):
 			self.idempotency_key = self.idempotency_key.strip() or None
 
+		if not self.repair_order:
+			frappe.throw(
+				_("Repair Order is required for Shop Board Event."),
+				frappe.MandatoryError,
+			)
+
 		if not self.event_timestamp:
 			self.event_timestamp = now_datetime()
 
-		if self.thread_type and self.thread_type not in THREAD_TYPES:
-			frappe.throw(
-				_("Invalid thread_type: {0}").format(self.thread_type),
-				frappe.ValidationError,
-			)
 		if self.actor_type and self.actor_type not in ACTOR_TYPES:
 			frappe.throw(
 				_("Invalid actor_type: {0}").format(self.actor_type),
@@ -58,21 +42,6 @@ class ShopBoardEvent(Document):
 		if self.payload_type not in PAYLOAD_TYPES:
 			frappe.throw(
 				_("Invalid payload_type: {0}").format(self.payload_type),
-				frappe.ValidationError,
-			)
-		if self.target_role and self.target_role not in TARGET_ROLES:
-			frappe.throw(
-				_("Invalid target_role: {0}").format(self.target_role),
-				frappe.ValidationError,
-			)
-		if self.resolution_state and self.resolution_state not in RESOLUTION_STATES:
-			frappe.throw(
-				_("Invalid resolution_state: {0}").format(self.resolution_state),
-				frappe.ValidationError,
-			)
-		if self.ai_status and self.ai_status not in AI_STATUSES:
-			frappe.throw(
-				_("Invalid ai_status: {0}").format(self.ai_status),
 				frappe.ValidationError,
 			)
 

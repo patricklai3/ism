@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 from unittest.mock import patch
 
 import frappe
@@ -155,14 +154,6 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 						"board_event": "BE-2026-00009",
 						"reference_doctype": "Repair Order",
 						"reference_name": "RO-DEADLIFT",
-						"clearing_condition_type": "ro_has_supplement_or_service",
-						"clearing_condition_json": json.dumps(
-							{
-								"baseline_service_count": 1,
-								"description": "When supplement or service is added / sent for approval",
-							}
-						),
-						"auto_cleared": 0,
 						"creation": "2026-06-15 09:45:00",
 						"desk_url": "/app/shop-action-item/ACT-2026-00042",
 					}
@@ -227,6 +218,7 @@ class TestBoardPricingAndCockpit(ISMTestCase):
 		ro_row = next(r for r in view["ro_rows"] if r["name"] == "RO-DEADLIFT")
 		self.assertEqual(ro_row["board_status"], "NEEDS_ACTION")
 		self.assertEqual(ro_row["open_action_count"], 1)
+		self.assertEqual(ro_row["thread_id"], "RO:RO-DEADLIFT")
 		self.assertEqual(ro_row["board_url"], "/tech?ro=RO-DEADLIFT&view=board")
 
 		se1 = next(b for b in view["swimlane"]["bay_lanes"][0]["blocks"] if b["name"] == "SE-001")

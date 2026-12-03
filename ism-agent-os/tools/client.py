@@ -164,7 +164,8 @@ class IsmAgentClient:
 		duration_minutes: Optional[int] = None,
 		start_date: Optional[str] = None,
 		days_ahead: int = 3,
-		equipment_tags: Optional[list[str] | str] = None,
+		required_capabilities: list[str] | str | None = None,
+		equipment_tags: list[str] | str | None = None,
 		service_bay: Optional[str] = None,
 		technician: Optional[str] = None,
 		include_resources: bool = False,
@@ -175,6 +176,7 @@ class IsmAgentClient:
 		target_date: Optional[str] = None,
 	) -> dict[str, Any]:
 		"""Query dual-resource capacity for available bay and tech slots (dates: ISO YYYY-MM-DD, times: 24h HH:MM[:SS])."""
+		caps = required_capabilities if required_capabilities is not None else equipment_tags
 		return self._call_agent(
 			"find_available_slots",
 			include_summary=include_summary,
@@ -183,6 +185,7 @@ class IsmAgentClient:
 			start_date=start_date,
 			target_date=target_date,
 			days_ahead=days_ahead,
+			required_capabilities=caps,
 			equipment_tags=equipment_tags,
 			service_bay=service_bay,
 			technician=technician,
@@ -208,7 +211,8 @@ class IsmAgentClient:
 		start_date: Optional[str] = None,
 		days_ahead: int = 3,
 		duration_minutes: Optional[int] = None,
-		equipment_tags: Optional[list[str] | str] = None,
+		required_capabilities: list[str] | str | None = None,
+		equipment_tags: list[str] | str | None = None,
 		service_bay: Optional[str] = None,
 		technician: Optional[str] = None,
 		max_slots: Optional[int] = None,
@@ -222,6 +226,7 @@ class IsmAgentClient:
 		target_date: Optional[str] = None,
 	) -> dict[str, Any]:
 		"""Create a Draft Estimate Repair Order and return candidate booking slots in one call (dates: ISO YYYY-MM-DD, times: 24h HH:MM[:SS])."""
+		caps = required_capabilities if required_capabilities is not None else equipment_tags
 		return self._call_agent(
 			"intake_and_find_slots",
 			include_summary=include_summary,
@@ -243,6 +248,7 @@ class IsmAgentClient:
 			target_date=target_date,
 			days_ahead=days_ahead,
 			duration_minutes=duration_minutes,
+			required_capabilities=caps,
 			equipment_tags=equipment_tags,
 			service_bay=service_bay,
 			technician=technician,
@@ -261,6 +267,7 @@ class IsmAgentClient:
 		service_bay: Optional[str] = None,
 		technician: Optional[str] = None,
 		notes: Optional[str] = None,
+		learn_capabilities: bool = False,
 		include_summary: bool = False,
 	) -> dict[str, Any]:
 		"""Reschedule an existing Schedule Entry with bay and technician checks (dates: ISO YYYY-MM-DD, times: 24h HH:MM[:SS])."""
@@ -274,6 +281,7 @@ class IsmAgentClient:
 			service_bay=service_bay,
 			technician=technician,
 			notes=notes,
+			learn_capabilities=True if learn_capabilities else None,
 		)
 
 	def update_appointment_status(
@@ -342,6 +350,7 @@ class IsmAgentClient:
 		estimated_duration: Optional[int] = None,
 		provisional_customer_name: Optional[str] = None,
 		provisional_vehicle_info: Optional[str] = None,
+		learn_capabilities: bool = False,
 		include_summary: bool = False,
 	) -> dict[str, Any]:
 		"""Allocate a linked or provisional Schedule Entry and push realtime calendar update (dates: ISO YYYY-MM-DD, times: 24h HH:MM[:SS])."""
@@ -358,6 +367,23 @@ class IsmAgentClient:
 			estimated_duration=estimated_duration,
 			provisional_customer_name=provisional_customer_name,
 			provisional_vehicle_info=provisional_vehicle_info,
+			learn_capabilities=True if learn_capabilities else None,
+		)
+
+	def record_capability(
+		self,
+		resource_type: str,
+		resource_name: str,
+		capability: str,
+		include_summary: bool = False,
+	) -> dict[str, Any]:
+		"""Record a binary Shop Capability on a Service Bay or Shop Technician Employee."""
+		return self._call_agent(
+			"record_capability",
+			include_summary=include_summary,
+			resource_type=resource_type,
+			resource_name=resource_name,
+			capability=capability,
 		)
 
 	def send_quote_for_approval(

@@ -1632,13 +1632,9 @@ function mergeBoardEvents(incoming, { prepend = false } = {}) {
 		if (!prev) {
 			changed = true;
 		} else if (
-			prev.resolution_state !== merged.resolution_state ||
-			prev.ai_status !== merged.ai_status ||
-			prev.ai_error !== merged.ai_error ||
-			prev.transcript !== merged.transcript ||
-			JSON.stringify(prev.card_schema ?? null) !== JSON.stringify(merged.card_schema ?? null) ||
-			JSON.stringify(prev.resolution_payload ?? null) !==
-				JSON.stringify(merged.resolution_payload ?? null)
+			prev.body_text !== merged.body_text ||
+			JSON.stringify(prev.media_attachments ?? null) !==
+				JSON.stringify(merged.media_attachments ?? null)
 		) {
 			changed = true;
 		}
@@ -2074,13 +2070,22 @@ function init() {
 		sitename: boot.sitename,
 		socketioPort: boot.socketio_port,
 		onBoardEvent: (payload) => {
-			if (state.activeView === "BOARD" && payload.thread === state.boardThreadKey) {
+			const evtKey =
+				payload.thread ||
+				payload.thread_id ||
+				payload.thread_key ||
+				(payload.repair_order ? `RO:${payload.repair_order}` : null);
+			if (state.activeView === "BOARD" && evtKey === state.boardThreadKey) {
 				syncBoardDelta();
 			}
 			refreshJobsQueue({ silent: true });
 		},
 		onProjection: (payload) => {
-			if (state.activeView === "BOARD" && payload.thread_key === state.boardThreadKey) {
+			const projKey =
+				payload.thread_key ||
+				payload.thread_id ||
+				(payload.repair_order ? `RO:${payload.repair_order}` : null);
+			if (state.activeView === "BOARD" && projKey === state.boardThreadKey) {
 				state.boardThread = { ...(state.boardThread || {}), ...payload };
 				renderLayer3Header();
 			}

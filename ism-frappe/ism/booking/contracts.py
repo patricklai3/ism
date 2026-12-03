@@ -8,6 +8,7 @@ import frappe
 from frappe.utils import cint
 
 from ism.utils.demo_mode import is_demo_mode
+from ism.utils.site_config import get_conf_bool, get_conf_int
 
 BOOKING_ROUTE: str = "/book"
 PORTAL_ROUTE: str = "/portal"
@@ -156,14 +157,13 @@ def _clamp_int(raw: Any, *, default: int, minimum: int, maximum: int) -> int:
 
 
 def get_booking_settings(settings: Any = None) -> BookingConfigSnapshot:
-	"""Read sb_self_serve_booking fields from ISM Settings with safe bounds."""
+	"""Read sb_self_serve_booking fields from ISM Settings + anti-abuse limits from ``frappe.conf``."""
 	cfg = settings if settings is not None else frappe.get_single("ISM Settings")
 
 	title = str(cfg.get("self_serve_booking_title") or "").strip() or DEFAULT_BOOKING_TITLE
 	intro = str(cfg.get("self_serve_booking_intro") or "").strip() or DEFAULT_BOOKING_INTRO
 
-	raw_honeypot = cfg.get("self_serve_honeypot_enabled")
-	honeypot_enabled = True if raw_honeypot is None else bool(cint(raw_honeypot))
+	honeypot_enabled = get_conf_bool("self_serve_honeypot_enabled", True, settings=settings)
 
 	return BookingConfigSnapshot(
 		enable_self_serve_booking=bool(cint(cfg.get("enable_self_serve_booking") or 0)),
@@ -176,17 +176,21 @@ def get_booking_settings(settings: Any = None) -> BookingConfigSnapshot:
 			maximum=10,
 		),
 		require_email=bool(cint(cfg.get("self_serve_require_email") or 0)),
-		ip_rate_limit_per_hour=_clamp_int(
-			cfg.get("self_serve_booking_ip_rate_limit_per_hour"),
-			default=DEFAULT_IP_RATE_LIMIT_PER_HOUR,
-			minimum=1,
-			maximum=500,
+		ip_rate_limit_per_hour=get_conf_int(
+			"self_serve_booking_ip_rate_limit_per_hour",
+			DEFAULT_IP_RATE_LIMIT_PER_HOUR,
+			min_value=1,
+			max_value=500,
+			clamp=True,
+			settings=settings,
 		),
-		phone_rate_limit_per_day=_clamp_int(
-			cfg.get("self_serve_booking_phone_rate_limit_per_day"),
-			default=DEFAULT_PHONE_RATE_LIMIT_PER_DAY,
-			minimum=1,
-			maximum=20,
+		phone_rate_limit_per_day=get_conf_int(
+			"self_serve_booking_phone_rate_limit_per_day",
+			DEFAULT_PHONE_RATE_LIMIT_PER_DAY,
+			min_value=1,
+			max_value=20,
+			clamp=True,
+			settings=settings,
 		),
 		honeypot_enabled=honeypot_enabled,
 		max_concurrent_bookings_per_phone=_clamp_int(

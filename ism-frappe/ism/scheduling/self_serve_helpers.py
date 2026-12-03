@@ -34,11 +34,13 @@ from ism.scheduling.shifts import (
 	is_interval_within_shift,
 )
 from ism.scheduling.skills import (
+	get_required_capabilities_for_schedule_entry,
 	get_required_skills_for_packages,
 	get_required_skills_for_schedule_entry,
 	is_technician_qualified,
 	load_active_technician_profiles,
-	normalize_skill_requirements,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -80,22 +82,23 @@ def get_required_tags_for_entry(schedule_entry: Any) -> list[str]:
 	return []
 
 
-def get_required_skills_for_entry(schedule_entry: Any) -> list[tuple[str, int]]:
-	"""Derive required (skill, difficulty) pairs from required_skills_json, booked_packages_json, RO, or entry_type."""
+def get_required_skills_for_entry(schedule_entry: Any) -> list[str]:
+	"""Derive technician-applicable required capabilities from required_capabilities_json, booked_packages_json, RO, or entry_type."""
 	if isinstance(schedule_entry, str):
 		se_name = schedule_entry.strip()
 		if not se_name or not frappe.db.exists("Schedule Entry", se_name):
 			return []
 		fields = ["name", "entry_type", "repair_order", "booked_packages_json"]
-		if frappe.db.has_column("Schedule Entry", "required_skills_json"):
-			fields.append("required_skills_json")
+		if frappe.db.has_column("Schedule Entry", "required_capabilities_json"):
+			fields.append("required_capabilities_json")
 		schedule_entry = frappe.db.get_value("Schedule Entry", se_name, fields, as_dict=True) or {}
 
-	raw_snapshot = _get_entry_field(schedule_entry, "required_skills_json")
+	raw_snapshot = _get_entry_field(schedule_entry, "required_capabilities_json")
 	if raw_snapshot:
-		parsed_snapshot = normalize_skill_requirements(raw_snapshot)
+		parsed_snapshot = parse_capabilities(raw_snapshot)
 		if parsed_snapshot:
-			return parsed_snapshot
+			_bay_caps, tech_caps = split_capabilities_by_target(parsed_snapshot)
+			return tech_caps
 
 	raw_json = _get_entry_field(schedule_entry, "booked_packages_json")
 	pkg_ids: list[str] = []
@@ -121,6 +124,11 @@ def get_required_skills_for_entry(schedule_entry: Any) -> list[tuple[str, int]]:
 		return get_required_skills_for_packages(list(dict.fromkeys(pkg_ids)))
 
 	return get_required_skills_for_schedule_entry(schedule_entry)
+
+
+def get_required_capabilities_for_entry(schedule_entry: Any) -> list[str]:
+	"""Derive full unified required capabilities (bay + technician) for a Schedule Entry."""
+	return get_required_capabilities_for_schedule_entry(schedule_entry)
 
 
 def get_self_serve_policy() -> dict[str, Any]:
@@ -252,10 +260,14 @@ def _validate_target_slot(
 	return iso_date, internal_start_time, holiday_fn
 
 
-def _serialize_required_skills(reqs: Sequence[tuple[str, int]]) -> str | None:
-	if not reqs:
+def _serialize_required_capabilities(reqs: Sequence[str]) -> str | None:
+	caps = parse_capabilities(reqs)
+	if not caps:
 		return None
-	return json.dumps([[skill, int(diff)] for skill, diff in reqs])
+	return json.dumps(caps)
+
+
+_serialize_required_skills = _serialize_required_capabilities
 
 
 def _is_specific_tech_available_under_lock(
@@ -263,13 +275,13 @@ def _is_specific_tech_available_under_lock(
 	span: dict[str, Any],
 	*,
 	settings: dict[str, Any],
-	required_skills: Sequence[tuple[str, int]],
+	required_skills: Sequence[str],
 	current_blocking: Sequence[dict[str, Any]],
 	active_techs: Sequence[str],
 	enable_tech: bool,
 	holiday_fn: Callable[[str | date | datetime], bool] | None = None,
 ) -> bool:
-	"""Return True iff emp_id is active, skill-qualified, on-shift after AM/PM leave, and overlap-free."""
+	"""Return True iff emp_id is active, capability-qualified, on-shift after AM/PM leave, and overlap-free."""
 	if enable_tech and emp_id not in active_techs:
 		return False
 	emp_status = frappe.db.get_value("Employee", emp_id, "status")

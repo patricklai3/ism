@@ -29,7 +29,7 @@ from ism.comms.contracts import DEFAULT_PORTAL_COOKIE_NAME
 from ism.comms.otp import clear_comms_rate_limits, get_last_mock_otp
 from ism.comms.providers import clear_mock_sms_outbox, get_mock_sms_outbox
 from ism.comms.sessions import issue_portal_session
-from ism.payments.contracts import INTENT_MANUAL_DEPOSIT, SQUARE_CURRENCY, SQUARE_ENV_MOCK
+from ism.payments.contracts import INTENT_MANUAL_DEPOSIT, SQUARE_ENV_MOCK
 from ism.payments.deposit_requests import create_deposit_request
 from ism.payments.square_client import MockSquareClient
 from ism.portal.auth import clear_portal_auth_rate_limits
@@ -62,23 +62,12 @@ class TestCrossTrackSeams(ISMTestCase):
 		"customer_arrival_offset_minutes",
 		"sms_gateway_provider",
 		"sms_enforce_opt_out",
-		"portal_session_signing_secret",
-		"portal_session_cookie_name",
-		"portal_session_cookie_samesite",
-		"portal_session_secure_cookie",
 		"square_environment",
-		"square_currency",
 		"square_application_id",
 		"square_location_id",
-		"board_ai_provider",
-		"board_ai_model",
-		"board_ai_auto_process",
 		"self_serve_horizon_days",
 		"self_serve_min_lead_time_minutes",
 		"self_serve_max_packages_per_booking",
-		"self_serve_booking_ip_rate_limit_per_hour",
-		"self_serve_booking_phone_rate_limit_per_day",
-		"self_serve_honeypot_enabled",
 	)
 
 	def setUp(self) -> None:
@@ -102,22 +91,12 @@ class TestCrossTrackSeams(ISMTestCase):
 				"customer_arrival_offset_minutes": 15,
 				"sms_gateway_provider": "Mock (Deterministic Test)",
 				"sms_enforce_opt_out": 1,
-				"portal_session_signing_secret": "cross-track-seams-test-secret-key-0123456789abcdef",
-				"portal_session_cookie_name": DEFAULT_PORTAL_COOKIE_NAME,
-				"portal_session_cookie_samesite": "Lax",
-				"portal_session_secure_cookie": 1,
 				"square_environment": SQUARE_ENV_MOCK,
-				"square_currency": SQUARE_CURRENCY,
 				"square_application_id": "sq0idp-mock-cross-track",
 				"square_location_id": "LMOCK00000001",
-				"board_ai_provider": "Mock (Deterministic Test)",
-				"board_ai_auto_process": 0,
 				"self_serve_horizon_days": 30,
 				"self_serve_min_lead_time_minutes": 0,
 				"self_serve_max_packages_per_booking": 5,
-				"self_serve_booking_ip_rate_limit_per_hour": 50,
-				"self_serve_booking_phone_rate_limit_per_day": 10,
-				"self_serve_honeypot_enabled": 1,
 			}
 		)
 		ensure_square_bank_account_and_mop()
@@ -258,7 +237,7 @@ class TestCrossTrackSeams(ISMTestCase):
 			self.track("Shop Board Event", ev_name)
 
 	def test_seam1_ism_settings_sections_and_seed_idempotency(self) -> None:
-		"""Verify ISM Settings schema has the canonical 14 sections and seed setup is idempotent."""
+		"""Verify ISM Settings schema has the canonical 12 sections and seed setup is idempotent."""
 		settings_path = (
 			Path(frappe.get_app_path("ism"))
 			/ "ism"
@@ -272,7 +251,6 @@ class TestCrossTrackSeams(ISMTestCase):
 		expected_sections = [
 			"sb_approval_settings",
 			"sb_sms_settings",
-			"sb_otp_and_sessions",
 			"sb_scheduling",
 			"sb_capacity",
 			"sb_estimation",
@@ -281,27 +259,24 @@ class TestCrossTrackSeams(ISMTestCase):
 			"sb_customer_scheduling_policy",
 			"sb_self_serve_booking",
 			"sb_media_storage",
-			"sb_board_ai",
 			"sb_customer_portal",
 			"sb_inventory_dimensions",
 		]
 
 		self.assertEqual(len(fieldnames), len(set(fieldnames)))
 		self.assertEqual(sections, expected_sections)
-		self.assertEqual(len(sections), 14)
+		self.assertEqual(len(sections), 12)
 
 		self._save_settings(
 			{
 				"enable_self_serve_booking": 0,
 				"customer_arrival_offset_minutes": 0,
-				"board_ai_model": "gemini-3.8-flash",
 			}
 		)
 		setup_default_ism_settings()
 		reloaded = frappe.get_single("ISM Settings")
 		self.assertEqual(int(reloaded.enable_self_serve_booking), 0)
 		self.assertEqual(int(reloaded.customer_arrival_offset_minutes), 0)
-		self.assertEqual(reloaded.board_ai_model, "gemini-3.8-flash")
 
 	def test_seam2_p1_sms_bus_audit_and_opt_out(self) -> None:
 		phone_ok = "+14165550901"
@@ -568,7 +543,7 @@ class TestCrossTrackSeams(ISMTestCase):
 
 		frappe.set_user("Administrator")
 		self.track("Schedule Entry", se_name)
-		for dt in ("Customer Portal Session", "Portal OTP Challenge", "SMS Audit Log"):
+		for dt in ("Customer Portal Session", "SMS Audit Log"):
 			for n in frappe.get_all(dt, filters={"phone_e164": phone}, pluck="name"):
 				self.track(dt, n)
 
@@ -591,12 +566,12 @@ class TestCrossTrackSeams(ISMTestCase):
 				"name",
 			)
 		)
-		self.assertFalse(frappe.db.exists("Shop Board Thread", "SHOP:INTAKE"))
+		self.assertFalse(frappe.db.table_exists("Shop Board Thread"))
 
 		# 2. P4 quote approval + PIN submit + repeat PIN opt-out -> Shop Action Items in /cockpit,
 		# ZERO routine STATE_MUTATION events on RO:<id> and ZERO items in /board Action Feed
 		ro, customer, _ = self._create_ro(phone="+14165550905", email="seam5pin@example.test")
-		tkey = ensure_thread_for_ro(ro.name)
+		ensure_thread_for_ro(ro.name)
 		svc_name = ro.services[0].name
 
 		cm = self._attach_portal_request()
@@ -621,14 +596,14 @@ class TestCrossTrackSeams(ISMTestCase):
 		)
 		portal_api.submit_pin_to_drive(repair_order=ro.name, pin="1357")
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
 		# Repeat PIN opt-out edits the existing open Shop Action Item -> still ZERO board events
 		portal_api.opt_out_pin_to_drive(repair_order=ro.name)
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
@@ -644,7 +619,7 @@ class TestCrossTrackSeams(ISMTestCase):
 
 		pin_sai = next(r for r in ro_sais if "pin" in (r["dedup_key"] or "").lower())
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "payload_type": "STATE_MUTATION"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "payload_type": "STATE_MUTATION"}),
 			0,
 		)
 
@@ -652,7 +627,7 @@ class TestCrossTrackSeams(ISMTestCase):
 		pin_doc = frappe.get_doc("Shop Action Item", pin_sai["name"])
 		pin_doc.save(ignore_permissions=True)
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 
@@ -661,7 +636,7 @@ class TestCrossTrackSeams(ISMTestCase):
 		self.assertFalse(hasattr(board_api, "list_board_action_feed"))
 		self.assertFalse(hasattr(board_api, "sync_cockpit_action"))
 		self.assertEqual(
-			frappe.db.count("Shop Board Event", {"thread": tkey, "actor_type": "SYSTEM"}),
+			frappe.db.count("Shop Board Event", {"repair_order": ro.name, "actor_type": "SYSTEM"}),
 			0,
 		)
 

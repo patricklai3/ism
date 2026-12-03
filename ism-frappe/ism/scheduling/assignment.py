@@ -1,10 +1,10 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Hard-invariant technician assignment picker, RO lock trigger, and multi-service RO splitter.
+"""Hard-invariant binary capability technician assignment picker, RO lock trigger, and multi-service RO splitter.
 
-Rolling fairness ledgers, multi-objective scoring, and schedule rebalancing live in
-`ism-agent-os` (`tools/technician_assignment.py`), connected via `ism.api.agent_assignment`.
+Rolling fairness ledgers and schedule rebalancing live in `ism-agent-os`
+(`tools/technician_assignment.py`), connected via `ism.api.agent_assignment`.
 """
 
 from __future__ import annotations
@@ -12,12 +12,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from itertools import combinations
-from typing import Any, Optional, Union
+from typing import Any
 
 import frappe
 from frappe.utils import cint, flt, getdate
 
-from ism.ism.doctype.schedule_entry.schedule_entry import sync_repair_order_schedule_entries
 from ism.scheduling.capacity import INACTIVE_WORK_STATUSES, NON_BLOCKING_ENTRY_STATUSES
 from ism.scheduling.entry_queries import (
 	build_holiday_checker,
@@ -39,8 +38,8 @@ from ism.scheduling.skills import (
 	load_active_technician_employee_ids,
 	load_active_technician_profiles,
 	load_package_skills_map,
-	normalize_skill_requirements,
-	worst_skill_role,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -63,8 +62,9 @@ LOCK_RO_STATUSES: tuple[str, ...] = (
 LOCK_RO_APPROVAL_STATUSES: tuple[str, ...] = ("Approved", "Partially Approved")
 
 
-def acquire_canonical_rebalance_locks(target_date: str, settings: dict[str, Any]) -> None:
+def acquire_canonical_rebalance_locks(target_date: str, settings: dict[str, Any] | None = None) -> None:
 	"""Acquire ISM canonical lock order: Schedule Entry -> Service Bay -> Employee (ORDER BY name ASC)."""
+	del settings
 	frappe.db.sql(
 		"""
 		SELECT `name`
@@ -89,14 +89,13 @@ def acquire_canonical_rebalance_locks(target_date: str, settings: dict[str, Any]
 			.run()
 		)
 
-	if frappe.db.exists("DocType", "Employee"):
-		designation = (settings.get("technician_designation") or "Technician").strip()
+	if frappe.db.exists("DocType", "Employee") and frappe.db.has_column("Employee", "is_shop_technician"):
 		emp = frappe.qb.DocType("Employee")
 		(
 			frappe.qb.from_(emp)
 			.select(emp.name)
-			.where(emp.designation == designation)
 			.where(emp.status == "Active")
+			.where(emp.is_shop_technician == 1)
 			.orderby(emp.name)
 			.for_update()
 			.run()
@@ -110,7 +109,7 @@ def sync_entry_assignment_to_related(
 	service_bay: str | None,
 	scheduled_date: str,
 ) -> None:
-	"""Sync reassigned technician to linked Repair Order Service rows, RO schedule table, board thread, and realtime."""
+	"""Sync reassigned technician to linked Repair Order Service rows and realtime."""
 	if ro_name:
 		if (
 			frappe.db.exists("DocType", "Repair Order Service")
@@ -123,21 +122,6 @@ def sync_entry_assignment_to_related(
 				new_tech,
 				update_modified=False,
 			)
-		sync_repair_order_schedule_entries(ro_name)
-
-		if (
-			frappe.db.exists("DocType", "Shop Board Thread")
-			and frappe.db.has_column("Shop Board Thread", "assigned_technician")
-		):
-			thread_name = frappe.db.get_value("Shop Board Thread", {"repair_order": ro_name}, "name")
-			if thread_name:
-				frappe.db.set_value(
-					"Shop Board Thread",
-					thread_name,
-					"assigned_technician",
-					new_tech,
-					update_modified=False,
-				)
 
 	try:
 		# Broadcast calendar refresh to all connected /cockpit & Calendar sessions
@@ -151,6 +135,7 @@ def sync_entry_assignment_to_related(
 
 def on_repair_order_lock_assignments(doc: Any, method: str | None = None) -> None:
 	"""Lock non-cancelled linked Schedule Entry rows when RO checks in, authorizes, or is picked up."""
+	del method
 	if not doc or not getattr(doc, "name", None):
 		return
 	if not frappe.db.has_column("Schedule Entry", "assignment_locked"):
@@ -192,10 +177,10 @@ def on_repair_order_lock_assignments(doc: Any, method: str | None = None) -> Non
 
 def _resolve_sticky_candidates(
 	*,
-	repair_order: Optional[str],
+	repair_order: str | None,
 	is_comeback: bool,
-	original_technician: Optional[str],
-	exclude_entry: Optional[str],
+	original_technician: str | None,
+	exclude_entry: str | None,
 ) -> list[tuple[str, str, str]]:
 	"""Return ordered sticky continuity candidates as [(sticky_type, label, employee_id), ...].
 
@@ -207,7 +192,7 @@ def _resolve_sticky_candidates(
 	candidates: list[tuple[str, str, str]] = []
 	seen_techs: set[str] = set()
 
-	def _add(sticky_type: str, label: str, emp_id: Optional[str]) -> None:
+	def _add(sticky_type: str, label: str, emp_id: str | None) -> None:
 		clean = (emp_id or "").strip()
 		if clean and clean not in seen_techs:
 			seen_techs.add(clean)
@@ -304,9 +289,9 @@ def _resolve_sticky_candidates(
 
 def _extract_ro_service_items(
 	repair_order: Any,
-	selected_service_names: Optional[Sequence[str]] = None,
+	selected_service_names: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-	"""Load non-declined Repair Order Service rows with resolved per-service required skills."""
+	"""Load non-declined Repair Order Service rows with resolved per-service required technician capabilities."""
 	if not repair_order:
 		return []
 
@@ -321,10 +306,8 @@ def _extract_ro_service_items(
 		if not ro_name or not frappe.db.exists("DocType", "Repair Order Service"):
 			return []
 		fields = ["name", "service_package", "service_title", "status", "labor_hours"]
-		if frappe.db.has_column("Repair Order Service", "required_skill"):
-			fields.append("required_skill")
-		if frappe.db.has_column("Repair Order Service", "difficulty_level"):
-			fields.append("difficulty_level")
+		if frappe.db.has_column("Repair Order Service", "required_capabilities_json"):
+			fields.append("required_capabilities_json")
 		raw_rows = frappe.get_all(
 			"Repair Order Service",
 			filters={"parent": ro_name, "parenttype": "Repair Order"},
@@ -349,8 +332,7 @@ def _extract_ro_service_items(
 					"service_title": getattr(r, "service_title", None),
 					"status": getattr(r, "status", None),
 					"labor_hours": getattr(r, "labor_hours", None),
-					"required_skill": getattr(r, "required_skill", None),
-					"difficulty_level": getattr(r, "difficulty_level", None),
+					"required_capabilities_json": getattr(r, "required_capabilities_json", None),
 				})
 
 	filtered = [
@@ -365,15 +347,15 @@ def _extract_ro_service_items(
 	pkg_names = [
 		str(row["service_package"]).strip()
 		for row in filtered
-		if not (row.get("required_skill") or "").strip() and row.get("service_package")
+		if not parse_capabilities(row.get("required_capabilities_json")) and row.get("service_package")
 	]
 	pkg_map = load_package_skills_map(pkg_names) if pkg_names else {}
 
 	items: list[dict[str, Any]] = []
 	for idx, row in enumerate(filtered):
-		req_skill = (row.get("required_skill") or "").strip()
-		if req_skill:
-			row_reqs = normalize_skill_requirements([(req_skill, row.get("difficulty_level") or 1)])
+		row_all_caps = parse_capabilities(row.get("required_capabilities_json"))
+		if row_all_caps:
+			_bay_caps, row_reqs = split_capabilities_by_target(row_all_caps)
 		elif row.get("service_package"):
 			row_reqs = list(pkg_map.get(str(row["service_package"]).strip(), ()))
 		else:
@@ -387,7 +369,7 @@ def _extract_ro_service_items(
 			"name": str(row.get("name") or f"row_{idx}"),
 			"service_package": row.get("service_package"),
 			"service_title": row.get("service_title") or row.get("service_package") or "",
-			"required_skills": row_reqs,
+			"required_capabilities": row_reqs,
 			"estimated_minutes": est_mins,
 		})
 	return items
@@ -395,9 +377,9 @@ def _extract_ro_service_items(
 
 def plan_multi_service_split(
 	repair_order: str,
-	selected_service_names: Optional[Sequence[str]] = None,
+	selected_service_names: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-	"""Partition RO services into minimal skill-compatible groups (each satisfiable by >= 1 active tech)."""
+	"""Partition RO services into minimal capability-compatible groups (each satisfiable by >= 1 active tech)."""
 	items = _extract_ro_service_items(repair_order, selected_service_names=selected_service_names)
 	if not items:
 		return []
@@ -407,26 +389,26 @@ def plan_multi_service_split(
 	profiles = load_active_technician_profiles(active_emp_ids)
 	emp_ids = sorted(profiles.keys())
 
-	def _qualified_for(reqs: Sequence[tuple[str, int]]) -> list[str]:
+	def _qualified_for(reqs: Sequence[str]) -> list[str]:
 		return [e for e in emp_ids if is_technician_qualified(profiles[e], reqs)]
 
 	def _build_group(group_items: list[dict[str, Any]], group_index: int) -> dict[str, Any]:
 		ordered = sorted(group_items, key=lambda x: x["idx"])
-		combined: list[tuple[str, int]] = []
+		combined: list[str] = []
 		for it in ordered:
-			combined.extend(it["required_skills"])
-		union_reqs = normalize_skill_requirements(combined)
+			combined.extend(it["required_capabilities"])
+		union_reqs = parse_capabilities(combined)
 		qual = _qualified_for(union_reqs)
 		return {
 			"group_index": group_index,
 			"service_names": [it["name"] for it in ordered],
-			"required_skills": union_reqs,
+			"required_capabilities": union_reqs,
 			"estimated_minutes": sum(int(it["estimated_minutes"]) for it in ordered),
 			"qualified_technicians": qual,
 			"assignable": bool(qual),
 		}
 
-	all_reqs = normalize_skill_requirements([pair for it in items for pair in it["required_skills"]])
+	all_reqs = parse_capabilities([cap for it in items for cap in it["required_capabilities"]])
 	if _qualified_for(all_reqs):
 		return [_build_group(items, 1)]
 
@@ -434,7 +416,7 @@ def plan_multi_service_split(
 	unassignable_items: list[dict[str, Any]] = []
 	item_qual: dict[int, set[str]] = {}
 	for it in items:
-		qual = set(_qualified_for(it["required_skills"]))
+		qual = set(_qualified_for(it["required_capabilities"]))
 		if qual:
 			assignable_items.append(it)
 			item_qual[it["idx"]] = qual
@@ -453,7 +435,7 @@ def plan_multi_service_split(
 			if covered:
 				tech_cover[e] = covered
 
-		best_pair: Optional[tuple[str, str]] = None
+		best_pair: tuple[str, str] | None = None
 		for t1, t2 in combinations(sorted(tech_cover.keys()), 2):
 			if (tech_cover[t1] | tech_cover[t2]) == assignable_indices:
 				best_pair = (t1, t2)
@@ -472,7 +454,7 @@ def plan_multi_service_split(
 			while uncovered:
 				best_tech = max(
 					sorted(tech_cover.keys()),
-					key=lambda e: (len(tech_cover[e] & uncovered), -profiles[e]["assignment_tier"]),
+					key=lambda e: (len(tech_cover[e] & uncovered), -len(profiles[e].get("capabilities") or ())),
 				)
 				chunk = sorted(tech_cover[best_tech] & uncovered)
 				if not chunk:
@@ -515,22 +497,23 @@ def _entry_day_minutes(entry: dict[str, Any], target_date_str: str, is_holiday_f
 
 def _select_technician_with_context(
 	*,
-	scheduled_date: Union[str, date, datetime],
-	scheduled_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	required_skills: Optional[Sequence[tuple[str, int]]] = None,
-	repair_order: Optional[str] = None,
-	entry_type: Optional[str] = None,
+	scheduled_date: str | date | datetime,
+	scheduled_time: str | time | timedelta,
+	duration_minutes: int | float,
+	required_capabilities: Sequence[str] | None = None,
+	required_skills: Any | None = None,
+	repair_order: str | None = None,
+	entry_type: str | None = None,
 	waiter_preference: str = "Drop-Off",
 	is_comeback: bool = False,
-	original_technician: Optional[str] = None,
-	exclude_entry: Optional[str] = None,
-	candidate_employee_ids: Optional[Sequence[str]] = None,
-	settings: Optional[dict[str, Any]] = None,
-	profiles_override: Optional[dict[str, dict[str, Any]]] = None,
-	all_profiles_override: Optional[dict[str, dict[str, Any]]] = None,
-	leaves_override: Optional[dict[str, list[dict[str, Any]]]] = None,
-	blocking_entries_override: Optional[list[dict[str, Any]]] = None,
+	original_technician: str | None = None,
+	exclude_entry: str | None = None,
+	candidate_employee_ids: Sequence[str] | None = None,
+	settings: dict[str, Any] | None = None,
+	profiles_override: dict[str, dict[str, Any]] | None = None,
+	all_profiles_override: dict[str, dict[str, Any]] | None = None,
+	leaves_override: dict[str, list[dict[str, Any]]] | None = None,
+	blocking_entries_override: list[dict[str, Any]] | None = None,
 	is_holiday_fn_override: Any = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
@@ -541,8 +524,9 @@ def _select_technician_with_context(
 	norm_time = normalize_time(scheduled_time) or "08:00:00"
 	dur_mins = max(1.0, flt(duration_minutes or shop.get("default_diagnostic_duration") or 60.0))
 
-	if required_skills is not None:
-		reqs = normalize_skill_requirements(required_skills)
+	explicit_reqs = required_capabilities if required_capabilities is not None else required_skills
+	if explicit_reqs is not None:
+		reqs = parse_capabilities(explicit_reqs)
 	else:
 		reqs = get_required_skills_for_repair_order(repair_order) if repair_order else []
 		if not reqs and entry_type:
@@ -586,10 +570,10 @@ def _select_technician_with_context(
 		return {
 			"assigned_technician": None,
 			"assignment_mode": "Unassigned",
-			"assignment_reason": "Unassigned: no active technician profiles available",
+			"assignment_reason": "Unassigned: no active shop technicians available",
 			"reason_details": {
 				"stage": "hard_gate",
-				"required_skills": reqs,
+				"required_capabilities": reqs,
 				"feasible_count": 0,
 				"excluded": {},
 				"needs_split": needs_split,
@@ -643,7 +627,7 @@ def _select_technician_with_context(
 			"end_dt": ex_end_dt,
 		})
 
-	# --- 1. Hard Feasibility Gate ---
+	# --- 1. Hard Feasibility Gate (Binary Capabilities + Shift/Leave + Overlap) ---
 	feasible_ids: list[str] = []
 	excluded_reasons: dict[str, str] = {}
 
@@ -699,7 +683,7 @@ def _select_technician_with_context(
 			"assignment_reason": reason_msg,
 			"reason_details": {
 				"stage": "hard_gate",
-				"required_skills": reqs,
+				"required_capabilities": reqs,
 				"feasible_count": 0,
 				"excluded": excluded_reasons,
 				"needs_split": needs_split,
@@ -730,7 +714,7 @@ def _select_technician_with_context(
 					"sticky_label": sticky_label,
 					"sticky_tech": sticky_tech,
 					"sticky_bypassed": sticky_bypassed,
-					"required_skills": reqs,
+					"required_capabilities": reqs,
 					"feasible_count": len(feasible_ids),
 					"needs_split": needs_split,
 				},
@@ -742,28 +726,16 @@ def _select_technician_with_context(
 			"reason": excluded_reasons.get(sticky_tech, "not_in_candidate_pool"),
 		})
 
-	# --- 3. Deterministic Least-Loaded Qualified Tech (Primary before Backup) ---
-	primary_ids = [
-		emp_id
-		for emp_id in feasible_ids
-		if worst_skill_role(profiles[emp_id], reqs) in ("Preferred", "Standard")
-	]
-	if primary_ids:
-		active_pool = primary_ids
-		role_group = "Primary"
-	else:
-		active_pool = feasible_ids
-		role_group = "Backup"
-
+	# --- 3. Deterministic Least-Loaded Qualified Tech ---
 	day_minutes_by_emp: dict[str, int] = {}
-	for emp_id in active_pool:
+	for emp_id in feasible_ids:
 		day_minutes_by_emp[emp_id] = sum(
 			_entry_day_minutes(item["entry"], iso_date, is_holiday_fn=is_holiday_fn)
 			for item in entries_by_emp[emp_id]
 		)
 
 	ranked = sorted(
-		active_pool,
+		feasible_ids,
 		key=lambda emp_id: (day_minutes_by_emp[emp_id], emp_id),
 	)
 	winner_id = ranked[0]
@@ -773,12 +745,11 @@ def _select_technician_with_context(
 	return {
 		"assigned_technician": winner_id,
 		"assignment_mode": "Auto",
-		"assignment_reason": f"Initial pick ({role_group}, {winner_mins}m booked today) -> {tech_name}",
+		"assignment_reason": f"Initial pick ({winner_mins}m booked today) -> {tech_name}",
 		"reason_details": {
 			"stage": "least_loaded",
-			"role_group": role_group,
 			"day_minutes": winner_mins,
-			"required_skills": reqs,
+			"required_capabilities": reqs,
 			"sticky_bypassed": sticky_bypassed,
 			"feasible_count": len(feasible_ids),
 			"needs_split": needs_split,
@@ -789,18 +760,19 @@ def _select_technician_with_context(
 
 def select_technician_for_slot(
 	*,
-	scheduled_date: Union[str, date, datetime],
-	scheduled_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	required_skills: Optional[Sequence[tuple[str, int]]] = None,
-	repair_order: Optional[str] = None,
-	entry_type: Optional[str] = None,
+	scheduled_date: str | date | datetime,
+	scheduled_time: str | time | timedelta,
+	duration_minutes: int | float,
+	required_capabilities: Sequence[str] | None = None,
+	required_skills: Any | None = None,
+	repair_order: str | None = None,
+	entry_type: str | None = None,
 	waiter_preference: str = "Drop-Off",
 	is_comeback: bool = False,
-	original_technician: Optional[str] = None,
-	exclude_entry: Optional[str] = None,
-	candidate_employee_ids: Optional[Sequence[str]] = None,
-	settings: Optional[dict[str, Any]] = None,
+	original_technician: str | None = None,
+	exclude_entry: str | None = None,
+	candidate_employee_ids: Sequence[str] | None = None,
+	settings: dict[str, Any] | None = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
 	"""Run deterministic live technician picker (hard gate -> sticky -> least-loaded qualified)."""
@@ -808,6 +780,7 @@ def select_technician_for_slot(
 		scheduled_date=scheduled_date,
 		scheduled_time=scheduled_time,
 		duration_minutes=duration_minutes,
+		required_capabilities=required_capabilities,
 		required_skills=required_skills,
 		repair_order=repair_order,
 		entry_type=entry_type,

@@ -12,7 +12,6 @@ import frappe
 SUPPORTED_SMS_PROVIDERS: tuple[str, ...] = (
 	"Disabled",
 	"Telnyx",
-	"Custom HTTP Webhook",
 	"Mock (Deterministic Test)",
 )
 TELNYX_MESSAGES_ENDPOINT: str = "https://api.telnyx.com/v2/messages"

@@ -24,7 +24,7 @@ from ism.scheduling.shifts import (
 from ism.scheduling.skills import (
 	is_technician_qualified,
 	load_active_technician_profiles,
-	normalize_skill_requirements,
+	parse_capabilities,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -35,19 +35,6 @@ from ism.scheduling.time_utils import (
 	normalize_time,
 	to_timedelta,
 )
-
-
-def _load_inactive_profile_ids(employee_ids: List[str]) -> set[str]:
-	"""Return employee IDs that explicitly have an inactive Technician Profile (is_active = 0)."""
-	if not employee_ids or not frappe.db.exists("DocType", "Technician Profile"):
-		return set()
-	rows = frappe.get_all(
-		"Technician Profile",
-		filters={"employee": ["in", employee_ids], "is_active": 0},
-		pluck="employee",
-		ignore_permissions=True,
-	)
-	return {str(emp) for emp in rows if emp}
 
 
 def _ensure_non_technician_schedule_read(message: str | None = None) -> None:
@@ -73,22 +60,23 @@ def _ensure_technician_self_or_staff_read(employee: str | None) -> None:
 
 
 def _get_active_technicians(date: str | date | datetime | None = None) -> list[dict[str, Any]]:
-	"""Internal unguarded helper returning active technicians and optional leave status."""
-	settings = get_shop_settings()
-	designation = settings.get("technician_designation") or "Technician"
+	"""Internal unguarded helper returning active shop technicians (non-PII fields) and optional leave status."""
+	if not frappe.db.exists("DocType", "Employee") or not frappe.db.has_column("Employee", "is_shop_technician"):
+		return []
 
 	employees = frappe.get_all(
 		"Employee",
 		filters={
-			"designation": designation,
 			"status": "Active",
+			"is_shop_technician": 1,
 		},
-		fields=["name", "employee_name", "designation"],
+		fields=["name", "employee_name", "capabilities_json"],
 		order_by="employee_name asc, name asc",
+		ignore_permissions=True,
 	)
 
 	target_date = (normalize_date(date) or str(date)) if date else None
-	leaves_by_emp: Dict[str, List[Dict[str, Any]]] = {}
+	leaves_by_emp: dict[str, list[dict[str, Any]]] = {}
 	if target_date and employees:
 		emp_ids = [emp["name"] for emp in employees]
 		leaves_by_emp = _get_leaves_by_employee(emp_ids, target_date, target_date)
@@ -104,7 +92,7 @@ def _get_active_technicians(date: str | date | datetime | None = None) -> list[d
 		results.append({
 			"employee": emp_id,
 			"employee_name": emp.get("employee_name") or emp_id,
-			"designation": emp.get("designation") or designation,
+			"capabilities": parse_capabilities(emp.get("capabilities_json")),
 			"on_leave": leave_res["on_leave"],
 			"half_day": leave_res["half_day"],
 			"half_day_period": leave_res.get("half_day_period"),
@@ -116,7 +104,7 @@ def _get_active_technicians(date: str | date | datetime | None = None) -> list[d
 @frappe.whitelist(methods=["GET", "POST"])
 def get_active_technicians(date: str | date | datetime | None = None) -> list[dict[str, Any]]:
 	"""
-	Returns active employees matching ISM Settings -> technician_designation.
+	Returns active Employees with is_shop_technician=1 (strictly non-PII projection).
 	If date is provided, includes leave status from approved Leave Applications.
 	"""
 	_ensure_non_technician_schedule_read()
@@ -167,13 +155,14 @@ def check_employee_leave(
 
 
 def _get_technician_pool_availability(
-	date: Union[str, date, datetime],
-	start_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-	required_skills: Optional[Any] = None,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
 	"""Internal unguarded helper for pool-level technician capacity gating."""
 	if exclude_entry is not None and not isinstance(exclude_entry, str):
 		frappe.throw(frappe._("Invalid exclude_entry identifier."), frappe.ValidationError)
@@ -189,7 +178,7 @@ def _get_technician_pool_availability(
 			"is_available": True,
 		}
 
-	req_skills = normalize_skill_requirements(required_skills)
+	req_skills = sorted(set(parse_capabilities(required_skills)) | set(parse_capabilities(required_capabilities)))
 	target_date = normalize_date(date) or str(date)
 	norm_start = normalize_time(start_time) or start_time
 	technicians = _get_active_technicians(date=target_date)
@@ -209,12 +198,9 @@ def _get_technician_pool_availability(
 
 	all_tech_ids = [t["employee"] for t in technicians]
 	profiles = load_active_technician_profiles(all_tech_ids)
-	inactive_profile_ids = _load_inactive_profile_ids(all_tech_ids)
 
-	eligible_tech_ids: List[str] = []
+	eligible_tech_ids: list[str] = []
 	for emp_id in all_tech_ids:
-		if emp_id in inactive_profile_ids:
-			continue
 		if req_skills:
 			profile = profiles.get(emp_id)
 			if not profile or not is_technician_qualified(profile, req_skills):
@@ -355,18 +341,19 @@ def _get_technician_pool_availability(
 
 @frappe.whitelist(methods=["GET", "POST"])
 def get_technician_pool_availability(
-	date: Union[str, date, datetime],
-	start_time: Union[str, time, timedelta],
-	duration_minutes: Union[int, float],
-	exclude_entry: Optional[str] = None,
-	required_skills: Optional[Any] = None,
+	date: str | date | datetime,
+	start_time: str | time | timedelta,
+	duration_minutes: int | float,
+	exclude_entry: str | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
 	"""
 	Pool-level capacity gating function.
 	Checks total, on-duty, occupied (assigned + unassigned), and available technicians
 	across all working segments, enforcing per-tech weekly shifts, AM/PM half-day leaves,
-	and optional skill+difficulty requirements.
+	and optional binary capability requirements.
 	"""
 	_ensure_non_technician_schedule_read()
 	return _get_technician_pool_availability(
@@ -375,6 +362,7 @@ def get_technician_pool_availability(
 		duration_minutes=duration_minutes,
 		exclude_entry=exclude_entry,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 		use_current_read=use_current_read,
 	)
 
@@ -386,6 +374,7 @@ def _check_technician_availability(
 	duration_minutes: int | float,
 	exclude_entry: str | None = None,
 	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 	use_current_read: bool = False,
 ) -> dict[str, Any]:
 	"""Internal unguarded helper checking availability of a specific technician."""
@@ -401,35 +390,19 @@ def _check_technician_availability(
 		frappe.throw(frappe._("Invalid exclude_entry identifier."), frappe.ValidationError)
 
 	settings = get_shop_settings()
-	designation = settings.get("technician_designation") or "Technician"
 
+	emp_fields = ["status"]
+	has_shop_tech = frappe.db.has_column("Employee", "is_shop_technician")
+	if has_shop_tech:
+		emp_fields.append("is_shop_technician")
 	emp_doc = frappe.db.get_value(
 		"Employee",
 		employee,
-		["status", "designation"],
+		emp_fields,
 		as_dict=True,
 	)
 
-	if not emp_doc or emp_doc.status != "Active":
-		return {
-			"is_available": False,
-			"reason": "inactive",
-			"on_leave": False,
-			"half_day": False,
-			"conflicts": [],
-		}
-
-	if emp_doc.designation != designation:
-		return {
-			"is_available": False,
-			"reason": "designation_mismatch",
-			"on_leave": False,
-			"half_day": False,
-			"conflicts": [],
-		}
-
-	inactive_profile_ids = _load_inactive_profile_ids([employee])
-	if employee in inactive_profile_ids:
+	if not emp_doc or emp_doc.status != "Active" or (has_shop_tech and not cint(emp_doc.get("is_shop_technician"))):
 		return {
 			"is_available": False,
 			"reason": "inactive",
@@ -439,7 +412,7 @@ def _check_technician_availability(
 		}
 
 	profile = load_active_technician_profiles([employee]).get(employee)
-	req_skills = normalize_skill_requirements(required_skills)
+	req_skills = sorted(set(parse_capabilities(required_skills)) | set(parse_capabilities(required_capabilities)))
 	if req_skills and (not profile or not is_technician_qualified(profile, req_skills)):
 		return {
 			"is_available": False,
@@ -601,10 +574,11 @@ def check_technician_availability(
 	duration_minutes: int | float,
 	exclude_entry: str | None = None,
 	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
 ) -> dict[str, Any]:
 	"""
 	Checks availability of a specific technician for a given date/time window.
-	Enforces active profile, optional skill qualification, per-tech weekly shift,
+	Enforces active profile, optional binary capability qualification, per-tech weekly shift,
 	AM/PM half-day leave, and assigned entry overlaps across active working segments.
 	"""
 	_ensure_technician_self_or_staff_read(employee)
@@ -615,6 +589,7 @@ def check_technician_availability(
 		duration_minutes=duration_minutes,
 		exclude_entry=exclude_entry,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 	)
 
 

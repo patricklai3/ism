@@ -5,13 +5,13 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import contextmanager
 from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
+
+from ism.board.contracts import ro_thread_key
 
 MANAGER_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager", "ISM Service Advisor"})
 ADMIN_MEDIA_ROLES: frozenset[str] = frozenset({"System Manager", "ISM Manager"})
@@ -97,72 +97,6 @@ def _as_system_user():
 		frappe.set_user(prev_user)  # nosemgrep: frappe-setuser
 
 
-def _parse_json(raw: Any, default: Any) -> Any:
-	if raw is None or raw == "":
-		return default
-	if isinstance(raw, (dict, list)):
-		return raw
-	if isinstance(raw, str):
-		try:
-			return json.loads(raw)
-		except Exception:
-			return default
-	return default
-
-
-def _insert_board_event(
-	*,
-	thread_key: str,
-	thread_type: str | None,
-	repair_order: str | None,
-	actor_type: str,
-	payload_type: str,
-	body_text: str,
-	actor_user: str | None = None,
-	intent_tag: str | None = None,
-	target_role: str = "ALL",
-	action_item: str | None = None,
-	card_schema: dict[str, Any] | None = None,
-	metadata: dict[str, Any] | None = None,
-	resolution_state: str = "NONE",
-	resolution_payload: dict[str, Any] | None = None,
-	parent_event: str | None = None,
-	idempotency_key: str | None = None,
-	ai_status: str = "NONE",
-) -> Any:
-	clean_idem = (
-		idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None
-	)
-	payload: dict[str, Any] = {
-		"doctype": "Shop Board Event",
-		"thread": thread_key,
-		"thread_type": thread_type or "REPAIR_ORDER",
-		"repair_order": repair_order,
-		"event_timestamp": now_datetime(),
-		"actor_type": actor_type,
-		"actor_user": actor_user,
-		"intent_tag": intent_tag,
-		"payload_type": payload_type,
-		"target_role": target_role,
-		"body_text": body_text,
-		"card_schema": json.dumps(card_schema, default=str) if card_schema is not None else None,
-		"metadata_json": json.dumps(metadata, default=str) if metadata is not None else None,
-		"resolution_state": resolution_state,
-		"resolution_payload": (
-			json.dumps(resolution_payload, default=str) if resolution_payload is not None else None
-		),
-		"parent_event": parent_event,
-		"idempotency_key": clean_idem,
-		"ai_status": ai_status,
-	}
-	if action_item and frappe.db.has_column("Shop Board Event", "action_item"):
-		payload["action_item"] = action_item
-
-	doc = frappe.get_doc(payload)
-	doc.insert(ignore_permissions=True)
-	return doc
-
-
 def _get_event_name_by_idempotency_key(
 	idempotency_key: str, *, lock_in_share_mode: bool = False
 ) -> str | None:
@@ -187,32 +121,29 @@ def _get_event_name_by_idempotency_key(
 
 
 def _publish_board_event(event_doc: Any) -> None:
+	ro_name = getattr(event_doc, "repair_order", None)
+	thread_key = ro_thread_key(str(ro_name)) if ro_name else None
 	payload = {
 		"name": event_doc.name,
-		"thread": event_doc.thread,
-		"thread_type": event_doc.thread_type,
-		"repair_order": event_doc.repair_order,
+		"thread": thread_key,
+		"thread_id": thread_key,
+		"thread_key": thread_key,
+		"repair_order": ro_name,
 		"event_timestamp": str(event_doc.event_timestamp) if event_doc.event_timestamp else None,
 		"actor_type": event_doc.actor_type,
 		"actor_user": event_doc.actor_user,
 		"intent_tag": event_doc.intent_tag,
 		"payload_type": event_doc.payload_type,
-		"target_role": event_doc.target_role,
 		"body_text": event_doc.body_text,
-		"action_item": getattr(event_doc, "action_item", None),
-		"card_schema": _parse_json(getattr(event_doc, "card_schema", None), None),
-		"resolution_state": event_doc.resolution_state,
-		"resolution_payload": _parse_json(getattr(event_doc, "resolution_payload", None), None),
-		"parent_event": event_doc.parent_event,
-		"ai_status": event_doc.ai_status,
 	}
-	frappe.publish_realtime(
-		"ism_board_event",
-		payload,
-		doctype="Shop Board Thread",
-		docname=event_doc.thread,
-		after_commit=True,
-	)
+	if ro_name:
+		frappe.publish_realtime(
+			"ism_board_event",
+			payload,
+			doctype="Repair Order",
+			docname=ro_name,
+			after_commit=True,
+		)
 
 
 __all__ = [
@@ -221,7 +152,6 @@ __all__ = [
 	"TECH_ROLES",
 	"_as_system_user",
 	"_get_event_name_by_idempotency_key",
-	"_insert_board_event",
 	"_publish_board_event",
 	"assert_can_commit_approval_gate",
 	"assert_can_manage_board_actions",

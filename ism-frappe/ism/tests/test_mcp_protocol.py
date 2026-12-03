@@ -449,17 +449,21 @@ class TestMcpProtocol(McpTestCase, ISMTestCase):
 
 	def test_mcp_chunk2_tools_end_to_end(self):
 		"""Verify Chunk 2 tools (deferred services, opposite side, toggle completion, supplement, park, action items) via MCP."""
-		veh_doc = frappe.get_doc("Repair Vehicle", self.vehicle_vin)
-		veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": "MCP Brake Fluid Flush",
-				"estimated_amount": 135.0,
-				"status": "Open Recommendation",
-				"decline_reason": "Customer deferred at last visit",
-			},
+		prior_ro = self.create_test_repair_order(
+			customer=self.customer,
+			vehicle=self.vehicle_vin,
+			odometer_in=44500,
+			services=[
+				{
+					"service_title": "MCP Brake Fluid Flush",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"labor_hours": 1.0,
+					"labor_rate": 135.0,
+				}
+			],
 		)
-		veh_doc.save(ignore_permissions=True)
+		self.assertTrue(prior_ro.name)
 
 		# Create quote and verify deferred services are surfaced automatically
 		res_q = self.result(

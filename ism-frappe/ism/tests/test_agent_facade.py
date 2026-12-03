@@ -114,7 +114,6 @@ class TestAgentFacade(ISMTestCase):
 
 		# Verify deterministic pre-tax financial calculations:
 		# Labor: (1.5 * 140) + (0.5 * 140) = 210 + 70 = 280.00 (taxes deferred to ERPNext Sales Invoice)
-		self.assertAlmostEqual(ro.net_total, 280.0, places=2)
 		self.assertAlmostEqual(ro.grand_total, 280.0, places=2)
 		self.assertNotIn("total_taxes_and_charges", res["data"])
 
@@ -341,12 +340,11 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(start_res["success"])
 		self.assertEqual(start_res["data"]["status"], "Authorized - In Progress")
 
-		# Holding for parts sets manual_parts_hold without setting has_shop_floor_override
+		# Holding for parts sets manual_parts_hold
 		hold_res = update_job_status(repair_order=ro_name, action="hold")
 		self.assertEqual(hold_res["data"]["status"], "Waiting on Parts")
 		ro.reload()
 		self.assertEqual(int(ro.manual_parts_hold or 0), 1)
-		self.assertEqual(int(ro.has_shop_floor_override or 0), 0)
 
 		# Completing job succeeds and clears manual_parts_hold
 		comp_res = update_job_status(repair_order=ro_name, action="complete", odometer_out=10500)
@@ -482,7 +480,6 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(hold_res["data"]["status"], "Waiting on Parts")
 		ro.reload()
 		self.assertEqual(int(ro.manual_parts_hold or 0), 1)
-		self.assertEqual(int(ro.has_shop_floor_override or 0), 0)
 
 		with patch("ism.api.agent._submit_procurement_orders_impl", return_value={"purchase_orders": ["PO-WF-1"], "rfqs": []}) as mock_po:
 			proc_res = submit_procurement_orders(
@@ -500,7 +497,7 @@ class TestAgentFacade(ISMTestCase):
 	def test_accelerations_and_live_bug_fixes(self):
 		"""Verify Reman normalization, deficit calculation, slot IDs, PO receiving, and checkout."""
 		cat = import_supplier_catalog(
-			raw_text="ACC-CAL-01 | Rear Reman Caliper | OEM | Reman | 320.00 | 210.00 | 0 | A | 1188611-00-R",
+			raw_text="ACC-CAL-01 | Rear Reman Caliper | OEM | Reman | 320.00 | 210.00 | 0 | 1188611-00-R",
 			supplier=f"{TEST_PREFIX}Parts Co",
 			default_source="OEM",
 			default_condition="Reman",
@@ -597,17 +594,21 @@ class TestAgentFacade(ISMTestCase):
 
 	def test_chunk2_floor_supplements_deferred_and_action_items(self):
 		"""Verify deferred service discovery/intake, opposite-side duplication, supplements, service completion, bay park, and shop action items."""
-		veh_doc = frappe.get_doc("Repair Vehicle", self.vehicle_vin)
-		veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": "Cabin Air Filter Replacement",
-				"estimated_amount": 95.0,
-				"status": "Open Recommendation",
-				"decline_reason": "Recommended during previous inspection",
-			},
+		prior_ro = self.create_test_repair_order(
+			customer=self.customer,
+			vehicle=self.vehicle_vin,
+			odometer_in=41500,
+			services=[
+				{
+					"service_title": "Cabin Air Filter Replacement",
+					"status": "Declined",
+					"deferred_status": "Open",
+					"labor_hours": 0.5,
+					"labor_rate": 190.0,
+				}
+			],
 		)
-		veh_doc.save(ignore_permissions=True)
+		self.assertTrue(prior_ro.name)
 
 		# 1. Deferred discovery standalone + surfaced automatically inside create_quote
 		def_res = get_deferred_services(vehicle=self.vehicle_vin)
@@ -741,9 +742,7 @@ class TestAgentFacade(ISMTestCase):
 		# 2. SMS unconfigured falls back cleanly to generating the 48h approval link
 		settings = frappe.get_single("ISM Settings")
 		prev_provider = getattr(settings, "sms_gateway_provider", None)
-		prev_endpoint = getattr(settings, "sms_gateway_endpoint", None)
 		settings.sms_gateway_provider = "Disabled"
-		settings.sms_gateway_endpoint = ""
 		settings.save(ignore_permissions=True)
 		try:
 			auth = send_quote_for_approval(repair_order=ro_name, communication_medium="sms")
@@ -753,7 +752,6 @@ class TestAgentFacade(ISMTestCase):
 			self.assertIn("/quote-approval?token=", auth["urls"]["approval"])
 		finally:
 			settings.sms_gateway_provider = prev_provider
-			settings.sms_gateway_endpoint = prev_endpoint
 			settings.save(ignore_permissions=True)
 
 		# 3. Approve, book Repair entry_type, start into bay, and batch-toggle both rows in one call
@@ -826,10 +824,8 @@ class TestAgentFacade(ISMTestCase):
 		se_name = booked["data"]["name"]
 		self.track("Schedule Entry", se_name)
 
-		# Child row synced without firing full RO validate again
-		ro_doc = frappe.get_doc("Repair Order", ro_name)
-		self.assertEqual(len(ro_doc.schedule_entries), 1)
-		self.assertEqual(ro_doc.schedule_entries[0].schedule_entry, se_name)
+		# Schedule Entry linked to Repair Order
+		self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "repair_order"), ro_name)
 
 		confirmed = update_appointment_status(schedule_entry=se_name, status="Confirmed")
 		self.assertEqual(confirmed["data"]["status"], "Confirmed")
@@ -1143,18 +1139,32 @@ class TestAgentFacade(ISMTestCase):
 		co_owner = self.create_test_customer(f"{TEST_PREFIX}CoOwner")
 		veh = self.create_test_vehicle(vin="5YJ3E1EBXNF888123", customer=self.customer, license_plate="FAC-888")
 
-		linked = link_vehicle_customer(
+		linked_sec = link_vehicle_customer(
 			vehicle=veh.name,
 			customer=co_owner.name,
 			is_primary=False,
 			relationship="Fleet Driver",
+			contact_name="Fleet Driver",
+			contact_phone="+14165550192",
 			include_summary=True,
 		)
-		self.assertTrue(linked["success"])
-		self.assertEqual(linked["data"]["primary_customer"], self.customer)
-		owner_ids = {o["customer"] for o in linked["data"]["owners"]}
-		self.assertIn(co_owner.name, owner_ids)
-		self.assertIn("summary_card", linked)
+		self.assertTrue(linked_sec["success"])
+		if linked_sec["data"].get("contact"):
+			self.track("Contact", linked_sec["data"]["contact"])
+		self.assertEqual(linked_sec["data"]["primary_customer"], self.customer)
+		self.assertEqual([o["customer"] for o in linked_sec["data"]["owners"]], [self.customer])
+		self.assertIn("summary_card", linked_sec)
+
+		linked_primary = link_vehicle_customer(
+			vehicle=veh.name,
+			customer=co_owner.name,
+			is_primary=True,
+			relationship="Primary Owner",
+			include_summary=True,
+		)
+		self.assertTrue(linked_primary["success"])
+		self.assertEqual(linked_primary["data"]["primary_customer"], co_owner.name)
+		self.assertEqual([o["customer"] for o in linked_primary["data"]["owners"]], [co_owner.name])
 
 		searched = search_vehicles(query="FAC-888", customer=co_owner.name, model="Model 3")
 		self.assertTrue(searched["success"])
@@ -1165,7 +1175,8 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(intel["success"])
 		self.assertEqual(intel["data"]["vehicle"]["name"], veh.name)
 		self.assertEqual(intel["data"]["vin_decode"]["model"], "Model 3")
-		self.assertGreaterEqual(len(intel["data"]["owners"]), 2)
+		self.assertEqual(len(intel["data"]["owners"]), 1)
+		self.assertEqual(intel["data"]["owners"][0]["customer"], co_owner.name)
 		self.assertIn("deferred_services", intel["data"])
 		self.assertIn("summary_card", intel)
 
@@ -2402,54 +2413,37 @@ class TestAgentFacade(ISMTestCase):
 		self.assertEqual(frappe.db.get_value("Repair Order", hh_ro["data"]["repair_order"], "vehicle"), hannah_modelx)
 
 	def test_add_deferred_services_resolves_row_id_and_title(self):
-		"""Verify add_deferred_services resolves Vehicle Deferred Service and Declined ROS row IDs as well as job_title."""
+		"""Verify add_deferred_services resolves Declined ROS row IDs as well as job_title."""
 		hannah_cust = self.manifest.resolve("customers.household_primary")
 		hannah_veh = self.manifest.resolve("vehicles.veh_modelx_household")
 
-		veh_doc = frappe.get_doc("Repair Vehicle", hannah_veh)
-		vds_row = veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)",
-				"estimated_amount": 325.0,
-				"status": "Open Recommendation",
-				"safety_hazard": 1,
-				"decline_reason": "Deferred for next visit",
-			},
-		)
-		veh_doc.save(ignore_permissions=True)
-		vds_row_id = vds_row.name
-
-		# Also create a prior RO with a Declined Repair Order Service row
+		# Create a prior RO with Declined Repair Order Service rows (including safety_hazard)
 		prior_ro = create_quote(
 			customer_name=hannah_cust,
 			vehicle_identifier=hannah_veh,
 			odometer_in=52300,
 			services=[
 				{"service_title": f"{TEST_PREFIX}Approved Inspection", "labor_hours": 0.5, "labor_rate": 140.0},
+				{"service_title": f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)", "labor_hours": 2.0, "labor_rate": 162.5},
 				{"service_title": f"{TEST_PREFIX}Declined Coolant Flush", "labor_hours": 1.0, "labor_rate": 155.0},
+				{"service_title": f"{TEST_PREFIX}Cabin Air Filter Deferred", "labor_hours": 0.5, "labor_rate": 170.0},
 			],
 		)
 		prior_ro_name = self._track_quote_ro(prior_ro)
 		prior_ro_doc = frappe.get_doc("Repair Order", prior_ro_name)
 		prior_ro_doc.services[0].status = "Approved"
 		prior_ro_doc.services[1].status = "Declined"
+		prior_ro_doc.services[1].safety_hazard = 1
+		prior_ro_doc.services[1].deferred_status = "Open"
+		prior_ro_doc.services[2].status = "Declined"
+		prior_ro_doc.services[2].deferred_status = "Open"
+		prior_ro_doc.services[3].status = "Declined"
+		prior_ro_doc.services[3].deferred_status = "Open"
 		prior_ro_doc.approval_status = "Partially Approved"
 		prior_ro_doc.status = "Authorized - In Progress"
 		prior_ro_doc.save(ignore_permissions=True)
-		declined_ros_row_id = prior_ro_doc.services[1].name
-
-		# Also add a title-matched deferred recommendation
-		veh_doc.reload()
-		veh_doc.append(
-			"deferred_services",
-			{
-				"job_title": f"{TEST_PREFIX}Cabin Air Filter Deferred",
-				"estimated_amount": 85.0,
-				"status": "Open Recommendation",
-			},
-		)
-		veh_doc.save(ignore_permissions=True)
+		hazard_ros_row_id = prior_ro_doc.services[1].name
+		declined_ros_row_id = prior_ro_doc.services[2].name
 
 		target_q = create_quote(
 			customer_name=hannah_cust,
@@ -2459,13 +2453,13 @@ class TestAgentFacade(ISMTestCase):
 		)
 		target_ro_name = self._track_quote_ro(target_q)
 
-		# 1. Add by Vehicle Deferred Service row ID
-		res1 = add_deferred_services(repair_order=target_ro_name, deferred_items=[vds_row_id])
+		# 1. Add by safety-hazard Declined ROS row ID
+		res1 = add_deferred_services(repair_order=target_ro_name, deferred_items=[hazard_ros_row_id])
 		self.assertTrue(res1["success"])
 		self.assertEqual(res1["data"]["added_count"], 1)
 		self.assertEqual(res1["data"]["added_services"], [f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)"])
 		titles1 = [s["service_title"] for s in res1["data"]["services"]]
-		self.assertNotIn(vds_row_id, titles1)
+		self.assertNotIn(hazard_ros_row_id, titles1)
 		self.assertIn(f"{TEST_PREFIX}Rear Brake Pad Replacement (3mm Remaining)", titles1)
 
 		# 2. Add by Declined Repair Order Service row ID
@@ -2509,7 +2503,7 @@ class TestAgentFacade(ISMTestCase):
 		self.track("Service Package", imp_old["data"]["name"])
 		self.track("Service Package", imp_new["data"]["name"])
 		self.assertEqual(imp_new["data"]["applicable_generation"], "Model 3 Jan 2024")
-		self.assertTrue(imp_new["data"]["generation_compatibility"])
+		self.assertTrue(imp_new["data"]["generation_entries"])
 
 		highland_veh = self.create_test_vehicle(
 			vin="5YJ3E1EA9RF333444",
@@ -2543,7 +2537,7 @@ class TestAgentFacade(ISMTestCase):
 			services=[align_pkg_name],
 		)
 		ro_name = self._track_quote_ro(quote_res)
-		self.assertEqual(quote_res["data"]["required_equipment_tags"], ["Alignment Rack", "Lift"])
+		self.assertEqual(quote_res["data"]["required_capabilities"], ["Alignment", "Alignment Rack", "Lift"])
 
 		target_day = add_days(today(), 5)
 		derived_slots = find_available_slots(
@@ -3061,22 +3055,16 @@ class TestAgentFacade(ISMTestCase):
 		self.assertTrue(ro.parked_by)
 		self.assertFalse(any(r.session_status == "Open" for r in (ro.time_logs or [])))
 
-		# Terminal statuses and vehicle_released block all update_job_status actions
+		# Terminal statuses block all update_job_status actions
 		try:
 			for status in ("Billed / Paid", "Closed / Released", "Cancelled"):
 				frappe.db.set_value("Repair Order", ro_name, "status", status, update_modified=False)
 				for act in ("start", "hold", "park", "complete"):
 					with self.assertRaises(frappe.ValidationError):
 						update_job_status(repair_order=ro_name, action=act, odometer_out=46020)
-
-			frappe.db.set_value(
-				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 1}, update_modified=False
-			)
-			with self.assertRaises(frappe.ValidationError):
-				update_job_status(repair_order=ro_name, action="start")
 		finally:
 			frappe.db.set_value(
-				"Repair Order", ro_name, {"status": "Work Completed", "vehicle_released": 0}, update_modified=False
+				"Repair Order", ro_name, "status", "Work Completed", update_modified=False
 			)
 
 	def test_ch905_parts_validation_and_catalog_hydration(self):
@@ -3158,8 +3146,8 @@ class TestAgentFacade(ISMTestCase):
 			return _get_value
 
 		try:
-			# 1. amend_quote blocked when vehicle_released=1 even if status is Draft Estimate
-			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			# 1. amend_quote blocked when Closed / Released
+			frappe.db.set_value("Repair Order", ro_name, "status", "Closed / Released", update_modified=False)
 			with self.assertRaises(frappe.ValidationError):
 				amend_quote(repair_order=ro_name, notes="Should fail when released")
 
@@ -3167,7 +3155,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				{"status": "Draft Estimate", "sales_invoice": "SINV-CH992-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
@@ -3180,7 +3168,7 @@ class TestAgentFacade(ISMTestCase):
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(2)):
 				assert_ro_not_terminal(frappe.get_doc("Repair Order", ro_name), "amend quote")
 
-			# 3. toggle_service_completion blocked when vehicle_released=1 or active submitted Sales Invoice
+			# 3. toggle_service_completion blocked when Closed / Released or active submitted Sales Invoice
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
@@ -3190,14 +3178,14 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value("Repair Order Service", row_id, "status", "Approved", update_modified=False)
 			update_job_status(repair_order=ro_name, action="start")
 
-			frappe.db.set_value("Repair Order", ro_name, "vehicle_released", 1, update_modified=False)
+			frappe.db.set_value("Repair Order", ro_name, "status", "Closed / Released", update_modified=False)
 			with self.assertRaises(frappe.ValidationError):
 				toggle_service_completion(repair_order=ro_name, service_row_id=row_id, is_completed=True)
 
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH992-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH992-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", side_effect=_fake_si_docstatus(1)):
@@ -3207,7 +3195,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3252,32 +3240,11 @@ class TestAgentFacade(ISMTestCase):
 						start_time="11:00",
 					)
 
-			# vehicle_released=1 blocks both booking and rescheduling
-			frappe.db.set_value(
-				"Repair Order",
-				ro_name,
-				{"status": "Authorized - In Progress", "vehicle_released": 1},
-				update_modified=False,
-			)
-			with self.assertRaises(frappe.ValidationError):
-				book_appointment(
-					repair_order=ro_name,
-					scheduled_date=reschedule_date,
-					start_time="11:00",
-					estimated_duration=60,
-				)
-			with self.assertRaises(frappe.ValidationError):
-				reschedule_appointment(
-					schedule_entry=se_name,
-					scheduled_date=reschedule_date,
-					start_time="11:00",
-				)
-
 			# Active submitted Sales Invoice blocks both booking and rescheduling
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH993-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH993-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
@@ -3298,7 +3265,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3324,18 +3291,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Authorized - In Progress", "vehicle_released": 1},
-				update_modified=False,
-			)
-			with self.assertRaises(frappe.ValidationError):
-				apply_inspection_template(repair_order=ro_name)
-			with self.assertRaises(frappe.ValidationError):
-				record_check_in_inspection(repair_order=ro_name, odometer_in=46305)
-
-			frappe.db.set_value(
-				"Repair Order",
-				ro_name,
-				{"vehicle_released": 0, "sales_invoice": "SINV-CH907-ACTIVE"},
+				{"status": "Authorized - In Progress", "sales_invoice": "SINV-CH907-ACTIVE"},
 				update_modified=False,
 			)
 			with patch("ism.ism.doctype.repair_order.pricing.frappe.db.get_value", return_value=1):
@@ -3347,7 +3303,7 @@ class TestAgentFacade(ISMTestCase):
 			frappe.db.set_value(
 				"Repair Order",
 				ro_name,
-				{"status": "Draft Estimate", "vehicle_released": 0, "sales_invoice": None},
+				{"status": "Draft Estimate", "sales_invoice": None},
 				update_modified=False,
 			)
 
@@ -3459,15 +3415,10 @@ class TestAgentFacade(ISMTestCase):
 				"gender": "Male",
 				"date_of_birth": "1990-01-01",
 				"date_of_joining": "2020-01-01",
+				"is_shop_technician": 1,
+				"capabilities_json": "[]",
 			}).insert(ignore_permissions=True)
 			self.track(emp)
-			prof = frappe.get_doc({
-				"doctype": "Technician Profile",
-				"employee": emp.name,
-				"is_active": 1,
-				"assignment_tier": 1,
-			}).insert(ignore_permissions=True)
-			self.track(prof)
 			techs.append(emp.name)
 
 		tech_1, tech_2, tech_3 = techs
@@ -3501,7 +3452,7 @@ class TestAgentFacade(ISMTestCase):
 		# B is rejected because of C, so A must ALSO be rejected instead of double-booking T2.
 		with (
 			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
-			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+			patch("ism.api.agent_assignment.get_required_capabilities_for_schedule_entry", return_value=[]),
 		):
 			res_chain = apply_rebalance_assignments(
 				target_date=target_date,
@@ -3520,7 +3471,7 @@ class TestAgentFacade(ISMTestCase):
 		# Valid 2-way swap A(T1->T2), B(T2->T1) must still succeed atomically.
 		with (
 			patch("ism.api.agent_assignment.build_holiday_checker", return_value=lambda _d: False),
-			patch("ism.api.agent_assignment.get_required_skills_for_schedule_entry", return_value=[]),
+			patch("ism.api.agent_assignment.get_required_capabilities_for_schedule_entry", return_value=[]),
 		):
 			res_swap = apply_rebalance_assignments(
 				target_date=target_date,
@@ -3595,7 +3546,7 @@ class TestAgentFacade(ISMTestCase):
 		)
 		ro_rel = q_rel["data"]["name"]
 		self.track("Repair Order", ro_rel)
-		frappe.db.set_value("Repair Order", ro_rel, "vehicle_released", 1, update_modified=False)
+		frappe.db.set_value("Repair Order", ro_rel, "status", "Closed / Released", update_modified=False)
 
 		with self.assertRaises(frappe.ValidationError):
 			import_tesla_procedure(procedure_title="CH-995 Proc", repair_order=ro_rel)
@@ -3661,7 +3612,7 @@ class TestAgentFacade(ISMTestCase):
 		self.assertIn(se_multiday.name, entries_by_name)
 		self.assertIn(se_future_blocker.name, entries_by_name)
 		self.assertEqual(entries_by_name[se_future_blocker.name]["frt_hours"], 0.0)
-		self.assertEqual(entries_by_name[se_future_blocker.name]["required_skills"], [])
+		self.assertEqual(entries_by_name[se_future_blocker.name]["required_capabilities"], [])
 		self.assertNotIn(se_future_cancelled.name, entries_by_name)
 		self.assertNotIn(se_beyond.name, entries_by_name)
 
@@ -3837,14 +3788,9 @@ class TestAgentFacade(ISMTestCase):
 		self.assertAlmostEqual(race_out["calibrated_overlap_factor"], 0.55, places=3)
 		self.assertAlmostEqual(race_out["manual_overlap_factor"], 0.68, places=3)
 		self.assertAlmostEqual(race_out["effective_overlap_factor"], 0.68, places=3)
-		db_vals = frappe.db.get_value(
-			"Service Overlap Group",
-			race_code,
-			["calibrated_overlap_factor", "effective_overlap_factor"],
-			as_dict=True,
-		)
-		self.assertAlmostEqual(db_vals["calibrated_overlap_factor"], 0.55, places=3)
-		self.assertAlmostEqual(db_vals["effective_overlap_factor"], 0.68, places=3)
+		race_reloaded = frappe.get_doc("Service Overlap Group", race_code)
+		self.assertAlmostEqual(float(race_reloaded.calibrated_overlap_factor), 0.55, places=3)
+		self.assertAlmostEqual(float(race_reloaded.effective_overlap_factor), 0.68, places=3)
 
 	def test_ch1144_get_time_calibration_inputs_bounds_truncation_and_chunking(self):
 		"""CH-1144: get_time_calibration_inputs enforces max_repair_orders bounds, sets truncated, and chunks child-table IN queries."""

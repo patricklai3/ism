@@ -1,15 +1,17 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-from datetime import date, datetime, timedelta
+from __future__ import annotations
+
 import math
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from datetime import date, datetime, timedelta
+from typing import Any, Optional, Union
 
 import frappe
 from frappe import _
 from frappe.utils import add_days, cint, getdate
 
-from ism.scheduling.capacity import parse_required_tags, resolve_candidate_bays
+from ism.scheduling.capacity import resolve_candidate_bays
 from ism.scheduling.entry_queries import (
 	VEHICLE_CONFLICT_FIELDS,
 	entry_datetimes,
@@ -30,7 +32,8 @@ from ism.scheduling.shifts import (
 from ism.scheduling.skills import (
 	is_technician_qualified,
 	load_active_technician_profiles,
-	normalize_skill_requirements,
+	parse_capabilities,
+	split_capabilities_by_target,
 )
 from ism.scheduling.time_utils import (
 	calculate_working_span,
@@ -46,25 +49,26 @@ class _SlotSearchContext:
 
 	def __init__(
 		self,
-		start_date: Union[str, date, datetime],
-		end_date: Union[str, date, datetime],
-		duration_minutes: Union[int, float],
+		start_date: str | date | datetime,
+		end_date: str | date | datetime,
+		duration_minutes: int | float,
 		*,
-		required_tags: Optional[Union[str, List[str]]] = None,
-		service_bay: Optional[str] = None,
-		target_tech: Optional[str] = None,
-		exclude_entry: Optional[str] = None,
-		vehicle_identity: Optional[Any] = None,
-		required_skills: Optional[Any] = None,
+		required_tags: str | list[str] | None = None,
+		service_bay: str | None = None,
+		target_tech: str | None = None,
+		exclude_entry: str | None = None,
+		vehicle_identity: Any | None = None,
+		required_skills: Any | None = None,
+		required_capabilities: Any | None = None,
 	) -> None:
 		self.settings = get_shop_settings()
 		self.op_start: timedelta = self.settings["operating_hours_start"]
 		self.op_end: timedelta = self.settings["operating_hours_end"]
-		self.bs_td: Optional[timedelta] = self.settings["break_start"]
-		self.be_td: Optional[timedelta] = self.settings["break_end"]
+		self.bs_td: timedelta | None = self.settings["break_start"]
+		self.be_td: timedelta | None = self.settings["break_end"]
 		self.interval: int = int(self.settings["default_slot_interval"] or 30)
 		self.enable_tech: Any = self.settings.get("enable_technician_capacity")
-		self.holiday_list: Optional[str] = self.settings.get("holiday_list")
+		self.holiday_list: str | None = self.settings.get("holiday_list")
 
 		duration_val = float(duration_minutes or 0)
 		if duration_val <= 0:
@@ -76,7 +80,14 @@ class _SlotSearchContext:
 		self.service_bay = service_bay
 		self.target_tech = target_tech
 		self.exclude_entry = exclude_entry
-		self.required_skills: List[Tuple[str, int]] = normalize_skill_requirements(required_skills)
+
+		bay_from_caps, tech_from_caps = split_capabilities_by_target(required_capabilities)
+		explicit_bay = parse_capabilities(required_tags)
+		explicit_tech = parse_capabilities(required_skills)
+		self.required_bay_capabilities: list[str] = sorted(set(bay_from_caps) | set(explicit_bay))
+		self.required_capabilities: list[str] = sorted(set(tech_from_caps) | set(explicit_tech))
+		self.required_skills: list[str] = list(self.required_capabilities)
+
 		self.vehicle_identity = (
 			extract_vehicle_identity(vehicle_identity) if vehicle_identity is not None else None
 		)
@@ -89,24 +100,23 @@ class _SlotSearchContext:
 		self._has_holiday_doctype: bool = False
 		self._holiday_min: str = str(self.start_dt)
 		self._holiday_max: str = str(self.end_dt)
-		self.holiday_dates: Set[str] = set()
-		self._extra_holidays: Dict[str, bool] = {}
+		self.holiday_dates: set[str] = set()
+		self._extra_holidays: dict[str, bool] = {}
 
-		self.candidate_bays: List[str] = []
-		self._candidate_bay_set: Set[str] = set()
+		self.candidate_bays: list[str] = []
+		self._candidate_bay_set: set[str] = set()
 		self.target_tech_valid: bool = True
-		self.tech_ids: List[str] = []
-		self._tech_id_set: Set[str] = set()
-		self.profiles: Dict[str, Dict[str, Any]] = {}
-		self.inactive_profile_ids: Set[str] = set()
-		self.leaves_by_emp: Dict[str, List[Dict[str, Any]]] = {}
-		self.bay_intervals: Dict[str, List[Tuple[datetime, datetime, str]]] = {}
-		self.tech_segments: Dict[str, Dict[str, List[Tuple[timedelta, timedelta, str]]]] = {}
-		self.unassigned_segments: Dict[str, List[Tuple[timedelta, timedelta, str]]] = {}
-		self._base_shift_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
-		self._eff_shift_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
-		self.vehicle_intervals: List[Tuple[datetime, datetime, str]] = []
-		self.phone_intervals: List[Tuple[datetime, datetime, str]] = []
+		self.tech_ids: list[str] = []
+		self._tech_id_set: set[str] = set()
+		self.profiles: dict[str, dict[str, Any]] = {}
+		self.leaves_by_emp: dict[str, list[dict[str, Any]]] = {}
+		self.bay_intervals: dict[str, list[tuple[datetime, datetime, str]]] = {}
+		self.tech_segments: dict[str, dict[str, list[tuple[timedelta, timedelta, str]]]] = {}
+		self.unassigned_segments: dict[str, list[tuple[timedelta, timedelta, str]]] = {}
+		self._base_shift_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+		self._eff_shift_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+		self.vehicle_intervals: list[tuple[datetime, datetime, str]] = []
+		self.phone_intervals: list[tuple[datetime, datetime, str]] = []
 		self._max_phone_concurrent: int = max(
 			1, cint(self.settings.get("max_concurrent_bookings_per_phone") or 2)
 		)
@@ -118,8 +128,10 @@ class _SlotSearchContext:
 		self._holiday_max = str(horizon_end_dt)
 		self._load_holidays(self._holiday_min, self._holiday_max)
 
-		required_tags_set = set(parse_required_tags(required_tags))
-		self.candidate_bays, _tags = resolve_candidate_bays(service_bay, required_tags_set)
+		self.candidate_bays, _tags = resolve_candidate_bays(
+			service_bay,
+			set(self.required_bay_capabilities),
+		)
 		self._candidate_bay_set = set(self.candidate_bays)
 
 		self._load_technicians(self.start_dt, horizon_end_dt)
@@ -163,63 +175,25 @@ class _SlotSearchContext:
 			)
 		return self._extra_holidays[d_str]
 
-	def _load_inactive_profile_ids(self, emp_ids: List[str]) -> Set[str]:
-		if not emp_ids or not frappe.db.exists("DocType", "Technician Profile"):
-			return set()
-		rows = frappe.get_all(
-			"Technician Profile",
-			filters={"employee": ["in", emp_ids], "is_active": 0},
-			pluck="employee",
-			ignore_permissions=True,
-		)
-		return {str(emp) for emp in rows if emp}
-
 	def _load_technicians(self, start_dt: date, horizon_end_dt: date) -> None:
-		designation = self.settings.get("technician_designation") or "Technician"
 		if self.target_tech:
-			emp_doc = frappe.db.get_value(
-				"Employee",
-				self.target_tech,
-				["status", "designation"],
-				as_dict=True,
-			)
-			self.target_tech_valid = bool(
-				emp_doc and emp_doc.status == "Active" and emp_doc.designation == designation
-			)
-			raw_ids = [self.target_tech] if self.target_tech_valid else []
-			if raw_ids:
-				self.inactive_profile_ids = self._load_inactive_profile_ids(raw_ids)
-				if self.target_tech in self.inactive_profile_ids:
-					self.target_tech_valid = False
-					raw_ids = []
-			if raw_ids:
-				self.profiles = load_active_technician_profiles(raw_ids)
-			self.tech_ids = raw_ids
+			profiles = load_active_technician_profiles([self.target_tech])
+			self.target_tech_valid = bool(self.target_tech in profiles)
+			self.profiles = profiles
+			self.tech_ids = [self.target_tech] if self.target_tech_valid else []
 		elif self.enable_tech:
-			raw_ids = frappe.get_all(
-				"Employee",
-				filters={"designation": designation, "status": "Active"},
-				pluck="name",
-				order_by="employee_name asc, name asc",
-			)
-			if raw_ids:
-				self.inactive_profile_ids = self._load_inactive_profile_ids(raw_ids)
-				self.profiles = load_active_technician_profiles(raw_ids)
-			eligible_ids: List[str] = []
-			for emp_id in raw_ids:
-				if emp_id in self.inactive_profile_ids:
+			self.profiles = load_active_technician_profiles()
+			eligible_ids: list[str] = []
+			for emp_id, profile in self.profiles.items():
+				if self.required_capabilities and not is_technician_qualified(profile, self.required_capabilities):
 					continue
-				if self.required_skills:
-					profile = self.profiles.get(emp_id)
-					if not profile or not is_technician_qualified(profile, self.required_skills):
-						continue
 				eligible_ids.append(emp_id)
 			self.tech_ids = eligible_ids
 		self._tech_id_set = set(self.tech_ids)
 		if self.tech_ids:
 			self.leaves_by_emp = fetch_leaves_by_employee(self.tech_ids, start_dt, horizon_end_dt)
 
-	def _get_base_shift(self, emp_id: str, seg_date: str) -> Optional[Dict[str, Any]]:
+	def _get_base_shift(self, emp_id: str, seg_date: str) -> dict[str, Any] | None:
 		key = (emp_id, seg_date)
 		if key not in self._base_shift_cache:
 			self._base_shift_cache[key] = get_technician_shift_window(
@@ -229,7 +203,7 @@ class _SlotSearchContext:
 			)
 		return self._base_shift_cache[key]
 
-	def _get_effective_shift(self, emp_id: str, seg_date: str) -> Optional[Dict[str, Any]]:
+	def _get_effective_shift(self, emp_id: str, seg_date: str) -> dict[str, Any] | None:
 		key = (emp_id, seg_date)
 		if key not in self._eff_shift_cache:
 			base_shift = self._get_base_shift(emp_id, seg_date)
@@ -250,13 +224,13 @@ class _SlotSearchContext:
 			exclude_entry=self.exclude_entry,
 			fields=fields,
 		)
-		match_kinds: List[Optional[str]] = [None] * len(entries)
+		match_kinds: list[str | None] = [None] * len(entries)
 		if self.vehicle_identity and entries:
 			target_id, cand_ids = resolve_conflict_identities_batch(self.vehicle_identity, entries)
 			match_kinds = [match_booking_conflict(target_id, cid) for cid in cand_ids]
 
 		for idx, entry in enumerate(entries):
-			entry_span_dt: Optional[Tuple[datetime, datetime]] = None
+			entry_span_dt: tuple[datetime, datetime] | None = None
 			bay = entry.get("service_bay")
 			if bay and bay in self._candidate_bay_set:
 				entry_span_dt = entry_datetimes(entry, is_holiday_fn=self.is_holiday)
@@ -305,12 +279,12 @@ class _SlotSearchContext:
 		self,
 		prop_start_dt: datetime,
 		prop_end_dt: datetime,
-	) -> Tuple[bool, Optional[str], Optional[str]]:
+	) -> tuple[bool, str | None, str | None]:
 		for ex_s, ex_e, entry_name in self.vehicle_intervals:
 			if intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e):
 				return False, entry_name, "vehicle"
 		if self.phone_intervals:
-			overlapping_phone_spans: List[Tuple[datetime, datetime]] = []
+			overlapping_phone_spans: list[tuple[datetime, datetime]] = []
 			first_phone_entry: Optional[str] = None
 			for ex_s, ex_e, entry_name in self.phone_intervals:
 				if intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e):
@@ -329,7 +303,7 @@ class _SlotSearchContext:
 		self,
 		prop_start_dt: datetime,
 		prop_end_dt: datetime,
-	) -> Tuple[int, bool, Optional[str], Optional[str]]:
+	) -> tuple[int, bool, str | None, str | None]:
 		if self.service_bay:
 			is_occupied = any(
 				intervals_overlap(prop_start_dt, prop_end_dt, ex_s, ex_e)
@@ -353,9 +327,9 @@ class _SlotSearchContext:
 
 	def _eval_tech_capacity(
 		self,
-		span: Dict[str, Any],
+		span: dict[str, Any],
 		avail_bays_count: int,
-	) -> Tuple[Optional[int], int, Optional[str], bool, Optional[str], Optional[str]]:
+	) -> tuple[int | None, int, str | None, bool, str | None, str | None]:
 		tech_available = True
 		tech_reason: Optional[str] = None
 		conflict_entry: Optional[str] = None
@@ -471,7 +445,7 @@ class _SlotSearchContext:
 		*,
 		include_all: bool = False,
 		max_slots: Optional[int] = None,
-	) -> List[Dict[str, Any]]:
+	) -> list[dict[str, Any]]:
 		"""Build available (and optional unavailable) slot dicts for one date using preloaded data."""
 		if not self.valid_hours:
 			return []
@@ -480,7 +454,7 @@ class _SlotSearchContext:
 		slot_limit = cint(max_slots) if max_slots else 0
 		step = timedelta(minutes=self.interval)
 		curr_time = self.op_start
-		slots: List[Dict[str, Any]] = []
+		slots: list[dict[str, Any]] = []
 
 		while curr_time < self.op_end:
 			if self.bs_td and self.be_td and self.bs_td <= curr_time < self.be_td:
@@ -603,18 +577,19 @@ class _SlotSearchContext:
 
 
 def search_day_slots(
-	target_date: Union[str, date, datetime],
-	duration_minutes: Union[int, float],
+	target_date: str | date | datetime,
+	duration_minutes: int | float,
 	*,
-	required_tags: Optional[Union[str, List[str]]] = None,
-	service_bay: Optional[str] = None,
-	max_slots: Optional[int] = None,
-	technician: Optional[str] = None,
+	required_tags: str | list[str] | None = None,
+	service_bay: str | None = None,
+	max_slots: int | None = None,
+	technician: str | None = None,
 	include_all: bool = False,
-	exclude_entry: Optional[str] = None,
-	vehicle_identity: Optional[Any] = None,
-	required_skills: Optional[Any] = None,
-) -> List[Dict[str, Any]]:
+	exclude_entry: str | None = None,
+	vehicle_identity: Any | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
+) -> list[dict[str, Any]]:
 	"""Return slots for a single date using a single batched snapshot load."""
 	ctx = _SlotSearchContext(
 		start_date=target_date,
@@ -626,6 +601,7 @@ def search_day_slots(
 		exclude_entry=exclude_entry,
 		vehicle_identity=vehicle_identity,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 	)
 	return ctx.slots_for_date(target_date, include_all=include_all, max_slots=max_slots)
 
@@ -633,15 +609,16 @@ def search_day_slots(
 def find_next_available_slot_batch(
 	start_dt: date,
 	max_days: int,
-	duration_minutes: Union[int, float],
+	duration_minutes: int | float,
 	*,
-	required_tags: Optional[Union[str, List[str]]] = None,
-	service_bay: Optional[str] = None,
-	technician: Optional[str] = None,
-	exclude_entry: Optional[str] = None,
-	vehicle_identity: Optional[Any] = None,
-	required_skills: Optional[Any] = None,
-) -> Optional[Dict[str, Any]]:
+	required_tags: str | list[str] | None = None,
+	service_bay: str | None = None,
+	technician: str | None = None,
+	exclude_entry: str | None = None,
+	vehicle_identity: Any | None = None,
+	required_skills: Any | None = None,
+	required_capabilities: Any | None = None,
+) -> dict[str, Any] | None:
 	"""Find the earliest non-holiday date after start_dt (up to max_days) with open slots."""
 	if max_days <= 0:
 		return None
@@ -658,6 +635,7 @@ def find_next_available_slot_batch(
 		exclude_entry=exclude_entry,
 		vehicle_identity=vehicle_identity,
 		required_skills=required_skills,
+		required_capabilities=required_capabilities,
 	)
 	if not ctx.valid_hours:
 		return None

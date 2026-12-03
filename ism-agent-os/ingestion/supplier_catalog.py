@@ -51,8 +51,6 @@ _HEADER_ALIASES = {
 	"valuation_rate": "cost",
 	"qty": "qty",
 	"quantity": "qty",
-	"revision": "revision",
-	"rev": "revision",
 	"oem": "oem_num",
 	"oem#": "oem_num",
 	"oem_num": "oem_num",
@@ -79,7 +77,7 @@ _HEADER_ALIASES = {
 	"shelf": "default_bin_location",
 }
 
-_CANONICAL_PIPE_HEADER = "Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#"
+_CANONICAL_PIPE_HEADER = "Part# | Description | Source | Condition | Rate | Cost | Qty | OEM#"
 
 
 class SupplierCatalogSanitizer:
@@ -164,7 +162,7 @@ class SupplierCatalogSanitizer:
 			output.append(
 				f"{record['part_num']} | {record['description']} | {record['source']} | "
 				f"{record['condition']} | {record['rate']} | {record['cost']} | "
-				f"{record['qty']} | {record['revision']} | {record['oem_num']}"
+				f"{record['qty']} | {record['oem_num']}"
 			)
 		return "\n".join(output)
 
@@ -285,7 +283,6 @@ def _build_structured_item(
 		"unit_rate": unit_rate,
 		"valuation_rate": valuation_rate,
 		"qty": _parse_float(mapped.get("qty"), 1.0),
-		"revision": str(mapped.get("revision") or "").strip(),
 		"oem_part_number": oem_num or (part_num if source == "OEM" else ""),
 	}
 	if pricing_meta is not None:
@@ -401,8 +398,7 @@ _POSITIONAL_COL_MAP = {
 	"rate": 4,
 	"cost": 5,
 	"qty": 6,
-	"revision": 7,
-	"oem_num": 8,
+	"oem_num": 7,
 }
 
 
@@ -427,7 +423,6 @@ def _extract_row(
 		"rate": _clean_number(get("rate", "0")),
 		"cost": _clean_number(get("cost", "0")),
 		"qty": _clean_number(get("qty", "1"), default="1"),
-		"revision": get("revision", ""),
 		"oem_num": get("oem_num", ""),
 		"tesla_oem_price": _clean_number(get("tesla_oem_price", ""), default=""),
 		"default_bin_location": get("default_bin_location", ""),

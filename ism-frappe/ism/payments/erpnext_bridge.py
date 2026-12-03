@@ -237,7 +237,7 @@ def _get_square_settings_snapshot_safe() -> dict[str, Any]:
 	singles = frappe.db.get_singles_dict("ISM Settings") or {}
 	return {
 		"environment": _clean_str(singles.get("square_environment")) or SQUARE_ENV_DISABLED,
-		"currency": _clean_str(singles.get("square_currency")) or SQUARE_CURRENCY,
+		"currency": SQUARE_CURRENCY,
 		"mode_of_payment": _clean_str(singles.get("square_mode_of_payment")) or SQUARE_DEFAULT_MOP,
 		"bank_account": _clean_str(singles.get("square_bank_account")),
 		"application_id": _clean_str(singles.get("square_application_id")),
@@ -290,6 +290,7 @@ def _format_square_api_error(exc: Exception) -> str:
 
 
 def _build_charge_result(tx, *, idempotent_replay: bool = False) -> SquareChargeResult:
+	meta = tx.get_gateway_metadata() if hasattr(tx, "get_gateway_metadata") else {}
 	return SquareChargeResult(
 		transaction=tx.name,
 		repair_order=tx.repair_order,
@@ -302,13 +303,13 @@ def _build_charge_result(tx, *, idempotent_replay: bool = False) -> SquareCharge
 		currency=tx.currency or SQUARE_CURRENCY,
 		idempotency_key=tx.idempotency_key,
 		square_payment_id=tx.square_payment_id or None,
-		square_status=tx.square_status or None,
+		square_status=meta.get("square_status") or None,
 		payment_entry=tx.payment_entry or None,
-		paid_to_account=tx.paid_to_account or None,
+		paid_to_account=meta.get("paid_to_account") or None,
 		card_brand=tx.card_brand or None,
 		card_last4=tx.card_last4 or None,
 		receipt_url=tx.square_receipt_url or None,
-		receipt_number=tx.square_receipt_number or None,
+		receipt_number=meta.get("square_receipt_number") or None,
 		posted_at=str(tx.posted_at) if tx.posted_at else None,
 		idempotent_replay=bool(idempotent_replay),
 		error_message=tx.error_message or None,
@@ -520,19 +521,23 @@ def _unwrap_square_payment(square_payment: dict[str, Any] | None) -> dict[str, A
 
 
 def _record_webhook_event_id(tx, event_id: str | None, event_type: str | None) -> bool:
-	"""Check & record webhook event_id on tx. Returns True if duplicate (already processed)."""
+	"""Check & record webhook event_id in gateway_metadata. Returns True if duplicate (already processed)."""
 	if not event_id:
 		return False
-	processed = _load_json_list(tx.processed_webhook_event_ids)
+	meta = tx.get_gateway_metadata() if hasattr(tx, "get_gateway_metadata") else {}
+	processed = meta.get("processed_webhook_event_ids")
+	if not isinstance(processed, list):
+		processed = []
 	if event_id in processed:
 		return True
 	processed.append(event_id)
 	if len(processed) > _MAX_PROCESSED_WEBHOOK_IDS:
 		processed = processed[-_MAX_PROCESSED_WEBHOOK_IDS:]
-	tx.processed_webhook_event_ids = json.dumps(processed)
-	tx.last_webhook_event_id = event_id
+	meta["processed_webhook_event_ids"] = processed
+	meta["last_webhook_event_id"] = event_id
 	if event_type:
-		tx.last_webhook_event_type = event_type
+		meta["last_webhook_event_type"] = event_type
+	tx.set_gateway_metadata(meta)
 	return False
 
 
@@ -573,8 +578,7 @@ def _lock_ro_row(ro_name: str) -> dict[str, Any] | None:
 	rows = frappe.db.sql(
 		"""
 		SELECT name, customer, company, currency, status, sales_invoice,
-		       grand_total, deposit_amount, paid_amount, outstanding_amount,
-		       deposit_request_status, deposit_request_amount
+		       grand_total, deposit_amount, paid_amount, outstanding_amount
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -659,7 +663,7 @@ def execute_tokenized_payment(
 	if square_env == SQUARE_ENV_DISABLED:
 		frappe.throw(_("Online Square payments are currently disabled."), frappe.ValidationError)
 	assert_cad_currency(
-		settings.get("currency") or settings.get("square_currency") or SQUARE_CURRENCY,
+		settings.get("currency") or SQUARE_CURRENCY,
 		context="ISM Settings Square",
 	)
 
@@ -714,12 +718,15 @@ def execute_tokenized_payment(
 				),
 				frappe.ValidationError,
 			)
-		if (ro_row.get("deposit_request_status") or "") != DEPOSIT_REQ_REQUESTED:
+		from ism.payments.deposit_requests import find_active_deposit_request_tx
+
+		active_dep_req = find_active_deposit_request_tx(ro_name, for_update=True)
+		if not active_dep_req:
 			frappe.throw(
 				_("No active manual deposit request exists for Repair Order {0}.").format(ro_name),
 				frappe.ValidationError,
 			)
-		server_amount = flt(ro_row.get("deposit_request_amount"), 2)
+		server_amount = flt(active_dep_req.get("amount"), 2)
 		if server_amount <= 0:
 			frappe.throw(
 				_("Deposit request amount for Repair Order {0} must be greater than zero.").format(ro_name),
@@ -890,7 +897,7 @@ def execute_tokenized_payment(
 				return _build_charge_result(tx_doc)
 			status_before = tx_doc.status
 			tx_doc.status = TX_STATUS_FAILED
-			tx_doc.square_status = "FAILED"
+			tx_doc.update_gateway_metadata({"square_status": "FAILED"})
 			tx_doc.error_message = clean_err
 			tx_doc.append_audit_entry(
 				source="sync_api",
@@ -913,7 +920,7 @@ def execute_tokenized_payment(
 			err_msg = _sanitize_error_message(f"Unexpected Square charge error: {exc}")
 			if isinstance(exc, frappe.ValidationError):
 				tx_doc.status = TX_STATUS_FAILED
-				tx_doc.square_status = "FAILED"
+				tx_doc.update_gateway_metadata({"square_status": "FAILED"})
 				event_type = "payment.failed"
 			else:
 				tx_doc.status = TX_STATUS_PENDING
@@ -965,7 +972,9 @@ def retry_square_payment_posting(
 
 	payment_payload = _unwrap_square_payment(raw_payment)
 
-	audit_entries = _load_json_list(tx.webhook_audit_trace)
+	tx_meta = tx.get_gateway_metadata() if hasattr(tx, "get_gateway_metadata") else {}
+	raw_audit = tx_meta.get("webhook_audit_trace")
+	audit_entries = raw_audit if isinstance(raw_audit, list) else []
 	has_amount_mismatch = any(
 		isinstance(entry, dict)
 		and (
@@ -1088,14 +1097,17 @@ def reconcile_and_post_square_payment(
 
 	if sq_payment_id and not tx.square_payment_id:
 		tx.square_payment_id = sq_payment_id
+	meta_updates: dict[str, Any] = {}
 	if sq_order_id:
-		tx.square_order_id = sq_order_id
+		meta_updates["square_order_id"] = sq_order_id
 	if sq_location_id:
-		tx.square_location_id = sq_location_id
+		meta_updates["square_location_id"] = sq_location_id
 	if sq_receipt_url:
 		tx.square_receipt_url = sq_receipt_url
 	if sq_receipt_number:
-		tx.square_receipt_number = sq_receipt_number
+		meta_updates["square_receipt_number"] = sq_receipt_number
+	if meta_updates:
+		tx.update_gateway_metadata(meta_updates)
 	if card_brand:
 		tx.card_brand = card_brand
 	if card_last4 and _CARD_LAST4_RE.fullmatch(card_last4):
@@ -1127,7 +1139,7 @@ def reconcile_and_post_square_payment(
 			frappe.db.commit()  # nosemgrep
 			return _build_charge_result(tx, idempotent_replay=True)
 
-		tx.square_status = sq_status_upper
+		tx.update_gateway_metadata({"square_status": sq_status_upper})
 
 		# Strict CAD & amount_cents verification before posting
 		currency_ok = (paid_currency or "").upper() == SQUARE_CURRENCY
@@ -1363,13 +1375,45 @@ def reconcile_and_post_square_payment(
 			return _handle_pe_posting_error(exc)
 
 		tx.payment_entry = pe.name
-		tx.paid_to_account = acct_cfg["bank_account"]
+		tx.update_gateway_metadata({"paid_to_account": acct_cfg["bank_account"]})
 		tx.posted_at = now_datetime()
 		tx.status = TX_STATUS_POSTED
 		tx.erpnext_sync_status = (
 			_SYNC_STATUS_MANUAL_REVIEW if manual_review_needed else _SYNC_STATUS_POSTED
 		)
 		tx.error_message = overpayment_msg
+
+		if tx.payment_intent == INTENT_MANUAL_DEPOSIT:
+			from ism.payments.deposit_requests import find_active_deposit_request_tx
+
+			dep_meta: dict[str, Any] = {
+				"status": DEPOSIT_REQ_PAID,
+				"paid_at": str(tx.posted_at),
+				"transaction": tx.name,
+			}
+			active_req = find_active_deposit_request_tx(tx.repair_order, for_update=True)
+			if active_req and active_req.get("name") != tx.name:
+				req_doc = frappe.get_doc("ISM Payment Transaction", active_req["name"])
+				req_meta = req_doc.get_gateway_metadata()
+				existing_dep = (
+					dict(req_meta.get("deposit_request"))
+					if isinstance(req_meta.get("deposit_request"), dict)
+					else {}
+				)
+				dep_meta = {
+					**existing_dep,
+					"status": DEPOSIT_REQ_PAID,
+					"paid_at": str(tx.posted_at),
+					"transaction": tx.name,
+				}
+				req_meta["is_deposit_request_placeholder"] = True
+				req_meta["superseded_by"] = tx.name
+				req_meta["deposit_request"] = dep_meta
+				req_doc.status = TX_STATUS_VOIDED
+				req_doc.set_gateway_metadata(req_meta)
+				req_doc.save(ignore_permissions=True)
+			tx.update_gateway_metadata({"deposit_request": dep_meta})
+
 		tx.append_audit_entry(
 			source=source,
 			event_type=webhook_event_type or "payment.posted",
@@ -1382,17 +1426,6 @@ def reconcile_and_post_square_payment(
 			status_after=TX_STATUS_POSTED,
 		)
 		tx.save(ignore_permissions=True)
-
-		if tx.payment_intent == INTENT_MANUAL_DEPOSIT:
-			frappe.db.set_value(
-				"Repair Order",
-				tx.repair_order,
-				{
-					"deposit_request_status": DEPOSIT_REQ_PAID,
-					"deposit_request_paid_at": tx.posted_at,
-					"deposit_request_transaction": tx.name,
-				},
-			)
 
 		if manual_review_needed and overpayment_msg:
 			_emit_payment_alert(
@@ -1453,7 +1486,7 @@ def reconcile_and_post_square_payment(
 			frappe.db.commit()
 			return _build_charge_result(tx, idempotent_replay=True)
 
-		tx.square_status = sq_status_upper
+		tx.update_gateway_metadata({"square_status": sq_status_upper})
 		tx.status = TX_STATUS_PENDING
 		tx.append_audit_entry(
 			source=source,
@@ -1468,8 +1501,8 @@ def reconcile_and_post_square_payment(
 		return _build_charge_result(tx)
 
 	if sq_status_upper in ("CANCELED", "FAILED"):
-		prev_square_status = (tx.square_status or "").upper()
-		tx.square_status = sq_status_upper
+		prev_square_status = str(tx.get_gateway_metadata().get("square_status") or "").upper()
+		tx.update_gateway_metadata({"square_status": sq_status_upper})
 		if tx.payment_entry:
 			# NEVER cancel submitted Payment Entry / Sales Invoice from webhook
 			post_fail_msg = (
@@ -1557,7 +1590,7 @@ def reconcile_and_post_square_payment(
 		return _build_charge_result(tx)
 
 	if sq_status_upper and not tx.payment_entry and tx.status not in _TERMINAL_TX_STATUSES:
-		tx.square_status = sq_status_upper
+		tx.update_gateway_metadata({"square_status": sq_status_upper})
 	tx.append_audit_entry(
 		source=source,
 		event_type=webhook_event_type or "payment.status_observed",
@@ -1635,7 +1668,9 @@ def _handle_refund_webhook_event(tx_name: str, event: WebhookEventNormalized) ->
 			"erpnext_sync_status": tx.erpnext_sync_status,
 		}
 
-	refunds = [r for r in _load_json_list(tx.refund_ids_json) if isinstance(r, dict)]
+	tx_meta = tx.get_gateway_metadata() if hasattr(tx, "get_gateway_metadata") else {}
+	raw_refunds = tx_meta.get("refund_ids")
+	refunds = [r for r in (raw_refunds if isinstance(raw_refunds, list) else []) if isinstance(r, dict)]
 	if refund_id:
 		updated = False
 		incoming_rank = _REFUND_STATUS_PRECEDENCE.get(refund_status, 0)
@@ -1659,7 +1694,7 @@ def _handle_refund_webhook_event(tx_name: str, event: WebhookEventNormalized) ->
 				"currency": refund_currency,
 				"updated_at": str(now_datetime()),
 			})
-	tx.refund_ids_json = json.dumps(refunds)
+	tx.update_gateway_metadata({"refund_ids": refunds})
 
 	completed_refund_cents = sum(
 		int(r.get("amount_cents") or 0)

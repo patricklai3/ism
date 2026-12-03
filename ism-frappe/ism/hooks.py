@@ -129,7 +129,6 @@ after_install = "ism.setup.after_install"
 permission_query_conditions = {
 	"Repair Order": "ism.permissions.repair_order_permission_query_conditions",
 	"Schedule Entry": "ism.permissions.schedule_entry_permission_query_conditions",
-	"Shop Board Thread": "ism.permissions.shop_board_thread_permission_query_conditions",
 	"Shop Board Event": "ism.permissions.shop_board_event_permission_query_conditions",
 	"Shop Action Item": "ism.permissions.shop_action_item_permission_query_conditions",
 }
@@ -137,7 +136,6 @@ permission_query_conditions = {
 has_permission = {
 	"Repair Order": "ism.permissions.repair_order_has_permission",
 	"Schedule Entry": "ism.permissions.schedule_entry_has_permission",
-	"Shop Board Thread": "ism.permissions.shop_board_thread_has_permission",
 	"Shop Board Event": "ism.permissions.shop_board_event_has_permission",
 	"Shop Action Item": "ism.permissions.shop_action_item_has_permission",
 }
@@ -154,9 +152,6 @@ website_route_rules = [
 ]
 
 doc_events = {
-	"Customer": {
-		"on_trash": "ism.ism.doctype.repair_vehicle.repair_vehicle.on_customer_trash",
-	},
 	"ISM Settings": {
 		"on_update": "ism.scheduling.time_utils.invalidate_shop_settings_cache",
 	},
@@ -187,7 +182,6 @@ doc_events = {
 	},
 	"Repair Order": {
 		"after_insert": [
-			"ism.board.projections.on_repair_order_after_insert",
 			"ism.signals.on_repair_order_inspection_findings",
 		],
 		"on_update": [
@@ -214,7 +208,6 @@ doc_events = {
 
 scheduler_events = {
 	"daily": [
-		"ism.comms.otp.cleanup_expired_otp_challenges",
 		"ism.comms.sessions.cleanup_expired_portal_sessions",
 		"ism.portal.pin_vault.purge_stale_closed_ro_pins",
 	],
@@ -255,9 +248,7 @@ scheduler_events = {
 # -----------------------------------------------------------
 
 ignore_links_on_delete = [
-	"Repair Order Schedule Entry",
 	"SMS Audit Log",
-	"Portal OTP Challenge",
 	"Customer Portal Session",
 ]
 

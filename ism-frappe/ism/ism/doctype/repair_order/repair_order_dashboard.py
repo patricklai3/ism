@@ -21,7 +21,7 @@ def get_data():
 			},
 			{
 				"label": "Procurement & Billing",
-				"items": ["Purchase Order", "Request for Quotation", "Sales Invoice"],
+				"items": ["Purchase Order", "Sales Invoice"],
 			},
 			{
 				"label": "Shop Floor Actions",

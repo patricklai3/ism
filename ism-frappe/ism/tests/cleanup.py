@@ -13,9 +13,8 @@ isolation against a clean Golden DB and never invoke this module.
 import frappe
 
 from ism.tests.constants import (
-	CANONICAL_EQUIPMENT_TAGS,
 	CANONICAL_SERVICE_BAYS,
-	STANDARD_SCHEDULE_ENTRY_TYPES,
+	CANONICAL_SHOP_CAPABILITIES,
 	TEST_CUSTOM_DOCPERM_ROLES,
 	TEST_PREFIX,
 	TEST_VINS,
@@ -106,8 +105,7 @@ def cleanup_all_test_data(verbose: bool = True):
 	_cleanup_customers(test_customers, stub_customers_created, log, errors)
 	_cleanup_suppliers(test_suppliers, log, errors)
 	_cleanup_service_bays(log, errors)
-	_cleanup_equipment_tags(log, errors)
-	_cleanup_schedule_entry_types(log, errors)
+	_cleanup_shop_capabilities(log, errors)
 	_cleanup_inspection_templates(log, errors)
 	_cleanup_service_packages(log, errors)
 	_cleanup_items(log, errors)
@@ -177,15 +175,6 @@ def _cleanup_payment_transactions(test_customers, test_ros, log, errors):
 		fields=["name", "customer", "repair_order"],
 	):
 		if _is_test_customer_party(tx.customer, test_customers) or (tx.repair_order and tx.repair_order in test_ros):
-			if tx.repair_order and frappe.db.exists("Repair Order", tx.repair_order):
-				if frappe.db.has_column("Repair Order", "deposit_request_transaction"):
-					frappe.db.set_value(
-						"Repair Order",
-						tx.repair_order,
-						"deposit_request_transaction",
-						None,
-						update_modified=False,
-					)
 			prev_force_delete = getattr(frappe.flags, "force_delete", False)
 			frappe.flags.force_delete = True
 			try:
@@ -207,20 +196,16 @@ def _cleanup_payment_entries(test_customers, test_suppliers, log, errors):
 
 
 def _doc_matches_test_ro(row, test_ros) -> bool:
-	for field in ("custom_repair_order", "repair_order"):
-		val = row.get(field)
-		if val and val in test_ros:
-			return True
-	return False
+	val = row.get("repair_order")
+	return bool(val and val in test_ros)
 
 
 def _cleanup_purchase_receipts(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Receipt"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Receipt", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Receipt", "repair_order"):
+		fields.append("repair_order")
 	for pr in frappe.get_all("Purchase Receipt", fields=fields):
 		if (
 			_is_test_supplier_party(pr.supplier, test_suppliers)
@@ -234,9 +219,8 @@ def _cleanup_purchase_invoices(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Invoice"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Invoice", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Invoice", "repair_order"):
+		fields.append("repair_order")
 	for pi in frappe.get_all("Purchase Invoice", fields=fields):
 		if (
 			_is_test_supplier_party(pi.supplier, test_suppliers)
@@ -260,9 +244,8 @@ def _cleanup_stock_entries(test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Stock Entry"):
 		return
 	fields = ["name", "title", "from_warehouse", "to_warehouse"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Stock Entry", col):
-			fields.append(col)
+	if frappe.db.has_column("Stock Entry", "repair_order"):
+		fields.append("repair_order")
 	for se in frappe.get_all("Stock Entry", fields=fields):
 		if (
 			_has_test_prefix(se.get("title"))
@@ -277,9 +260,8 @@ def _cleanup_purchase_orders(test_suppliers, test_ros, log, errors):
 	if not frappe.db.exists("DocType", "Purchase Order"):
 		return
 	fields = ["name", "supplier", "title"]
-	for col in ("custom_repair_order", "repair_order"):
-		if frappe.db.has_column("Purchase Order", col):
-			fields.append(col)
+	if frappe.db.has_column("Purchase Order", "repair_order"):
+		fields.append("repair_order")
 	for po in frappe.get_all("Purchase Order", fields=fields):
 		if (
 			_is_test_supplier_party(po.supplier, test_suppliers)
@@ -346,7 +328,7 @@ def _cleanup_schedule_entries(test_customers, test_ros, log, errors):
 		"entry_type",
 		"assigned_technician",
 		"provisional_customer_name",
-		"provisional_vehicle_info",
+		"provisional_vehicle_json",
 		"title",
 	]
 	for se in frappe.get_all("Schedule Entry", fields=fields):
@@ -358,7 +340,7 @@ def _cleanup_schedule_entries(test_customers, test_ros, log, errors):
 			or _has_test_prefix(se.entry_type)
 			or _has_test_prefix(se.assigned_technician)
 			or _has_test_prefix(se.provisional_customer_name)
-			or _has_test_prefix(se.provisional_vehicle_info)
+			or _has_test_prefix(se.provisional_vehicle_json)
 			or _has_test_prefix(se.title)
 		)
 		if is_test:
@@ -392,20 +374,6 @@ def _unlink_and_delete_board_events(event_names, log, errors):
 				frappe.db.set_value(
 					"Shop Action Item", sai_name, "board_event", None, update_modified=False
 				)
-		if frappe.db.has_column("Shop Board Event", "action_item"):
-			for ev_name in names:
-				if frappe.db.exists("Shop Board Event", ev_name):
-					frappe.db.set_value(
-						"Shop Board Event", ev_name, "action_item", None, update_modified=False
-					)
-		for child_ev in frappe.get_all(
-			"Shop Board Event",
-			filters={"parent_event": ["in", names]},
-			pluck="name",
-		):
-			frappe.db.set_value(
-				"Shop Board Event", child_ev, "parent_event", None, update_modified=False
-			)
 		for ev_name in names:
 			_delete_doc_safe("Shop Board Event", ev_name, log, errors)
 	finally:
@@ -492,20 +460,7 @@ def _cleanup_repair_orders(test_ros, log, errors):
 				event_names = set(
 					frappe.get_all("Shop Board Event", filters={"repair_order": ro_name}, pluck="name")
 				)
-				event_names.update(
-					frappe.get_all("Shop Board Event", filters={"thread": f"RO:{ro_name}"}, pluck="name")
-				)
 				_unlink_and_delete_board_events(event_names, log, errors)
-
-			if frappe.db.exists("DocType", "Shop Board Thread"):
-				thread_names = set(
-					frappe.get_all("Shop Board Thread", filters={"repair_order": ro_name}, pluck="name")
-				)
-				ro_key = f"RO:{ro_name}"
-				if frappe.db.exists("Shop Board Thread", ro_key):
-					thread_names.add(ro_key)
-				for thread_name in thread_names:
-					_delete_doc_safe("Shop Board Thread", thread_name, log, errors)
 
 			doc = frappe.get_doc("Repair Order", ro_name)
 			if doc.sales_invoice:
@@ -577,23 +532,11 @@ def _cleanup_customers(test_customers, stub_customers_created, log, errors):
 			if frappe.db.exists("DocType", "Schedule Entry"):
 				for se_name in frappe.get_all("Schedule Entry", filters={"customer": cust}, pluck="name"):
 					_delete_doc_safe("Schedule Entry", se_name, log, errors)
-			if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-				frappe.db.delete("Repair Vehicle Customer", {"customer": cust})
 			_delete_doc_safe("Customer", cust, log, errors)
 		except Exception as e:
 			msg = f"Customer {cust}: {e}"
 			errors.append(msg)
 			log(f"Failed deleting test {msg}")
-
-	if frappe.db.exists("DocType", "Repair Vehicle Customer"):
-		existing_customers = set(frappe.get_all("Customer", pluck="name"))
-		orphan_rvc_names = [
-			row.name
-			for row in frappe.get_all("Repair Vehicle Customer", fields=["name", "customer"])
-			if not row.customer or (_has_test_prefix(row.customer) and row.customer not in existing_customers)
-		]
-		if orphan_rvc_names:
-			frappe.db.delete("Repair Vehicle Customer", {"name": ["in", orphan_rvc_names]})
 
 
 def _cleanup_suppliers(test_suppliers, log, errors):
@@ -618,31 +561,14 @@ def _cleanup_service_bays(log, errors):
 		_delete_doc_safe("Service Bay", bay.name, log, errors)
 
 
-def _cleanup_equipment_tags(log, errors):
-	"""Purge residual test Equipment Tags matching TEST_PREFIX."""
-	if not frappe.db.exists("DocType", "Equipment Tag"):
+def _cleanup_shop_capabilities(log, errors):
+	"""Purge residual test Shop Capabilities matching TEST_PREFIX."""
+	if not frappe.db.exists("DocType", "Shop Capability"):
 		return
-	for tag in frappe.get_all("Equipment Tag", pluck="name"):
-		if tag in CANONICAL_EQUIPMENT_TAGS or not _has_test_prefix(tag):
+	for cap in frappe.get_all("Shop Capability", pluck="name"):
+		if cap in CANONICAL_SHOP_CAPABILITIES or not _has_test_prefix(cap):
 			continue
-		if frappe.db.exists("DocType", "Service Bay Equipment"):
-			frappe.db.delete("Service Bay Equipment", {"equipment_tag": tag})
-		if frappe.db.exists("DocType", "Service Package Equipment"):
-			frappe.db.delete("Service Package Equipment", {"equipment_tag": tag})
-		_delete_doc_safe("Equipment Tag", tag, log, errors)
-
-
-def _cleanup_schedule_entry_types(log, errors):
-	"""Purge residual test Schedule Entry Types matching TEST_PREFIX."""
-	if not frappe.db.exists("DocType", "Schedule Entry Type"):
-		return
-	for entry_type in frappe.get_all("Schedule Entry Type", pluck="name"):
-		if entry_type in STANDARD_SCHEDULE_ENTRY_TYPES or not _has_test_prefix(entry_type):
-			continue
-		if frappe.db.exists("DocType", "Schedule Entry"):
-			for se_name in frappe.get_all("Schedule Entry", filters={"entry_type": entry_type}, pluck="name"):
-				_delete_doc_safe("Schedule Entry", se_name, log, errors)
-		_delete_doc_safe("Schedule Entry Type", entry_type, log, errors)
+		_delete_doc_safe("Shop Capability", cap, log, errors)
 
 
 def _cleanup_inspection_templates(log, errors):

@@ -139,7 +139,8 @@ class TestPortalPinVault(ISMTestCase):
 			as_dict=True,
 		)[0]
 		self.assertNotIn("0427", str(raw_sql_row))
-		self.assertEqual(raw_sql_row.get("pin_to_drive_encrypted"), "********")
+		self.assertEqual(raw_sql_row.get("pin_status"), PIN_STATUS_PROVIDED)
+		self.assertNotIn("0427", str(raw_sql_row.get("vehicle_access_json") or ""))
 
 		ro.reload()
 		self.assertNotIn("0427", str(ro.as_dict()))
@@ -204,7 +205,7 @@ class TestPortalPinVault(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Order",
 			ro_b.name,
-			"pin_to_drive_status",
+			"pin_status",
 			PIN_STATUS_PROVIDED,
 			update_modified=False,
 		)
@@ -372,10 +373,13 @@ class TestPortalPinVault(ISMTestCase):
 			self.assertEqual(res["view_count"], expected_count)
 
 		frappe.set_user("Administrator")
+		from ism.utils.vehicle_access import get_pin_meta
+
 		ro.reload()
-		self.assertEqual(ro.pin_to_drive_view_count, expected_count)
-		self.assertEqual(ro.pin_to_drive_last_viewed_by, sysmgr_user)
-		self.assertTrue(ro.pin_to_drive_last_viewed_at)
+		pin_meta = get_pin_meta(ro)
+		self.assertEqual(pin_meta["view_count"], expected_count)
+		self.assertEqual(pin_meta["last_viewed_by"], sysmgr_user)
+		self.assertTrue(pin_meta["last_viewed_at"])
 
 		comments = frappe.get_all(
 			"Comment",
@@ -400,6 +404,8 @@ class TestPortalPinVault(ISMTestCase):
 
 	def test_auto_purge_on_closed_released_direct_save_and_cancelled(self):
 		"""Transitioning RO to Closed / Released or Cancelled purges __Auth to 0 rows and blocks staff reveal."""
+		from ism.utils.vehicle_access import get_pin_meta
+
 		# 1. Direct save -> Closed / Released
 		ro_close = self._create_ro()
 		pin_vault.submit_ro_pin(ro_close.name, "0427")
@@ -411,10 +417,10 @@ class TestPortalPinVault(ISMTestCase):
 			ro_close.status = "Closed / Released"
 			ro_close.save(ignore_permissions=True)
 
-		self.assertEqual(ro_close.pin_to_drive_status, PIN_STATUS_PURGED)
+		self.assertEqual(ro_close.pin_status, PIN_STATUS_PURGED)
 		ro_close.reload()
-		self.assertEqual(ro_close.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertTrue(ro_close.pin_to_drive_purged_at)
+		self.assertEqual(ro_close.pin_status, PIN_STATUS_PURGED)
+		self.assertTrue(get_pin_meta(ro_close)["purged_at"])
 		self.assertEqual(self._count_auth_rows(ro_close.name), 0)
 
 		purge_events = [
@@ -443,8 +449,8 @@ class TestPortalPinVault(ISMTestCase):
 		ro_cancel.cancel_repair_order()
 		ro_cancel.reload()
 		self.assertEqual(ro_cancel.status, "Cancelled")
-		self.assertEqual(ro_cancel.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertTrue(ro_cancel.pin_to_drive_purged_at)
+		self.assertEqual(ro_cancel.pin_status, PIN_STATUS_PURGED)
+		self.assertTrue(get_pin_meta(ro_cancel)["purged_at"])
 		self.assertEqual(self._count_auth_rows(ro_cancel.name), 0)
 		with self.assertRaises(frappe.PermissionError):
 			pin_vault.get_ro_pin_for_staff(ro_cancel.name)
@@ -454,11 +460,13 @@ class TestPortalPinVault(ISMTestCase):
 		ro_noprompt.status = "Closed / Released"
 		ro_noprompt.save(ignore_permissions=True)
 		ro_noprompt.reload()
-		self.assertEqual(ro_noprompt.pin_to_drive_status, PIN_STATUS_NOT_PROMPTED)
+		self.assertEqual(ro_noprompt.pin_status, PIN_STATUS_NOT_PROMPTED)
 		self.assertEqual(self._count_auth_rows(ro_noprompt.name), 0)
 
 	def test_auto_purge_via_process_payment_and_release(self):
 		"""End-to-end process_payment_and_release() auto-purges __Auth PIN ciphertext to 0 rows."""
+		from ism.utils.vehicle_access import get_pin_meta
+
 		ro = self._create_ro(
 			status="Authorized - In Progress",
 			approval_status="Approved",
@@ -486,8 +494,8 @@ class TestPortalPinVault(ISMTestCase):
 
 		ro.reload()
 		self.assertEqual(ro.status, "Closed / Released")
-		self.assertEqual(ro.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertTrue(ro.pin_to_drive_purged_at)
+		self.assertEqual(ro.pin_status, PIN_STATUS_PURGED)
+		self.assertTrue(get_pin_meta(ro)["purged_at"])
 		self.assertEqual(self._count_auth_rows(ro.name), 0)
 
 		with self.assertRaises(frappe.PermissionError):
@@ -515,7 +523,7 @@ class TestPortalPinVault(ISMTestCase):
 		frappe.db.set_value(
 			"Repair Order",
 			ro_stale.name,
-			"pin_to_drive_status",
+			"pin_status",
 			PIN_STATUS_PROVIDED,
 			update_modified=False,
 		)
@@ -525,7 +533,7 @@ class TestPortalPinVault(ISMTestCase):
 		self.assertGreaterEqual(swept, 1)
 		self.assertEqual(self._count_auth_rows(ro_stale.name), 0)
 		self.assertEqual(
-			frappe.db.get_value("Repair Order", ro_stale.name, "pin_to_drive_status"),
+			frappe.db.get_value("Repair Order", ro_stale.name, "pin_status"),
 			PIN_STATUS_PURGED,
 		)
 
@@ -707,13 +715,15 @@ class TestPortalPinVault(ISMTestCase):
 		for call in mock_rt.call_args_list:
 			self.assertNotIn("0073", str(call.args))
 
+		from ism.utils.vehicle_access import get_pin_meta
+
 		# 3. Cross-SE ciphertext transplant is rejected
 		se_other = self._create_schedule_entry(status="Scheduled")
 		se_cipher = get_decrypted_password(
 			"Schedule Entry", se.name, fieldname="pin_to_drive_encrypted", raise_exception=True
 		)
 		set_encrypted_password("Schedule Entry", se_other.name, se_cipher, fieldname="pin_to_drive_encrypted")
-		frappe.db.set_value("Schedule Entry", se_other.name, "pin_to_drive_status", PIN_STATUS_PROVIDED, update_modified=False)
+		frappe.db.set_value("Schedule Entry", se_other.name, "pin_status", PIN_STATUS_PROVIDED, update_modified=False)
 		with self.assertRaises(frappe.ValidationError):
 			pin_vault.get_schedule_entry_pin_for_staff(se_other.name, channel="Desk")
 		pin_vault.purge_schedule_entry_pin(se_other.name, reason="Cancelled")
@@ -733,8 +743,8 @@ class TestPortalPinVault(ISMTestCase):
 		self.assertEqual(self._count_se_auth_rows(se.name), 0)
 		self.assertEqual(self._count_auth_rows(ro_name), 1)
 		se.reload()
-		self.assertEqual(se.pin_to_drive_status, PIN_STATUS_PURGED)
-		self.assertTrue(se.pin_to_drive_purged_at)
+		self.assertEqual(se.pin_status, PIN_STATUS_PURGED)
+		self.assertTrue(get_pin_meta(se)["purged_at"])
 
 		ro_reveal = pin_vault.get_ro_pin_for_staff(ro_name, channel="Board")
 		self.assertTrue(ro_reveal["available"])
@@ -749,7 +759,7 @@ class TestPortalPinVault(ISMTestCase):
 		self.assertEqual(self._count_auth_rows(ro_name), 0)
 		self.assertEqual(self._count_se_auth_rows(se.name), 0)
 		se.reload()
-		self.assertEqual(se.pin_to_drive_status, PIN_STATUS_PURGED)
+		self.assertEqual(se.pin_status, PIN_STATUS_PURGED)
 
 		# 7. Unlinked Schedule Entry cancellation auto-purges SE PIN
 		se_cancel = self._create_schedule_entry(status="Confirmed")
@@ -762,7 +772,7 @@ class TestPortalPinVault(ISMTestCase):
 		se_cancel.save(ignore_permissions=True)
 		self.assertEqual(self._count_se_auth_rows(se_cancel.name), 0)
 		se_cancel.reload()
-		self.assertEqual(se_cancel.pin_to_drive_status, PIN_STATUS_PURGED)
+		self.assertEqual(se_cancel.pin_status, PIN_STATUS_PURGED)
 
 		# 8. Opt-out on Schedule Entry carries over to Repair Order on manual link
 		se_opt = self._create_schedule_entry(status="Scheduled")
@@ -774,4 +784,4 @@ class TestPortalPinVault(ISMTestCase):
 		se_opt.repair_order = ro_opt.name
 		se_opt.save(ignore_permissions=True)
 		ro_opt.reload()
-		self.assertEqual(ro_opt.pin_to_drive_status, PIN_STATUS_OPTED_OUT)
+		self.assertEqual(ro_opt.pin_status, PIN_STATUS_OPTED_OUT)

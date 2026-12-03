@@ -198,7 +198,6 @@ def _backfill_existing_item_fields(
 	unit_rate,
 	valuation_rate,
 	oem_part_number,
-	revision,
 	warranty_period,
 	default_bin_location=None,
 ):
@@ -211,9 +210,6 @@ def _backfill_existing_item_fields(
 		updated = True
 	if oem_part_number and not item.oem_part_number:
 		item.oem_part_number = oem_part_number
-		updated = True
-	if revision and not item.revision:
-		item.revision = revision
 		updated = True
 	if warranty_period and not item.warranty_period:
 		item.warranty_period = warranty_period
@@ -286,22 +282,17 @@ def _upsert_part_row_on_package_doc(
 	resolved_side: Optional[str] = None,
 ) -> None:
 	s_num = cint(slot_number)
-	slot_label = format_slot_label(s_num)
 
 	existing = None
 	for row in (pkg.items or []):
 		row_snum = cint(getattr(row, "slot_number", None))
-		if row_snum == 0 and getattr(row, "component_slot", None):
-			row_snum = parse_slot_number(row.component_slot)
-		if row.item_code == item_doc.name and (s_num == 0 or row_snum == s_num or row.component_slot == slot_label):
+		if row.item_code == item_doc.name and (s_num == 0 or row_snum == s_num):
 			existing = row
 			break
 
 	if is_default and s_num > 0:
 		for row in (pkg.items or []):
 			row_snum = cint(getattr(row, "slot_number", None))
-			if row_snum == 0 and getattr(row, "component_slot", None):
-				row_snum = parse_slot_number(row.component_slot)
 			if row_snum == s_num and row.item_code != item_doc.name:
 				row.is_default = 0
 
@@ -316,7 +307,6 @@ def _upsert_part_row_on_package_doc(
 
 	if existing:
 		existing.slot_number = s_num
-		existing.component_slot = slot_label
 		if is_default:
 			existing.is_default = 1
 		if qty:
@@ -329,15 +319,8 @@ def _upsert_part_row_on_package_doc(
 			"items",
 			{
 				"slot_number": s_num,
-				"component_slot": slot_label,
 				"item_code": item_doc.name,
-				"item_name": item_doc.item_name,
 				"is_default": cint(is_default),
-				"part_source": getattr(item_doc, "part_source", "OEM") or "OEM",
-				"part_condition": getattr(item_doc, "part_condition", "New") or "New",
-				"oem_part_number": getattr(item_doc, "oem_part_number", "") or "",
-				"warranty_period": getattr(item_doc, "warranty_period", "12 Months / 20,000 km")
-				or "12 Months / 20,000 km",
 				"qty": flt(qty) or 1.0,
 				"rate": resolved_rate,
 				"side": final_side,
@@ -450,7 +433,6 @@ def _upsert_part_core(
 	part_source="OEM",
 	part_condition="New",
 	oem_part_number=None,
-	revision=None,
 	brand=None,
 	warranty_period="12 Months / 20,000 km",
 	unit_rate=0.0,
@@ -479,7 +461,6 @@ def _upsert_part_core(
 	part_source_str = optional_str(part_source, "Part Source") or "OEM"
 	part_condition_str = optional_str(part_condition, "Part Condition") or "New"
 	oem_part_number = optional_str(oem_part_number, "OEM Part Number")
-	revision = optional_str(revision, "Revision")
 	brand = optional_str(brand, "Brand")
 	warranty_period = optional_str(warranty_period, "Warranty Period") or "12 Months / 20,000 km"
 	stock_uom = optional_str(stock_uom, "Stock UOM")
@@ -552,11 +533,9 @@ def _upsert_part_core(
 		item.standard_rate = unit_rate_val
 		item.valuation_rate = valuation_rate_val
 		item.description = f"{part_name} [{norm_source} - {norm_condition}]"
-		item.is_vehicle_part = 1
 		item.part_source = norm_source
 		item.part_condition = norm_condition
 		item.oem_part_number = oem_part_number or ""
-		item.revision = revision or ""
 		if brand and frappe.db.exists("Brand", brand):
 			item.brand = brand
 		item.warranty_period = warranty_period or "12 Months / 20,000 km"
@@ -576,7 +555,6 @@ def _upsert_part_core(
 				unit_rate_val,
 				valuation_rate_val,
 				oem_part_number,
-				revision,
 				warranty_period,
 				default_bin_location=resolved_default_bin,
 			)
@@ -590,7 +568,6 @@ def _upsert_part_core(
 			unit_rate_val,
 			valuation_rate_val,
 			oem_part_number,
-			revision,
 			warranty_period,
 			default_bin_location=resolved_default_bin,
 		)
@@ -636,7 +613,6 @@ def _upsert_part_core(
 		"part_source": norm_source,
 		"part_condition": norm_condition,
 		"oem_part_number": item.oem_part_number or oem_part_number or "",
-		"revision": item.revision or revision or "",
 		"brand": item.brand or brand or "",
 		"warranty_period": item.warranty_period or warranty_period,
 		"unit_rate": flt(item.standard_rate) or unit_rate_val,
@@ -660,7 +636,6 @@ def quick_create_part(
 	part_source="OEM",
 	part_condition="New",
 	oem_part_number=None,
-	revision=None,
 	brand=None,
 	warranty_period="12 Months / 20,000 km",
 	unit_rate=0.0,
@@ -686,7 +661,6 @@ def quick_create_part(
 		part_source=part_source,
 		part_condition=part_condition,
 		oem_part_number=oem_part_number,
-		revision=revision,
 		brand=brand,
 		warranty_period=warranty_period,
 		unit_rate=unit_rate,
@@ -767,8 +741,7 @@ def _parse_raw_import_lines(raw_text, default_source, default_condition):
 			"unit_rate": flt(parts[4]) if len(parts) > 4 and parts[4] else 0.0,
 			"valuation_rate": flt(parts[5]) if len(parts) > 5 and parts[5] else 0.0,
 			"qty": flt(parts[6]) if len(parts) > 6 and parts[6] else 1.0,
-			"revision": parts[7] if len(parts) > 7 and parts[7] else "",
-			"oem_part_number": parts[8] if len(parts) > 8 and parts[8] else "",
+			"oem_part_number": parts[7] if len(parts) > 7 and parts[7] else "",
 		}
 
 
@@ -828,7 +801,6 @@ def _import_part_record(
 	valuation_rate = _first_present_flt(record, ("valuation_rate", "cost", "cost_price"), 0.0)
 	qty = _coerce_item_qty(_first_present_flt(record, ("qty", "quantity"), 1.0))
 
-	revision = scalar_str(record.get("revision") or record.get("rev"), "Revision") or ""
 	oem_num = scalar_str(
 		record.get("oem_part_number") or record.get("oem_part_no") or record.get("oem"),
 		"OEM Part Number",
@@ -859,7 +831,6 @@ def _import_part_record(
 		part_source=source,
 		part_condition=condition,
 		oem_part_number=oem_num,
-		revision=revision,
 		brand=scalar_str(record.get("brand"), "Brand"),
 		warranty_period=scalar_str(record.get("warranty_period") or record.get("warranty"), "Warranty Period")
 		or "12 Months / 20,000 km",
@@ -953,7 +924,7 @@ def bulk_import_parts(
 
 	Structured `items` accepts a list[dict], single dict, or JSON string.
 	Legacy delimited `raw_text` (or positional string passed as `items`) parses:
-	Part# | Description | Source | Condition | Rate | Cost | Qty | Revision | OEM#
+	Part# | Description | Source | Condition | Rate | Cost | Qty | OEM#
 	"""
 	_reject_isolated_technician(_("Technicians cannot bulk import catalog parts."))
 	frappe.has_permission("Item", "create", throw=True)
@@ -1107,20 +1078,19 @@ def get_component_alternates(
 				if not row.item_code:
 					continue
 				row_snum = cint(getattr(row, "slot_number", None))
-				if row_snum == 0 and getattr(row, "component_slot", None):
-					row_snum = parse_slot_number(row.component_slot)
+				row_slot_label = format_slot_label(row_snum)
 
 				is_in_slot = (target_slot_num is not None and row_snum == target_slot_num) or (
-					component_slot and row.component_slot == component_slot
+					component_slot and row_slot_label == component_slot
 				)
-				is_unassigned = row_snum == 0 or row.component_slot == "Unassigned"
+				is_unassigned = row_snum == 0
 
 				if is_in_slot or is_unassigned or not component_slot:
 					alt_entry: dict[str, Any] = {
 						"item_code": row.item_code,
-						"item_name": row.item_name or row.item_code,
+						"item_name": row.item_code,
 						"slot_number": row_snum,
-						"component_slot": format_slot_label(row_snum),
+						"component_slot": row_slot_label,
 						"is_unassigned": 1 if is_unassigned and not is_in_slot else 0,
 						"is_default": cint(getattr(row, "is_default", 0)),
 						"qty": flt(row.qty) or 1.0,
@@ -1170,7 +1140,6 @@ def get_component_alternates(
 		"part_source",
 		"part_condition",
 		"oem_part_number",
-		"revision",
 		"brand",
 		"warranty_period",
 		"stock_uom",
@@ -1195,7 +1164,6 @@ def get_component_alternates(
 			data["part_source"] = it_doc.part_source or "OEM"
 			data["part_condition"] = it_doc.part_condition or "New"
 			data["oem_part_number"] = it_doc.oem_part_number or oem_part_number or ""
-			data["revision"] = it_doc.revision or ""
 			data["brand"] = it_doc.brand or ""
 			data["warranty_period"] = it_doc.warranty_period or "12 Months / 20,000 km"
 			data["stock_uom"] = it_doc.stock_uom or "Nos"
@@ -1343,30 +1311,8 @@ def search_service_packages(
 		order_by="modified desc",
 	)
 
-	pkg_names = [pkg["name"] for pkg in packages]
-	compat_by_parent = {}
-	if pkg_names:
-		compat_rows = frappe.get_all(
-			"Service Package Generation",
-			filters={"parenttype": "Service Package", "parent": ["in", pkg_names]},
-			fields=[
-				"parent",
-				"applicable_model",
-				"generation_name",
-				"date_range",
-				"year_from",
-				"month_from",
-				"year_to",
-				"month_to",
-				"manual_base_url",
-			],
-		)
-		for crow in compat_rows:
-			compat_by_parent.setdefault(crow["parent"], []).append(crow)
-
 	results = []
 	for pkg in packages:
-		pkg["generation_compatibility"] = compat_by_parent.get(pkg["name"], [])
 		if (not pkg.get("applicable_model") or not pkg.get("applicable_generation")) and pkg.get("tesla_manual_url"):
 			url_meta = parse_tesla_manual_url(pkg["tesla_manual_url"])
 			if not pkg.get("applicable_model"):

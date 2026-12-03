@@ -165,7 +165,6 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		settings = frappe.get_single("ISM Settings")
 		return {
 			"square_environment": settings.square_environment,
-			"square_currency": settings.square_currency,
 			"square_mode_of_payment": settings.square_mode_of_payment,
 			"square_bank_account": settings.square_bank_account,
 		}
@@ -180,7 +179,6 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 	def _enable_mock_square_settings(self) -> None:
 		settings = frappe.get_single("ISM Settings")
 		settings.square_environment = SQUARE_ENV_MOCK
-		settings.square_currency = SQUARE_CURRENCY
 		if not settings.square_mode_of_payment:
 			settings.square_mode_of_payment = "Square"
 		settings.save(ignore_permissions=True)
@@ -210,15 +208,9 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		return ro
 
 	def _set_deposit_request(self, ro, amount: float, note: str = "Parts deposit") -> None:
-		frappe.db.set_value(
-			"Repair Order",
-			ro.name,
-			{
-				"deposit_request_status": DEPOSIT_REQ_REQUESTED,
-				"deposit_request_amount": flt(amount, 2),
-				"deposit_request_note": note,
-			},
-		)
+		from ism.payments.deposit_requests import create_deposit_request
+
+		create_deposit_request(ro.name, flt(amount, 2), note=note)
 		frappe.db.commit()
 		ro.reload()
 
@@ -283,14 +275,17 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(acc_meta.account_type, "Bank")
 		self.assertEqual(acc_meta.account_currency, SQUARE_CURRENCY)
 
+		from ism.payments.deposit_requests import get_ro_payment_state
+
 		ro.reload()
 		self.assertEqual(flt(ro.deposit_amount, 2), 100.0)
 		self.assertEqual(flt(ro.paid_amount, 2), 100.0)
 		self.assertEqual(flt(ro.outstanding_amount, 2), 100.0)
 		self.assertEqual(ro.payment_status, "Partially Paid")
-		self.assertEqual(ro.deposit_request_status, DEPOSIT_REQ_PAID)
-		self.assertEqual(ro.deposit_request_transaction, result["transaction"])
-		self.assertIsNotNone(ro.deposit_request_paid_at)
+		dep_state = get_ro_payment_state(ro.name)["deposit_request"]
+		self.assertEqual(dep_state["status"], DEPOSIT_REQ_PAID)
+		self.assertEqual(dep_state["transaction"], result["transaction"])
+		self.assertIsNotNone(dep_state["paid_at"])
 
 		# Seam 5 Shop Action Item emitted with valid General/Agent schema
 		alerts = frappe.get_all(
@@ -635,8 +630,10 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(tx.card_last4, "5555")
 		self.assertEqual(self._count_ro_payment_entries(ro.name, sq_id), 1)
 
+		from ism.payments.deposit_requests import get_ro_payment_state
+
 		ro.reload()
-		self.assertEqual(ro.deposit_request_status, DEPOSIT_REQ_PAID)
+		self.assertEqual(get_ro_payment_state(ro.name)["deposit_request"]["status"], DEPOSIT_REQ_PAID)
 		self.assertEqual(flt(ro.deposit_amount, 2), 90.0)
 
 	def test_07_concurrent_duplicate_charge_guard_and_decline_timeout_transitions(self):
@@ -879,7 +876,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(tx.status, TX_STATUS_REFUNDED)
 		self.assertEqual(flt(tx.refunded_amount, 2), 113.0)
 		self.assertEqual(tx.erpnext_sync_status, "Manual Review Required")
-		refund_list = json.loads(tx.refund_ids_json or "[]")
+		refund_list = tx.get_gateway_metadata().get("refund_ids") or []
 		self.assertEqual({r["refund_id"] for r in refund_list}, {"ref_001", "ref_002"})
 
 		# Deduplicated Seam 5 alerts (1 refund alert upgraded to Critical, 1 cancel alert, 1 dispute alert)
@@ -1043,7 +1040,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(ref_stale["tx_status"], TX_STATUS_PARTIALLY_REFUNDED)
 		self.assertEqual(flt(ref_stale["refunded_amount"], 2), 40.0)
 		tx = frappe.get_doc("ISM Payment Transaction", paid["transaction"])
-		refund_entries = json.loads(tx.refund_ids_json or "[]")
+		refund_entries = tx.get_gateway_metadata().get("refund_ids") or []
 		self.assertEqual(refund_entries[0]["status"], "COMPLETED")
 
 		# Out-of-order FAILED refund.updated for same refund_id must NOT corrupt refund totals or status
@@ -1060,7 +1057,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(ref_stale_fail["tx_status"], TX_STATUS_PARTIALLY_REFUNDED)
 		self.assertEqual(flt(ref_stale_fail["refunded_amount"], 2), 40.0)
 		tx.reload()
-		refund_entries = json.loads(tx.refund_ids_json or "[]")
+		refund_entries = tx.get_gateway_metadata().get("refund_ids") or []
 		self.assertEqual(refund_entries[0]["status"], "COMPLETED")
 		self.assertEqual(refund_entries[0]["amount_cents"], 4000)
 
@@ -1134,7 +1131,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		self.assertEqual(tx.status, TX_STATUS_RECONCILIATION_ERROR)
 		self.assertNotEqual(tx.status, TX_STATUS_INITIATED)
 		self.assertEqual(tx.square_payment_id, res["square_payment_id"])
-		self.assertEqual(tx.square_status, "COMPLETED")
+		self.assertEqual(tx.get_gateway_metadata().get("square_status"), "COMPLETED")
 		self.assertFalse(tx.payment_entry)
 		self.assertEqual(self._count_ro_payment_entries(ro.name), 0)
 
@@ -1209,7 +1206,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 				"status": TX_STATUS_POSTED,
 				"erpnext_sync_status": "Posted",
 				"square_payment_id": concurrent_sq_id,
-				"square_status": "COMPLETED",
+				"gateway_metadata": json.dumps({"square_status": "COMPLETED"}),
 			},
 			update_modified=True,
 		)
@@ -1221,7 +1218,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 
 		self.assertEqual(loaded.status, TX_STATUS_POSTED)
 		self.assertEqual(loaded.square_payment_id, concurrent_sq_id)
-		self.assertEqual(loaded.square_status, "COMPLETED")
+		self.assertEqual(loaded.get_gateway_metadata().get("square_status"), "COMPLETED")
 		self.assertEqual(loaded._original_modified, live_modified)
 		self.assertIsNone(loaded._doc_before_save)
 
@@ -1278,7 +1275,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 				"currency": SQUARE_CURRENCY,
 				"idempotency_key": f"ch1011-comp-{uuid.uuid4().hex[:10]}",
 				"square_payment_id": f"sq_ref_{uuid.uuid4().hex[:8]}",
-				"square_status": "COMPLETED",
+				"gateway_metadata": json.dumps({"square_status": "COMPLETED"}),
 			}).insert(ignore_permissions=True)
 			self.track("ISM Payment Transaction", tx.name)
 			frappe.db.commit()  # nosemgrep
@@ -1324,7 +1321,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 				"currency": SQUARE_CURRENCY,
 				"idempotency_key": f"ch1011-fail-{uuid.uuid4().hex[:10]}",
 				"square_payment_id": sq_id,
-				"square_status": init_sq_status,
+				"gateway_metadata": json.dumps({"square_status": init_sq_status}),
 			}).insert(ignore_permissions=True)
 			self.track("ISM Payment Transaction", tx.name)
 			frappe.db.commit()  # nosemgrep
@@ -1381,7 +1378,7 @@ class TestPaymentsErpnextBridge(ISMTestCase):
 		)
 		self.assertEqual(mm_res["status"], TX_STATUS_RECONCILIATION_ERROR)
 		mm_tx.reload()
-		audit_entries = json.loads(mm_tx.webhook_audit_trace or "[]")
+		audit_entries = mm_tx.get_gateway_metadata().get("webhook_audit_trace") or []
 		self.assertTrue(any(e.get("event_type") == "payment.amount_mismatch" for e in audit_entries))
 
 		mismatch_client = type(

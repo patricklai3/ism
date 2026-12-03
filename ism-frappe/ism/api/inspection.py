@@ -114,7 +114,6 @@ def get_inspection_template(template_name: str | None = None) -> dict:
 				"idx": row.idx,
 				"inspection_description": row.inspection_description,
 				"category": getattr(row, "category", None),
-				"photo_required": bool(cint(getattr(row, "photo_required", 0))),
 				"default_notes": getattr(row, "default_notes", None),
 			}
 			for row in getattr(doc, "items", [])
@@ -394,24 +393,23 @@ def _apply_item_findings(ro, row, entry: dict, stamp) -> None:
 		row.status = _normalize_inspection_status(entry["status"])
 		touched = True
 
-	if "condition" in entry:
-		cond = entry["condition"]
-		if cond is not None and not isinstance(cond, str):
-			frappe.throw(_("Inspection condition must be a string."))
-		row.condition = cond
-		touched = True
-
 	if "notes" in entry:
 		notes = entry["notes"]
 		if notes is not None and not isinstance(notes, str):
 			frappe.throw(_("Inspection notes must be a string."))
 		row.notes = notes
 		touched = True
+	elif entry.get("condition"):
+		cond = entry["condition"]
+		if not isinstance(cond, str):
+			frappe.throw(_("Inspection condition must be a string."))
+		if not (getattr(row, "notes", None) or "").strip():
+			row.notes = cond.strip()
+		touched = True
 
 	if "image" in entry or "photos" in entry:
 		photos = _collect_and_save_photos(ro, row, entry)
 		row.photos = json.dumps(photos) if photos else None
-		row.image = photos[0] if photos else None
 		touched = True
 
 	if touched:
@@ -529,15 +527,15 @@ def _build_inspection_payload(ro) -> dict:
 		bucket = status.lower().replace("/", "")
 		if bucket in counts:
 			counts[bucket] += 1
+		photos = _parse_row_photos(row)
 		items.append({
 			"name": row.name,
 			"idx": row.idx,
 			"inspection_description": row.inspection_description,
 			"status": status,
-			"condition": getattr(row, "condition", None),
 			"notes": getattr(row, "notes", None),
-			"image": getattr(row, "image", None),
-			"photos": _parse_row_photos(row),
+			"image": photos[0] if photos else None,
+			"photos": photos,
 			"inspected_by": getattr(row, "inspected_by", None),
 			"inspected_at": str(row.inspected_at) if getattr(row, "inspected_at", None) else None,
 		})
@@ -561,7 +559,7 @@ def _build_inspection_payload(ro) -> dict:
 		"vehicle_info": v_info,
 		"odometer_in": ro.odometer_in,
 		"customer_concern": ro.customer_concern,
-		"check_in_date": str(ro.check_in_date) if ro.check_in_date else None,
+		"check_in_date": str(ro.creation) if getattr(ro, "creation", None) else None,
 		"inspection_template": getattr(ro, "inspection_template", None),
 		"items": items,
 		"summary": {
@@ -585,8 +583,6 @@ def _parse_row_photos(row) -> list[str]:
 		for entry in raw:
 			if isinstance(entry, str) and entry.strip() and entry.strip() not in photos:
 				photos.append(entry.strip())
-	if getattr(row, "image", None) and row.image not in photos:
-		photos.insert(0, row.image)
 	return photos
 
 

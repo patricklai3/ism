@@ -253,8 +253,8 @@ def _acquire_locked_ro_state(ro) -> Dict[str, Any]:
 
 	locked_rows = frappe.db.sql(
 		"""
-		SELECT name, status, sales_invoice, vehicle_released, customer, company, grand_total, paid_amount,
-		       tesla_phone_key_status
+		SELECT name, status, sales_invoice, customer, company, grand_total, paid_amount,
+		       phone_key_status, vehicle_access_json
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -268,10 +268,8 @@ def _acquire_locked_ro_state(ro) -> Dict[str, Any]:
 	locked = locked_rows[0]
 	if (
 		locked.get("sales_invoice")
-		or cint(locked.get("vehicle_released")) == 1
 		or locked.get("status") in _LOCKED_INVOICE_STATUSES
 		or ro.sales_invoice
-		or cint(ro.vehicle_released) == 1
 		or ro.status in _LOCKED_INVOICE_STATUSES
 	):
 		frappe.throw(
@@ -471,7 +469,7 @@ def _recompute_ro_payment_state(
 	"""Lock a Repair Order and recompute its deposit, paid, outstanding, and status from ledger docs."""
 	locked_rows = frappe.db.sql(
 		"""
-		SELECT name, customer, status, sales_invoice, grand_total, vehicle_released, vehicle_location
+		SELECT name, customer, status, sales_invoice, grand_total, vehicle_location
 		FROM `tabRepair Order`
 		WHERE name = %s
 		FOR UPDATE
@@ -491,8 +489,7 @@ def _recompute_ro_payment_state(
 		updates["sales_invoice"] = None
 		if reopen_if_cancelled_si and locked.get("status") in _REOPEN_FROM_STATUSES:
 			updates["status"] = "Work Completed"
-			if cint(locked.get("vehicle_released")) == 1:
-				updates["vehicle_released"] = 0
+			if locked.get("status") == "Closed / Released":
 				updates["checkout_date"] = None
 				if locked.get("vehicle_location") == "Released to Customer":
 					updates["vehicle_location"] = "Completed / Parked in Lot"
@@ -820,8 +817,6 @@ def _build_ro_sales_invoice(
 	):
 		si.set_warehouse = ctx["default_warehouse"]
 	si.disable_rounded_total = 1
-	if hasattr(si, "repair_order") or frappe.db.has_column("Sales Invoice", "repair_order"):
-		si.repair_order = ro.name
 
 	existing_helper_items: set[str] = set()
 	if dry_run:
@@ -1268,7 +1263,7 @@ def process_ro_payment_and_release(
 	locked_ro = _acquire_locked_ro_state(ro)
 
 	has_active_phone_key = (
-		(locked_ro.get("tesla_phone_key_status") or getattr(ro, "tesla_phone_key_status", None))
+		(locked_ro.get("phone_key_status") or getattr(ro, "phone_key_status", None))
 		== "Provided"
 	)
 	if has_active_phone_key:
@@ -1414,12 +1409,19 @@ def process_ro_payment_and_release(
 	ro.payment_status = _compute_payment_status(total_paid, invoice_total, has_invoice=True)
 
 	ro.vehicle_location = "Released to Customer"
-	ro.vehicle_released = 1
 	ro.status = "Closed / Released"
 	ro.checkout_date = now_datetime()
 	if has_active_phone_key:
-		ro.tesla_phone_key_released_by = getattr(frappe.session, "user", None) or "Administrator"
-		ro.tesla_phone_key_released_at = ro.checkout_date
+		from ism.utils.vehicle_access import update_vehicle_access_json
+
+		ro.vehicle_access_json = update_vehicle_access_json(
+			locked_ro.get("vehicle_access_json") or getattr(ro, "vehicle_access_json", None),
+			"phone_key",
+			{
+				"released_by": getattr(frappe.session, "user", None) or "Administrator",
+				"released_at": ro.checkout_date,
+			},
+		)
 
 	if ro.vehicle:
 		frappe.db.set_value(
@@ -1452,7 +1454,7 @@ def process_ro_payment_and_release(
 		"paid_amount": flt(ro.paid_amount, 2),
 		"outstanding_amount": flt(ro.outstanding_amount, 2),
 		"payment_status": ro.payment_status,
-		"vehicle_released": ro.vehicle_released,
+		"vehicle_released": 1 if ro.status == "Closed / Released" else 0,
 		"checkout_date": ro.checkout_date,
 	}
 
