@@ -485,7 +485,9 @@ def record_cookie_consent(
 	)
 
 	return {
+		"success": True,
 		"ok": True,
+		"consent_id": consent_id,
 		"cookie_name": COOKIE_CONSENT_COOKIE_NAME,
 		"policy_version": policy_version,
 		"ttl_days": ttl_days,

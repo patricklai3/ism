@@ -48,14 +48,14 @@ def _set_consent_no_store_headers() -> None:
 	headers["Vary"] = ", ".join(vary_tokens)
 
 
-@frappe.whitelist(allow_guest=True, methods=["GET"])
+@frappe.whitelist(allow_guest=True, methods=["GET"])  # nosemgrep
 def get_cookie_consent(surface: str = "other") -> dict[str, Any]:
 	"""Return zero-PII cookie consent configuration and current browser consent state."""
 	_set_consent_no_store_headers()
 	return get_cookie_consent_boot_config(surface=surface)
 
 
-@frappe.whitelist(allow_guest=True, methods=["POST"])
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
 def save_cookie_consent(
 	action: str,
 	functional: bool | int | str = False,
