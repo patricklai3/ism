@@ -119,10 +119,21 @@
 		if (!rawObj || typeof rawObj !== "object") {
 			return null;
 		}
-		var version = cleanStr(rawObj.v);
-		var cid = cleanStr(rawObj.cid);
-		var ts = Number(rawObj.ts);
-		var essential = Boolean(rawObj.e === 1 || rawObj.e === true);
+		var rawVersion =
+			rawObj.v !== undefined ? rawObj.v : rawObj.policy_version;
+		var rawCid = rawObj.cid !== undefined ? rawObj.cid : rawObj.consent_id;
+		var rawTs = rawObj.ts !== undefined ? rawObj.ts : rawObj.timestamp;
+		var rawEssential =
+			rawObj.e !== undefined ? rawObj.e : rawObj.essential;
+		var rawFunctional =
+			rawObj.f !== undefined ? rawObj.f : rawObj.functional;
+		var rawAnalytics =
+			rawObj.a !== undefined ? rawObj.a : rawObj.analytics;
+
+		var version = cleanStr(rawVersion);
+		var cid = cleanStr(rawCid);
+		var ts = Number(rawTs);
+		var essential = Boolean(rawEssential === 1 || rawEssential === true);
 		if (!version || version !== expectedVersion) {
 			return null;
 		}
@@ -141,8 +152,8 @@
 			v: version,
 			cid: cid,
 			e: 1,
-			f: rawObj.f === 1 || rawObj.f === true ? 1 : 0,
-			a: rawObj.a === 1 || rawObj.a === true ? 1 : 0,
+			f: rawFunctional === 1 || rawFunctional === true ? 1 : 0,
+			a: rawAnalytics === 1 || rawAnalytics === true ? 1 : 0,
 			ts: Math.floor(ts),
 		};
 	}
@@ -564,7 +575,7 @@
 				tr.appendChild(createEl("td", "", cleanStr(item.name) || "—"));
 				tr.appendChild(createEl("td", "", cleanStr(item.category) || "Essential"));
 				tr.appendChild(createEl("td", "", cleanStr(item.purpose) || "—"));
-				tr.appendChild(createEl("td", "", cleanStr(item.retention) || "—"));
+				tr.appendChild(createEl("td", "", cleanStr(item.duration || item.retention) || "—"));
 				tbody.appendChild(tr);
 			}
 		}
@@ -857,7 +868,7 @@
 			})
 			.then(function (payload) {
 				var result = payload && payload.message ? payload.message : payload;
-				if (!result || !result.success) {
+				if (!result || !(result.success || result.ok)) {
 					return getStateSnapshot();
 				}
 				var serverConsent = parseConsentRecord(
@@ -865,7 +876,10 @@
 					policyVersion,
 					ttlDays
 				);
-				var serverCid = cleanStr(result.consent_id);
+				var serverCid = cleanStr(
+					result.consent_id ||
+						(result.consent && (result.consent.cid || result.consent.consent_id))
+				);
 				if (serverConsent) {
 					var changed =
 						serverConsent.cid !== state.consentId ||

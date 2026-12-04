@@ -16,7 +16,7 @@
 <script src="/assets/ism/shared/vehicle_display.js?v={{ (asset_version or '1') | e }}"></script>
 <script type="module" src="/assets/ism/portal/app.js?v={{ (asset_version or '1') | e }}"></script>
 {% if cookie_consent is defined and cookie_consent and cookie_consent.enabled %}
-<script type="application/json" id="ism-cookie-consent-boot">{{ (cookie_consent_json if cookie_consent_json is defined else (cookie_consent | tojson)) | safe }}</script>
+<script type="application/json" id="ism-cookie-consent-boot">{{ (cookie_consent_json if cookie_consent_json is defined else '{}') | safe }}</script>
 <script src="/assets/ism/shared/cookie_consent.js?v={{ (asset_version or '1') | e }}"></script>
 {% endif %}
 {% endblock %}
