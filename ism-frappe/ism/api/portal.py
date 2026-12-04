@@ -40,6 +40,7 @@ from ism.portal.auth import (
 	enforce_portal_csrf_and_origin,
 	exchange_booking_token,
 	exchange_ro_approval_token,
+	generate_portal_csrf_token,
 	get_active_portal_session,
 	get_public_portal_branding,
 	request_portal_login_otp,
@@ -203,12 +204,14 @@ def get_portal_bootstrap(
 		return {
 			"authenticated": False,
 			"shop": branding,
+			"csrf_token": generate_portal_csrf_token(None),
 		}
 	session = get_active_portal_session(touch=True)
 	if session is None:
 		return {
 			"authenticated": False,
 			"shop": branding,
+			"csrf_token": generate_portal_csrf_token(None),
 		}
 
 	clean_ro = active_ro if isinstance(active_ro, str) and active_ro.strip() else None
@@ -225,6 +228,7 @@ def get_portal_bootstrap(
 	return {
 		"authenticated": True,
 		"hub": hub,
+		"csrf_token": generate_portal_csrf_token(session),
 	}
 
 
@@ -252,7 +256,11 @@ def exchange_portal_link(
 				"error": result.get("error") or _("This portal link is invalid or has expired."),
 			}
 		hub = build_portal_hub_payload(result["session"], active_ro=result.get("repair_order"))
-		return {"valid": True, "hub": hub}
+		return {
+			"valid": True,
+			"hub": hub,
+			"csrf_token": generate_portal_csrf_token(result["session"]),
+		}
 
 	if isinstance(booking_token, str) and booking_token.strip():
 		result = exchange_booking_token(
@@ -272,7 +280,11 @@ def exchange_portal_link(
 			active_ro=converted_ro,
 			active_schedule_entry=None if converted_ro else result.get("schedule_entry"),
 		)
-		return {"valid": True, "hub": hub}
+		return {
+			"valid": True,
+			"hub": hub,
+			"csrf_token": generate_portal_csrf_token(result["session"]),
+		}
 
 	# Consume link-exchange rate limit bucket uniformly on missing/invalid parameters.
 	result = exchange_ro_approval_token(
@@ -333,6 +345,7 @@ def verify_login_otp(
 	return {
 		"verified": True,
 		"hub": hub,
+		"csrf_token": generate_portal_csrf_token(result["session"]),
 	}
 
 
@@ -341,7 +354,10 @@ def sign_out() -> dict[str, Any]:
 	"""Revoke active server-side portal session and clear ism_portal_session cookie."""
 	enforce_portal_csrf_and_origin()
 	sign_out_portal_session(reason="Customer signed out on device")
-	return {"signed_out": True}
+	return {
+		"signed_out": True,
+		"csrf_token": generate_portal_csrf_token(None),
+	}
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET"])

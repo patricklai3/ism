@@ -25,6 +25,12 @@ from ism.booking.service import (
 )
 from ism.comms.contracts import get_client_ip
 from ism.comms.providers import get_sms_unconfigured_reason
+from ism.comms.sessions import get_portal_cookie_name
+from ism.portal.auth import (
+	enforce_portal_csrf_and_origin,
+	generate_portal_csrf_token,
+	get_active_portal_session,
+)
 
 
 def _message_log_len() -> int:
@@ -54,6 +60,40 @@ def _validation_error_response(message: str, *, error_code: str = "INVALID_INPUT
 		"error_code": error_code,
 		"error": message,
 	}
+
+
+def _csrf_error_response(message: str | None = None) -> dict[str, Any]:
+	frappe.local.response["http_status_code"] = 403
+	return {
+		"success": False,
+		"error_code": "CSRF_ERROR",
+		"error": message or "Invalid or missing security token. Please refresh the page and try again.",
+	}
+
+
+def _preflight_csrf_and_origin(session: Any = None) -> dict[str, Any] | None:
+	if not getattr(frappe.local, "request", None):
+		return None
+	prior_len = _message_log_len()
+	try:
+		enforce_portal_csrf_and_origin(session)
+	except frappe.CSRFTokenError as exc:
+		_clear_thrown_messages(prior_len)
+		return _csrf_error_response(str(exc) or None)
+	return None
+
+
+def _resolve_response_or_active_session() -> Any:
+	cookie_manager = getattr(frappe.local, "cookie_manager", None)
+	cookies = getattr(cookie_manager, "cookies", None) if cookie_manager else None
+	if isinstance(cookies, dict):
+		entry = cookies.get(get_portal_cookie_name())
+		new_cookie = entry.get("value") if isinstance(entry, dict) else (entry if isinstance(entry, str) else None)
+		if isinstance(new_cookie, str) and new_cookie.strip():
+			session = get_active_portal_session(touch=False, cookie_value=new_cookie)
+			if session is not None:
+				return session
+	return get_active_portal_session(touch=False)
 
 
 def _internal_error_response() -> dict[str, Any]:
@@ -289,6 +329,10 @@ def request_booking_otp(
 ) -> dict[str, Any]:
 	"""Validate booking intake and dispatch a pre-commit SMS OTP verification code."""
 	try:
+		csrf_blocked = _preflight_csrf_and_origin()
+		if csrf_blocked is not None:
+			return csrf_blocked
+
 		blocked = _preflight_booking_enabled(require_sms=True)
 		if blocked is not None:
 			return blocked
@@ -356,6 +400,7 @@ def confirm_self_serve_booking(
 	customer_name: Any = None,
 	phone: Any = None,
 	email: Any = None,
+	vehicle_id: Any = None,
 	vehicle_model: Any = None,
 	vehicle_year: Any = None,
 	vehicle_color: Any = None,
@@ -369,8 +414,12 @@ def confirm_self_serve_booking(
 	form_nonce: Any = None,
 	idempotency_key: Any = None,
 ) -> dict[str, Any]:
-	"""Verify SMS OTP, commit provisional Schedule Entry, set portal cookie, and send confirmations."""
+	"""Verify SMS OTP (or phone-verified portal session), commit booking, set cookie, and send confirmations."""
 	try:
+		csrf_blocked = _preflight_csrf_and_origin()
+		if csrf_blocked is not None:
+			return csrf_blocked
+
 		blocked = _preflight_booking_enabled(require_sms=True)
 		if blocked is not None:
 			return blocked
@@ -381,7 +430,7 @@ def confirm_self_serve_booking(
 
 		prior_len = _message_log_len()
 		try:
-			clean_challenge_id = require_str(challenge_id, "challenge_id")
+			clean_challenge_id = optional_str(challenge_id, "challenge_id")
 			clean_otp = optional_str(otp_code, "otp_code")
 			clean_package_ids = _parse_package_ids_arg(package_ids)
 			clean_target_date = require_str(target_date, "target_date")
@@ -389,6 +438,7 @@ def confirm_self_serve_booking(
 			clean_name = require_str(customer_name, "customer_name")
 			clean_phone = require_str(phone, "phone")
 			clean_email = optional_str(email, "email")
+			clean_vehicle_id = optional_str(vehicle_id, "vehicle_id")
 			clean_model = optional_str(vehicle_model, "vehicle_model")
 			clean_year = optional_int(vehicle_year, "vehicle_year", min_val=VEHICLE_MIN_YEAR, max_val=2100)
 			clean_color = optional_str(vehicle_color, "vehicle_color")
@@ -405,31 +455,44 @@ def confirm_self_serve_booking(
 			_clear_thrown_messages(prior_len)
 			return _validation_error_response(str(exc) or "Invalid booking confirmation parameters.")
 
-		result = verify_and_commit_booking(
-			challenge_id=clean_challenge_id,
-			otp_code=clean_otp,
-			package_ids=clean_package_ids,
-			target_date=clean_target_date,
-			customer_arrival_time=clean_arrival_time,
-			customer_name=clean_name,
-			phone=clean_phone,
-			email=clean_email,
-			vehicle_model=clean_model,
-			vehicle_year=clean_year,
-			vehicle_color=clean_color,
-			license_plate=clean_plate,
-			vin=clean_vin,
-			vehicle_generation=clean_generation,
-			vin_or_plate=clean_vin_or_plate,
-			notes=clean_notes,
-			waiter_preference=clean_waiter,
-			honeypot_value=clean_hp,
-			form_nonce=clean_nonce,
-			idempotency_key=clean_idem,
-			client_ip=get_client_ip(),
-			user_agent=_get_request_user_agent(),
-			set_response_cookie=True,
-		)
+		commit_msg_len = _message_log_len()
+		try:
+			result = verify_and_commit_booking(
+				challenge_id=clean_challenge_id,
+				otp_code=clean_otp,
+				package_ids=clean_package_ids,
+				target_date=clean_target_date,
+				customer_arrival_time=clean_arrival_time,
+				customer_name=clean_name,
+				phone=clean_phone,
+				email=clean_email,
+				vehicle_id=clean_vehicle_id,
+				vehicle_model=clean_model,
+				vehicle_year=clean_year,
+				vehicle_color=clean_color,
+				license_plate=clean_plate,
+				vin=clean_vin,
+				vehicle_generation=clean_generation,
+				vin_or_plate=clean_vin_or_plate,
+				notes=clean_notes,
+				waiter_preference=clean_waiter,
+				honeypot_value=clean_hp,
+				form_nonce=clean_nonce,
+				idempotency_key=clean_idem,
+				client_ip=get_client_ip(),
+				user_agent=_get_request_user_agent(),
+				set_response_cookie=True,
+			)
+		except frappe.CSRFTokenError as exc:
+			_clear_thrown_messages(commit_msg_len)
+			return _csrf_error_response(str(exc) or None)
+
+		if result.get("success") and isinstance(result.get("portal_handoff"), dict):
+			result = dict(result)
+			handoff = dict(result["portal_handoff"])
+			handoff["csrf_token"] = generate_portal_csrf_token(_resolve_response_or_active_session())
+			result["portal_handoff"] = handoff
+
 		return _finalize_response(result)
 	except Exception:
 		return _internal_error_response()

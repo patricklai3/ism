@@ -30,6 +30,7 @@ from ism.portal.auth import (
 	get_public_portal_branding,
 	is_ro_mutating_locked,
 	list_accessible_visit_keys,
+	resolve_session_booking_prefill,
 )
 from ism.portal.contracts import (
 	PORTAL_FORBIDDEN_PAYLOAD_KEYS,
@@ -629,5 +630,6 @@ def build_portal_hub_payload(
 		},
 		"visits": visits_list,
 		"active_visit": active_visit,
+		"booking_prefill": resolve_session_booking_prefill(session),
 	}
 	return _to_plain_value(hub)
