@@ -1686,7 +1686,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			customer=cust.name,
 			manufacturer="Tesla",
 			model="Model Y",
-			model_year=2024,
+			model_year=2023,
 			color="Midnight Silver",
 			license_plate="PREF24",
 			vin="7SAYGDEF2PF002961",
@@ -1744,6 +1744,6 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		prov_matches = [v for v in vehicles if v.get("vehicle_id") is None and v.get("license_plate") == "PROV22"]
 		self.assertEqual(len(saved_matches), 1)
 		self.assertEqual(saved_matches[0]["model"], "Model Y")
-		self.assertEqual(saved_matches[0]["model_year"], 2024)
+		self.assertEqual(saved_matches[0]["model_year"], 2023)
 		self.assertEqual(len(prov_matches), 1)
 		self.assertEqual(prov_matches[0]["model"], "Model 3")
