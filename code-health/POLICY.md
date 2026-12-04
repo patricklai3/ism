@@ -7,7 +7,7 @@ Every nightly or recurring Swarm run MUST obey these guardrails. When a task con
 ## 1. Branch & Environment Isolation (Non-Negotiable)
 
 1. **Never edit or commit on `main`.** The user creates and checks out a dedicated branch (e.g., `nightly/YYYY-MM-DD`) before starting a run. `health_cli.py preflight` fails if `HEAD` is on `main` or detached.
-2. **Zero `development.localhost:8000` contact.** Never run `sync-to-wsl.ps1`, `watch-sync.*`, `promote-to-main.ps1`, or direct `wsl` / `docker exec` bench commands targeting primary `frappe-bench`.
+2. **Zero protected-bench contact.** Never run `promote-to-main.ps1`, mutating `provision-bench-slots.ps1`, or raw `ssh` / `wsl` / `docker exec` bench commands targeting `staging-bench`, `prod-bench`, `staging.localhost`, `prod.localhost`, `frappe-bench`, or `development.localhost` (enforced by `.agents/scripts/enforce_bench_isolation.py` via `PreToolUse`).
 3. **Isolated Bench Slots Only (`slot-1`..`slot-5`).** Every `ism-frappe` verification command runs strictly via:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\test-in-slot.ps1 -Slot <1..5> -Module <mod1,mod2>
