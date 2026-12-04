@@ -1712,7 +1712,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 				"provisional_email": cust.email_id,
 				"provisional_vehicle_json": build_provisional_vehicle_json(
 					model="Model 3",
-					model_year=2022,
+					year=2022,
 					color="Pearl White",
 					license_plate="PROV22",
 				),

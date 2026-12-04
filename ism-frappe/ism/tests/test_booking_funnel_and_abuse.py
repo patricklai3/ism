@@ -2098,8 +2098,8 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertEqual(res_http["portal_handoff"]["scope_type"], "customer")
 		self.assertIsNone(get_last_mock_otp(phone_http))
 		self.assertEqual(
-			frappe.db.get_value("Customer Portal Session", booking_sess_http.session_id, "status"),
-			"Revoked",
+			frappe.db.get_value("Customer Portal Session", {"session_id": booking_sess_http.session_id}, "status"),
+			"Rotated",
 		)
 		self.assertIn("ism_portal_session", cookie_mgr.cookies)
 
@@ -2137,7 +2137,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertTrue(res_mem["success"], msg=res_mem)
 		self.assertEqual(res_mem["portal_handoff"]["scope_type"], "customer")
 		self.assertEqual(
-			frappe.db.get_value("Customer Portal Session", booking_sess_mem.session_id, "status"),
+			frappe.db.get_value("Customer Portal Session", {"session_id": booking_sess_mem.session_id}, "status"),
 			"Revoked",
 		)
 
@@ -2419,6 +2419,7 @@ class TestBookingHostedRoute(ISMTestCase):
 
 	def test_book_route_renders_cleanly_when_portal_disabled_with_zero_error_logs(self) -> None:
 		from html import unescape
+
 		from frappe.auth import CookieManager
 		from frappe.website.serve import get_response
 		from werkzeug.wrappers import Request
