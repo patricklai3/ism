@@ -542,7 +542,7 @@ seed_slot_from_golden() {
   if [[ -n "$snap_fp" && "$slot_fp" != "$snap_fp" ]]; then
     echo "[provision-slots] slot-$k schema differs from golden (${snap_fp:0:8} -> ${slot_fp:0:8}); running bench migrate..."
     docker exec -w "$CONTAINER_SLOTS_ROOT/slot-$k" "$CONTAINER_FRAPPE" bash -c \
-      "export PATH=\"$CONTAINER_SLOTS_ROOT/slot-$k/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:\$PATH\"; bench --site '$site_name' migrate"
+      "export PATH=\"$CONTAINER_SLOTS_ROOT/slot-$k/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.23.0/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:\$PATH\"; bench --site '$site_name' migrate"
   fi
 
   write_meta_file "$meta_file" "__GOLDEN__" "main" "golden" "golden" "$slot_fp" "$snap_gen"

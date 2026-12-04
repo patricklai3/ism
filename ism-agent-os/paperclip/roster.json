@@ -36,7 +36,7 @@
       "role": "car-worker",
       "paperclip_role": "general",
       "pool_size": 1,
-      "max_concurrency": 20,
+      "max_concurrency": 8,
       "model_tier": "fast",
       "model": "gemini-4-hydrogen-medium",
       "frappe_user": "agent-car@ism.local",

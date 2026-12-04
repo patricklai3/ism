@@ -7,6 +7,9 @@ source "$SCRIPT_DIR/slot-common.sh"
 
 WORKTREE_ID=""
 SOURCE_DIR=""
+GIT_REPO=""
+GIT_COMMIT=""
+GIT_STAGE_DIR=""
 BRANCH="unknown"
 HEAD_SHA="unknown"
 REQ_SLOT=0
@@ -37,6 +40,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --source-dir)
       SOURCE_DIR="$2"
+      shift 2
+      ;;
+    --git-repo)
+      GIT_REPO="$2"
+      shift 2
+      ;;
+    --commit)
+      GIT_COMMIT="$2"
       shift 2
       ;;
     --branch)
@@ -209,6 +220,23 @@ if [[ "$MODE" == "serve" && "$SERVE_ACTION" == "stop" ]]; then
   exit $?
 fi
 
+if [[ -n "$GIT_REPO" || -n "$GIT_COMMIT" ]]; then
+  if [[ -z "$GIT_REPO" || -z "$GIT_COMMIT" ]]; then
+    echo "[run-in-slot] --git-repo and --commit must be provided together." >&2
+    exit 2
+  fi
+  if ! git --git-dir="$GIT_REPO" cat-file -e "${GIT_COMMIT}^{commit}" 2>/dev/null; then
+    echo "[run-in-slot] Commit '$GIT_COMMIT' not found in '$GIT_REPO'." >&2
+    exit 2
+  fi
+  GIT_STAGE_DIR="$(mktemp -d "$LOCK_DIR/git-stage.XXXXXX")"
+  git --git-dir="$GIT_REPO" archive "$GIT_COMMIT" ism-frappe | tar -x --strip-components=1 -C "$GIT_STAGE_DIR"
+  SOURCE_DIR="$GIT_STAGE_DIR"
+  if [[ "$HEAD_SHA" == "unknown" ]]; then
+    HEAD_SHA="$GIT_COMMIT"
+  fi
+fi
+
 if [[ -z "$SOURCE_DIR" || ! -d "$SOURCE_DIR" ]]; then
   echo "[run-in-slot] Source directory missing: '$SOURCE_DIR'." >&2
   exit 2
@@ -273,6 +301,9 @@ on_exit() {
   local exit_rc=$?
   if [[ "$SERVE_STARTED_BG" -eq 0 && -n "$HOLDER_FILE" ]]; then
     rm -f "$HOLDER_FILE"
+  fi
+  if [[ -n "$GIT_STAGE_DIR" && -d "$GIT_STAGE_DIR" ]]; then
+    rm -rf "$GIT_STAGE_DIR"
   fi
   if [[ "$SLOT" -gt 0 && "$HISTORY_LOGGED" -eq 0 ]]; then
     record_history "$exit_rc"
@@ -549,7 +580,7 @@ echo "[slot-migrate] migrate=$RUN_MIGRATE ($MIGRATE_REASON)"
 
 ensure_dev_mariadb_tuning
 
-CONTAINER_PATH="$CONTAINER_SLOT_DIR/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CONTAINER_PATH="$CONTAINER_SLOT_DIR/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.23.0/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 run_in_slot_container_exec() {
   local inner_script='

@@ -8,13 +8,13 @@ Prefer `agy-fast` (`batch_search`, `quick_outline`, `apply_edits`), `rg`, and `g
 
 ## Parallel Worktrees & Frappe Testing
 
-- Never run `sync-to-wsl.ps1`, `watch-sync.*`, `promote-to-main.ps1`, or raw `wsl` / `docker exec` commands targeting `frappe-bench` or `development.localhost` from a worktree or non-`main` branch (enforced by `.agents/scripts/enforce_bench_isolation.py` via `PreToolUse`).
-- Run isolated migrations, tests, scripts, and previews from any worktree with:
+- Never run `promote-to-main.ps1`, mutating `provision-bench-slots.ps1`, or raw `ssh` / `wsl` / `docker exec` commands targeting `staging-bench`, `prod-bench`, `staging.localhost`, `prod.localhost`, `frappe-bench`, or `development.localhost` from a worktree or non-`main` branch (enforced by `.agents/scripts/enforce_bench_isolation.py` via `PreToolUse`).
+- Run isolated migrations, tests, scripts, and previews from any worktree on `ism-lightspeed-srv` over pure-Git SSH with:
   `powershell -ExecutionPolicy Bypass -File scripts\test-in-slot.ps1 -Module <mod1,mod2>`
-  (`slot-1`..`slot-5` by default; `wt1..wt5.localhost`, ports `8001`–`8005`, Redis `/1`–`/5`, leased via sticky/golden/LRU kernel `flock`, with automatic schema-fingerprint migration detection).
+  (`slot-1`..`slot-5` by default; `wt1..wt5.localhost`, ports `8001`–`8005` forwarded locally on `-Serve start`, Redis `/1`–`/5`, leased via sticky/golden/LRU kernel `flock`, with automatic schema-fingerprint migration detection).
 - Do NOT fire parallel `test-in-slot.ps1` calls from the same worktree, and run `test-in-slot.ps1` via native `run_command` (not `run_checks`); batch comma-separated `-Module` / `-Test` flags in one call (same-worktree auto-slot runs serialize by default to preserve warm DBs, and multi-module calls execute in a single Frappe process).
 - Check slot lease status, golden generation freshness, and recent telemetry from any checkout with `powershell -ExecutionPolicy Bypass -File scripts\provision-bench-slots.ps1 -Status -History 10`.
-- Only the coordinator on canonical `D:\ism` (`main`) runs `scripts\promote-to-main.ps1` after merging branches (uses `golden_input_fp` + Tier-0 `base_upstream.sql.gz` caching and `bg-warm` non-blocking slot pre-warming by default; pass `-Fast` when smoke tests already ran in a slot, or `-SlotSync eager` for a full 5-slot reset).
+- Only the coordinator on canonical `D:\ism` (`main`) runs `scripts\promote-to-main.ps1` after merging branches (pushes `main` + `ism-frappe` `staging` subtree to `ism-lightspeed-srv`, refreshes the remote golden snapshot using `golden_input_fp` + Tier-0 `base_upstream.sql.gz` caching, runs Stage B smoke tests, and warms idle stale slots in the background; pass `-DeployStaging` to roll out to `staging.localhost`, `-Fast` for quick trunk syncs, or `-SlotSync eager` for a full 5-slot reset).
 
 ## Minimal Scope & Reuse Discipline
 

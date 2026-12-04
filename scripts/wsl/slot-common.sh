@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Shared constants and helpers for Frappe bench-slot provisioning and leasing.
 
-WSL_DEV_ROOT="/home/real2/projects/.project/frappe_docker/development"
+WSL_DEV_ROOT="${ISM_DEV_ROOT:-/home/real2/projects/.project/frappe_docker/development}"
 WSL_PRIMARY_BENCH="$WSL_DEV_ROOT/frappe-bench"
 WSL_SLOTS_ROOT="$WSL_DEV_ROOT/bench-slots"
-CONTAINER_DEV_ROOT="/workspace/development"
+CONTAINER_DEV_ROOT="${ISM_CONTAINER_DEV_ROOT:-/workspace/development}"
 CONTAINER_PRIMARY_BENCH="$CONTAINER_DEV_ROOT/frappe-bench"
 CONTAINER_SLOTS_ROOT="$CONTAINER_DEV_ROOT/bench-slots"
-LOCK_DIR="/tmp/ism-bench-slots"
+LOCK_DIR="${ISM_LOCK_DIR:-/tmp/ism-bench-slots}"
 
-CONTAINER_FRAPPE="devcontainer-frappe-1"
-CONTAINER_DB="devcontainer-mariadb-1"
-CONTAINER_REDIS_CACHE="devcontainer-redis-cache-1"
-CONTAINER_REDIS_QUEUE="devcontainer-redis-queue-1"
-MARIADB_ROOT_PW="123"
+CONTAINER_FRAPPE="${ISM_CONTAINER_FRAPPE:-devcontainer-frappe-1}"
+CONTAINER_DB="${ISM_CONTAINER_DB:-devcontainer-mariadb-1}"
+CONTAINER_REDIS_CACHE="${ISM_CONTAINER_REDIS_CACHE:-devcontainer-redis-cache-1}"
+CONTAINER_REDIS_QUEUE="${ISM_CONTAINER_REDIS_QUEUE:-devcontainer-redis-queue-1}"
+MARIADB_ROOT_PW="${ISM_MARIADB_ROOT_PW:-123}"
 
 GOLDEN_FILE="$WSL_SLOTS_ROOT/golden/main_golden.sql.gz"
 GOLDEN_FP_FILE="$WSL_SLOTS_ROOT/golden/golden_schema.fp"
@@ -445,7 +445,7 @@ PY
   docker exec "$CONTAINER_REDIS_CACHE" redis-cli -n "$redis_idx" FLUSHDB >/dev/null
   docker exec "$CONTAINER_REDIS_QUEUE" redis-cli -n "$redis_idx" FLUSHDB >/dev/null
 
-  local container_path="$bench_container_dir/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  local container_path="$bench_container_dir/env/bin:/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.23.0/bin:/home/frappe/.nvm/versions/node/v24.13.0/bin:/home/frappe/.pyenv/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
   local upstream_csv=""
   local has_ism=0

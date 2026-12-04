@@ -30,7 +30,19 @@ DIRECT_WSL_OR_SLOT_SCRIPTS = {
 PROTECTED_BENCH_MARKERS = (
 	"/workspace/development/frappe-bench",
 	"/home/real2/projects/.project/frappe_docker/development/frappe-bench",
+	"/srv/staging",
+	"/srv/prod",
+	"/srv/dev/scripts/",
+	"/srv/scripts/deploy-",
 	"development.localhost",
+	"staging.localhost",
+	"prod.localhost",
+	"staging-bench",
+	"prod-bench",
+	"staging-frappe",
+	"staging-mariadb",
+	"prod-frappe",
+	"prod-mariadb",
 	"_c6b75eebb8edc84d",
 	"bench-slots/slot-",
 	"_ism_slot_",
@@ -47,6 +59,10 @@ PROTECTED_BENCH_MARKERS = (
 EXEC_INFRA_TOOLS = {
 	"wsl",
 	"wsl.exe",
+	"ssh",
+	"ssh.exe",
+	"scp",
+	"scp.exe",
 	"docker",
 	"docker.exe",
 	"rsync",
@@ -328,6 +344,22 @@ def _extract_nested_commands(tokens: list[str]) -> tuple[list[str], bool]:
 				break
 			if tok == "--" and idx + 1 < len(tokens):
 				break
+	elif head in ("ssh", "ssh.exe"):
+		ssh_arg_flags = set("bcDEeFIiJLlmOopQRSWw")
+		idx = 1
+		while idx < len(tokens):
+			tok = tokens[idx]
+			if tok.startswith("-") and len(tok) >= 2:
+				flag_ch = tok[1]
+				if len(tok) == 2 and flag_ch in ssh_arg_flags:
+					idx += 2
+					continue
+				idx += 1
+				continue
+			# First non-flag token is [user@]hostname; everything after is the remote command.
+			if idx + 1 < len(tokens):
+				nested.append(" ".join(tokens[idx + 1 :]))
+			break
 
 	return (nested, bad_encoded)
 
@@ -486,8 +518,8 @@ def _segment_violates_isolation(segment: str, tokens: list[str]) -> Optional[str
 		):
 			return "issues destructive redis-cli command outside run-in-slot.sh"
 
-		if re.search(r"(?:^|\s)(?:--port\s+8000|:8000)(?:\s|$|/)", seg_low):
-			return "targets primary port 8000 directly"
+		if re.search(r"(?:^|\s)(?:--port\s+(?:8000|8010)|:(?:8000|8010))(?:\s|$|/)", seg_low):
+			return "targets protected port (8000/8010) directly"
 
 		# Direct `bench ... migrate|run-tests|...` inside container/WSL
 		if re.search(r"(?:^|\s|/)bench(?:\s|$)", seg_low):

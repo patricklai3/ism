@@ -180,6 +180,10 @@ class TestBenchIsolationHook(unittest.TestCase):
 			"wsl -d Ubuntu docker exec devcontainer-redis-queue-1 redis-cli -n 0 FLUSHDB",
 			"wsl -d Ubuntu bash scripts/wsl/run-in-slot.sh --slot 1",
 			"python -c \"import subprocess; subprocess.run(['wsl', 'docker', 'exec', 'devcontainer-frappe-1', 'bench', '--site', 'development.localhost', 'migrate'])\"",
+			"ssh ism-lightspeed-srv \"docker exec staging-frappe bench --site staging.localhost migrate\"",
+			"ssh -o BatchMode=yes ism-lightspeed-srv bash /srv/scripts/deploy-staging.sh",
+			"ssh ism-lightspeed-srv bash /srv/dev/scripts/run-in-slot.sh --slot 1",
+			"ssh ism-lightspeed-srv \"curl http://127.0.0.1:8010/api/method/ping && docker exec prod-frappe bench --site prod.localhost migrate\"",
 		]
 		for cmd in bypasses:
 			decision, reason = self._eval(cmd, self.linked_wt)
@@ -216,19 +220,19 @@ class TestBenchIsolationHook(unittest.TestCase):
 		self.assertIn("test-in-slot.ps1", out["reason"])
 
 	def test_script_level_primary_trunk_guards_reject_non_primary(self) -> None:
-		# Copy sync/watch scripts into linked worktree and branch clone so $PSScriptRoot resolves there.
+		# Copy provision/promote scripts into linked worktree and branch clone so $PSScriptRoot resolves there.
 		for target_repo in (self.linked_wt, self.branch_clone):
 			(target_repo / "ism-frappe").mkdir(exist_ok=True)
 			dest_scripts = target_repo / "scripts"
 			dest_scripts.mkdir(parents=True, exist_ok=True)
-			for fname in ("sync-to-wsl.ps1", "watch-sync.ps1", "watch-sync.mjs"):
+			for fname in ("provision-bench-slots.ps1", "promote-to-main.ps1"):
 				shutil.copy2(SCRIPTS_DIR / fname, dest_scripts / fname)
 
 			env = dict(os.environ, ISM_PRIMARY_REPO=str(self.primary))
 			env.pop("ISM_ALLOW_WORKTREE_MAIN", None)
 			env.pop("ISM_WSL_DEST", None)
 
-			for ps_script in ("sync-to-wsl.ps1", "watch-sync.ps1"):
+			for ps_script in ("provision-bench-slots.ps1", "promote-to-main.ps1"):
 				proc = subprocess.run(
 					["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(dest_scripts / ps_script)],
 					cwd=str(target_repo),
@@ -239,19 +243,7 @@ class TestBenchIsolationHook(unittest.TestCase):
 					check=False,
 				)
 				self.assertNotEqual(proc.returncode, 0, f"Expected non-zero exit for {ps_script} in {target_repo}")
-				self.assertIn("test-in-slot.ps1", proc.stderr + proc.stdout)
-
-			node_proc = subprocess.run(
-				["node", str(dest_scripts / "watch-sync.mjs")],
-				cwd=str(target_repo),
-				env=env,
-				capture_output=True,
-				text=True,
-				timeout=15,
-				check=False,
-			)
-			self.assertNotEqual(node_proc.returncode, 0, f"Expected non-zero exit for watch-sync.mjs in {target_repo}")
-			self.assertIn("test-in-slot.ps1", node_proc.stderr + node_proc.stdout)
+				self.assertIn("primary", (proc.stderr + proc.stdout).lower())
 
 	def test_gates_agy_fast_run_checks_apply_edits_and_call_mcp_tool(self) -> None:
 		with mock.patch.dict(os.environ, {"ISM_PRIMARY_REPO": str(self.primary)}):

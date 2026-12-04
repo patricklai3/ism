@@ -9,6 +9,8 @@ param (
     [switch]$WarmStale = $false,
     [switch]$Status = $false,
     [int]$History = 0,
+    [string]$RemoteHost = "",
+    [switch]$UseWsl = $false,
     [string]$Distro = ""
 )
 
@@ -56,6 +58,26 @@ if ($IsMutating) {
     }
 }
 
+$ArgList = @("--slots", "$Slots")
+if ($RefreshGolden) { $ArgList += "--refresh-golden" }
+if ($ForceGolden) { $ArgList += "--force-golden" }
+if ($RebuildBase) { $ArgList += "--rebuild-base" }
+if ($Recreate) { $ArgList += "--recreate" }
+if ($SlotSync -ne "auto") { $ArgList += @("--slot-sync", $SlotSync) }
+if ($WarmStale) { $ArgList += "--warm-stale" }
+if ($Status) { $ArgList += "--status" }
+if ($History -gt 0) { $ArgList += @("--history", "$History") }
+
+$UseRemote = (-not $UseWsl)
+$EffectiveRemote = if ($RemoteHost) { $RemoteHost } elseif ($env:ISM_REMOTE_HOST) { $env:ISM_REMOTE_HOST } else { "ism-lightspeed-srv" }
+
+if ($UseRemote) {
+    $QuotedArgs = ($ArgList | ForEach-Object { "'" + $_.Replace("'", "'\''") + "'" }) -join " "
+    $RemoteCmd = "source /srv/dev/scripts/slot-env.sh && bash /srv/dev/scripts/provision-slots.sh $QuotedArgs"
+    & ssh -o BatchMode=yes $EffectiveRemote $RemoteCmd
+    exit $LASTEXITCODE
+}
+
 function Ensure-LfNoBom {
     param ([string]$FilePath)
     if (-not (Test-Path $FilePath)) { return }
@@ -92,16 +114,6 @@ Ensure-LfNoBom -FilePath $WinCommonPath
 $WinScriptRealPath = (Resolve-Path (Join-Path $PSScriptRoot "wsl\provision-slots.sh")).Path
 Ensure-LfNoBom -FilePath $WinScriptRealPath
 $WslScriptPath = ConvertTo-WslPath -WinPath $WinScriptRealPath -DistroName $TargetDistro
-
-$ArgList = @("--slots", "$Slots")
-if ($RefreshGolden) { $ArgList += "--refresh-golden" }
-if ($ForceGolden) { $ArgList += "--force-golden" }
-if ($RebuildBase) { $ArgList += "--rebuild-base" }
-if ($Recreate) { $ArgList += "--recreate" }
-if ($SlotSync -ne "auto") { $ArgList += @("--slot-sync", $SlotSync) }
-if ($WarmStale) { $ArgList += "--warm-stale" }
-if ($Status) { $ArgList += "--status" }
-if ($History -gt 0) { $ArgList += @("--history", "$History") }
 
 wsl -d $TargetDistro --exec bash $WslScriptPath @ArgList
 exit $LASTEXITCODE
