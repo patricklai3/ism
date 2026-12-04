@@ -1694,7 +1694,7 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		# One SE linked to the saved vehicle (must deduplicate against saved Repair Vehicle)
 		self._create_schedule_entry(
 			customer=cust.name,
-			repair_vehicle=veh.name,
+			vehicle=veh.name,
 			provisional_phone=phone,
 			provisional_customer_name=cust.customer_name,
 			provisional_vehicle_model="Model Y",
@@ -1703,19 +1703,20 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 		se_prov = self._create_schedule_entry(
 			provisional_phone=phone,
 			provisional_customer_name=cust.customer_name,
-			provisional_email=cust.email_id,
 			provisional_vehicle_model="Model 3",
 		)
 		frappe.db.set_value(
 			"Schedule Entry",
 			se_prov.name,
-			"provisional_vehicle_json",
-			build_provisional_vehicle_json(
-				model="Model 3",
-				model_year=2022,
-				color="Pearl White",
-				license_plate="PROV22",
-			),
+			{
+				"provisional_email": cust.email_id,
+				"provisional_vehicle_json": build_provisional_vehicle_json(
+					model="Model 3",
+					model_year=2022,
+					color="Pearl White",
+					license_plate="PROV22",
+				),
+			},
 			update_modified=False,
 		)
 

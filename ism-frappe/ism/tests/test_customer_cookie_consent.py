@@ -72,6 +72,8 @@ class TestCustomerCookieConsent(ISMTestCase):
 		self._saved_response = getattr(frappe.local, "response", None)
 		self._had_response_headers = hasattr(frappe.local, "response_headers")
 		self._saved_response_headers = getattr(frappe.local, "response_headers", None)
+		self._had_form_dict = hasattr(frappe.local, "form_dict")
+		self._saved_form_dict = getattr(frappe.local, "form_dict", None)
 
 		settings = frappe.get_single("ISM Settings")
 		self._saved_settings = {f: getattr(settings, f, None) for f in self._SETTINGS_FIELDS}
@@ -127,6 +129,10 @@ class TestCustomerCookieConsent(ISMTestCase):
 				frappe.local.response_headers = self._saved_response_headers
 			elif hasattr(frappe.local, "response_headers"):
 				delattr(frappe.local, "response_headers")
+			if self._had_form_dict:
+				frappe.local.form_dict = self._saved_form_dict
+			elif hasattr(frappe.local, "form_dict"):
+				delattr(frappe.local, "form_dict")
 		finally:
 			super().tearDown()
 
@@ -246,7 +252,7 @@ class TestCustomerCookieConsent(ISMTestCase):
 
 		parsed = parse_consent_cookie(raw_valid)
 		self.assertIsNotNone(parsed)
-		self.assertEqual(parsed["cid"], "cc_TestConsentId123456")
+		self.assertEqual(parsed["consent_id"], "cc_TestConsentId123456")
 		self.assertTrue(parsed["essential"])
 		self.assertTrue(parsed["functional"])
 		self.assertFalse(parsed["analytics"])
@@ -512,9 +518,9 @@ class TestCustomerCookieConsent(ISMTestCase):
 					origin=None,
 				)
 				if query:
-					frappe.form_dict = frappe._dict({"token": approval_token})
+					frappe.local.form_dict = frappe._dict({"token": approval_token})
 				else:
-					frappe.form_dict = frappe._dict()
+					frappe.local.form_dict = frappe._dict()
 				resp = get_response(route_name)
 				self.assertEqual(resp.status_code, 200)
 				html = resp.get_data(as_text=True)
@@ -536,13 +542,13 @@ class TestCustomerCookieConsent(ISMTestCase):
 		# XSS payload in policy version / URL is safely escaped in boot JSON
 		xss = '</script><img src=x onerror="alert(1)">'
 		with patch("ism.portal.consent.get_cookie_consent_policy_version", return_value="1.0"), patch(
-			"ism.portal.consent._sanitize_privacy_policy_url",
+			"ism.portal.consent.sanitize_privacy_policy_url",
 			return_value=f"/privacy?q={xss}",
 		):
 			boot_cfg = get_cookie_consent_boot_config(surface="portal")
 			self.assertIn(xss, boot_cfg["privacy_policy_url"])
 			self._attach_request(path="/portal", method="GET", origin=None)
-			frappe.form_dict = frappe._dict()
+			frappe.local.form_dict = frappe._dict()
 			resp_xss = get_response("portal")
 			html_xss = resp_xss.get_data(as_text=True)
 			self.assertNotIn("</script><img", html_xss)
@@ -550,7 +556,7 @@ class TestCustomerCookieConsent(ISMTestCase):
 		# Suppression when cookie_consent_enabled = False
 		with patch.dict(frappe.conf, {"cookie_consent_enabled": False}, clear=False):
 			self._attach_request(path="/portal", method="GET", origin=None)
-			frappe.form_dict = frappe._dict()
+			frappe.local.form_dict = frappe._dict()
 			resp_off = get_response("portal")
 			html_off = resp_off.get_data(as_text=True)
 			self.assertNotIn('id="ism-cookie-consent-boot"', html_off)

@@ -1950,7 +1950,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			self.assertTrue(res["portal_handoff"].get("csrf_token"))
 			self.assertIsNone(get_last_mock_otp(phone))
 
-			se_name = res["booking"]["reference"]
+			se_name = res["booking_reference"]
 			self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "customer"), customer.name)
 			self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "repair_vehicle"), vehicle.name)
 
@@ -1968,6 +1968,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 				vehicle_id=vehicle.name,
 				vehicle_model="Model 3",
 				vehicle_year=2023,
+				vehicle_color="Pearl White",
 				website_url="",
 				form_nonce=self._fresh_valid_nonce(),
 			)
@@ -2050,12 +2051,14 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=other_phone,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			website_url="",
 			form_nonce=self._fresh_valid_nonce(),
 		)
 		self.assertFalse(res["success"])
 		self.assertEqual(res["error_code"], "INVALID_INPUT")
 		self.assertEqual(frappe.local.response.get("http_status_code"), 422)
+		self.assertIn("challenge", res["error"].lower())
 
 	def test_unified_portal_booking_otp_session_skips_otp_and_upgrades_to_customer_scope(self) -> None:
 		from ism.booking.service import verify_and_commit_booking
@@ -2086,6 +2089,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=phone_http,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			website_url="",
 			form_nonce=self._fresh_valid_nonce(),
 		)
@@ -2124,6 +2128,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=phone_non_http,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			form_nonce=self._fresh_valid_nonce(),
 			active_session=stripped_sess,
 			set_response_cookie=False,
@@ -2173,12 +2178,14 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=phone,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			website_url="",
 			form_nonce=self._fresh_valid_nonce(),
 		)
 		self.assertFalse(res_no_otp["success"])
 		self.assertEqual(res_no_otp["error_code"], "INVALID_INPUT")
 		self.assertEqual(frappe.local.response.get("http_status_code"), 422)
+		self.assertIn("challenge", res_no_otp["error"].lower())
 
 		# Complete SMS OTP -> upgrades to customer scope
 		otp_res = request_booking_otp(
@@ -2189,6 +2196,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=phone,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			website_url="",
 			form_nonce=self._fresh_valid_nonce(),
 		)
@@ -2206,6 +2214,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 			phone=phone,
 			vehicle_model="Model 3",
 			vehicle_year=2023,
+			vehicle_color="Pearl White",
 			website_url="",
 			form_nonce=self._fresh_valid_nonce(),
 		)
@@ -2235,6 +2244,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 					phone="+14165550308",
 					vehicle_model="Model 3",
 					vehicle_year=2023,
+					vehicle_color="Pearl White",
 					website_url="",
 					form_nonce=self._fresh_valid_nonce(),
 				)
@@ -2252,6 +2262,7 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 					phone="+14165550308",
 					vehicle_model="Model 3",
 					vehicle_year=2023,
+					vehicle_color="Pearl White",
 					website_url="",
 					form_nonce=self._fresh_valid_nonce(),
 				)
@@ -2394,18 +2405,20 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
 		self.assertEqual(response.headers.get("Content-Security-Policy"), "frame-ancestors 'none'")
 
+		from html import unescape
+
 		html = response.get_data(as_text=True)
 		self.assertIn('<meta name="referrer" content="no-referrer" />', html.split("</head>", 1)[0])
 		self.assertIn('id="ism-portal-root"', html)
-		self.assertIn('id="ism-portal-boot"', html)
 		self.assertIn("/assets/ism/portal/app.js", html)
-		boot_match = re.search(r'<script[^>]*id="ism-portal-boot"[^>]*>(.*?)</script>', html, re.DOTALL)
+		boot_match = re.search(r'data-portal-boot="([^"]+)"', html)
 		self.assertIsNotNone(boot_match)
-		portal_boot = json.loads(boot_match.group(1))
+		portal_boot = json.loads(unescape(boot_match.group(1)))
 		self.assertEqual(portal_boot.get("initial_view"), "book")
 		self.assertIsNone(_FORBIDDEN_CUSTOMER_REGEX.search(html))
 
 	def test_book_route_renders_cleanly_when_portal_disabled_with_zero_error_logs(self) -> None:
+		from html import unescape
 		from frappe.auth import CookieManager
 		from frappe.website.serve import get_response
 		from werkzeug.wrappers import Request
@@ -2438,9 +2451,9 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertEqual(frappe.db.count("Error Log"), before_error_count)
 		html = response.get_data(as_text=True)
 		self.assertIn('id="ism-portal-root"', html)
-		boot_match = re.search(r'<script[^>]*id="ism-portal-boot"[^>]*>(.*?)</script>', html, re.DOTALL)
+		boot_match = re.search(r'data-portal-boot="([^"]+)"', html)
 		self.assertIsNotNone(boot_match)
-		portal_boot = json.loads(boot_match.group(1))
+		portal_boot = json.loads(unescape(boot_match.group(1)))
 		self.assertEqual(portal_boot.get("initial_view"), "book")
 		self.assertFalse(portal_boot.get("shop", {}).get("portal_enabled"))
 
