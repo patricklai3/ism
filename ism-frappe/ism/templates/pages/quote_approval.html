@@ -2,22 +2,23 @@
 
 {% block head_include %}
 <meta name="referrer" content="no-referrer" />
-<meta name="ism-csrf-token" content="{{ csrf_token | e }}">
-<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ asset_version or '1' }}">
-<link rel="stylesheet" href="/assets/ism/portal/portal.css?v={{ asset_version or '1' }}">
+<meta name="ism-csrf-token" content="{{ (csrf_token if csrf_token is defined else '') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/portal/portal.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/cookie_consent.css?v={{ (asset_version or '1') | e }}">
 {% endblock %}
 
 {% block page_content %}
 <div
 	id="ism-portal-root"
 	class="ism-portal-shell"
-	data-portal-boot="{{ (portal_boot_json if portal_boot_json is defined else (portal_boot | tojson)) | forceescape }}"
+	data-portal-boot="{{ (portal_boot_json if portal_boot_json is defined else ((portal_boot | tojson) if portal_boot is defined else '{}')) | forceescape }}"
 >
 	<div class="portal-ssr-shell">
 		<div class="portal-ssr-card">
-			{% if approval_data and approval_data.valid %}
+			{% if approval_data is defined and approval_data and approval_data.valid %}
 			<h1 class="portal-ssr-brand">
-				{{ (approval_data.company.company_name if approval_data.company and approval_data.company.company_name else (branding.company_name if branding and branding.company_name else _("Customer Portal"))) | e }}
+				{{ (approval_data.company.company_name if approval_data.company and approval_data.company.company_name else (branding.company_name if branding is defined and branding and branding.company_name else _("Customer Portal"))) | e }}
 			</h1>
 			<p class="portal-ssr-ref">
 				{{ _("Estimate Reference") }}: <strong>{{ approval_data.repair_order.name | e }}</strong>
@@ -42,11 +43,11 @@
 			{% endif %}
 			{% else %}
 			<h1 class="portal-ssr-brand">
-				{{ (branding.company_name if branding and branding.company_name else _("Customer Portal")) | e }}
+				{{ (branding.company_name if branding is defined and branding and branding.company_name else _("Customer Portal")) | e }}
 			</h1>
 			<div class="portal-alert portal-alert--danger" role="alert">
 				<strong>{{ _("Authorization Link Unavailable") }}</strong>
-				<p class="mb-0">{{ (approval_data.error if approval_data and approval_data.error else _("This estimate link is invalid or has expired.")) | e }}</p>
+				<p class="mb-0">{{ (approval_data.error if approval_data is defined and approval_data and approval_data.error else _("This estimate link is invalid or has expired.")) | e }}</p>
 			</div>
 			{% endif %}
 			<noscript>
@@ -57,9 +58,14 @@
 		</div>
 	</div>
 </div>
+{% include "ism/templates/includes/portal_footer.html" %}
 {% endblock %}
 
 {% block script %}
-<script src="/assets/ism/shared/vehicle_display.js?v={{ asset_version or '1' }}"></script>
-<script type="module" src="/assets/ism/portal/app.js?v={{ asset_version or '1' }}"></script>
+<script src="/assets/ism/shared/vehicle_display.js?v={{ (asset_version or '1') | e }}"></script>
+<script type="module" src="/assets/ism/portal/app.js?v={{ (asset_version or '1') | e }}"></script>
+{% if cookie_consent is defined and cookie_consent and cookie_consent.enabled %}
+<script type="application/json" id="ism-cookie-consent-boot">{{ (cookie_consent_json if cookie_consent_json is defined else (cookie_consent | tojson)) | safe }}</script>
+<script src="/assets/ism/shared/cookie_consent.js?v={{ (asset_version or '1') | e }}"></script>
+{% endif %}
 {% endblock %}

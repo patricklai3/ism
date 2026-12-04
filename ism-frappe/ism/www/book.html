@@ -1,130 +1,22 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-	<meta name="referrer" content="no-referrer" />
-	<meta name="csrf-token" content="{{ csrf_token | e }}">
-	<meta name="theme-color" content="#1a202c">
-	<title>{{ title | e }}</title>
-	<link rel="icon" href="data:,">
-	<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ asset_version }}">
-	<link rel="stylesheet" href="/assets/ism/book/book.css?v={{ asset_version }}">
-</head>
-<body class="ism-book-body">
-	<header class="ism-book-header">
-		<div class="ism-book-header__inner">
-			<div class="ism-book-brand">
-				<span class="ism-book-brand__name">{{ (boot_config.shop.name or "Service Center") | e }}</span>
-				<span class="ism-book-brand__sub">{{ title | e }}</span>
-			</div>
-			{% if boot_config.shop.phone %}
-			<a class="ism-book-header__phone" href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">
-				Call {{ boot_config.shop.phone | e }}
-			</a>
-			{% endif %}
-		</div>
-	</header>
+{% extends "templates/web.html" %}
 
-	<main class="ism-book-main">
-		{% if not boot_config.enabled %}
-		<section class="ism-card ism-unavailable-card" aria-labelledby="ism-unavailable-heading">
-			<h1 id="ism-unavailable-heading" class="ism-card__title">Online Booking Temporarily Unavailable</h1>
-			<p class="ism-card__text">
-				We are not accepting online appointments at the moment. Please reach out to our team directly and we will be glad to schedule your visit.
-			</p>
-			<div class="ism-contact-actions">
-				{% if boot_config.shop.phone %}
-				<a class="ism-btn ism-btn-primary" href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">
-					Call {{ boot_config.shop.phone | e }}
-				</a>
-				{% endif %}
-				{% if boot_config.shop.email %}
-				<a class="ism-btn ism-btn-secondary" href="mailto:{{ boot_config.shop.email | e }}">
-					Email {{ boot_config.shop.email | e }}
-				</a>
-				{% endif %}
-			</div>
-		</section>
-		{% else %}
-		{% if boot_config.demo_mode %}
-		<div class="ism-demo-banner" role="status">
-			<strong>Demo Mode Active</strong> — SMS verification, missing service packages, and bay/tech capacity limits are bypassed so you can walk through the full customer journey.
-		</div>
-		{% endif %}
-		{% if boot_config.intro %}
-		<p class="ism-book-intro">{{ boot_config.intro | e }}</p>
-		{% endif %}
+{% block head_include %}
+<meta name="referrer" content="no-referrer" />
+<meta name="ism-csrf-token" content="{{ (csrf_token if csrf_token is defined else '') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/portal/portal.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/cookie_consent.css?v={{ (asset_version or '1') | e }}">
+{% endblock %}
 
-		<nav id="ism-booking-stepper" class="ism-stepper" aria-label="Booking progress">
-			<ol class="ism-stepper__list">
-				<li class="ism-stepper__item is-active" data-step="1" aria-current="step">
-					<span class="ism-stepper__num">1</span>
-					<span class="ism-stepper__label">Vehicle</span>
-				</li>
-				<li class="ism-stepper__item" data-step="2">
-					<span class="ism-stepper__num">2</span>
-					<span class="ism-stepper__label">Services</span>
-				</li>
-				<li class="ism-stepper__item" data-step="3">
-					<span class="ism-stepper__num">3</span>
-					<span class="ism-stepper__label">Drop-Off Time</span>
-				</li>
-				<li class="ism-stepper__item" data-step="4">
-					<span class="ism-stepper__num">4</span>
-					<span class="ism-stepper__label">Verify &amp; Confirm</span>
-				</li>
-				<li class="ism-stepper__item" data-step="5">
-					<span class="ism-stepper__num">5</span>
-					<span class="ism-stepper__label">Confirmed</span>
-				</li>
-			</ol>
-		</nav>
+{% block page_content %}
+{% include "ism/templates/includes/portal_shell.html" %}
+{% endblock %}
 
-		<div id="ism-booking-status" class="ism-live-region" role="status" aria-live="polite" aria-atomic="true"></div>
-
-		<div class="ism-hp-field" aria-hidden="true">
-			<label for="ism-hp-website">Website</label>
-			<input
-				type="text"
-				id="ism-hp-website"
-				name="{{ (boot_config.honeypot_field or 'website_url') | e }}"
-				value=""
-				tabindex="-1"
-				autocomplete="off"
-				aria-hidden="true"
-			>
-		</div>
-
-		<div id="ism-booking-app" class="ism-booking-app">
-			<noscript>
-				<section class="ism-card">
-					<h1 class="ism-card__title">JavaScript Required</h1>
-					<p class="ism-card__text">
-						Please enable JavaScript to book your appointment online{% if boot_config.shop.phone %}, or call us at {{ boot_config.shop.phone | e }}{% endif %}.
-					</p>
-				</section>
-			</noscript>
-		</div>
-		{% endif %}
-	</main>
-
-	<footer class="ism-book-footer">
-		<span>{{ (boot_config.shop.name or "Service Center") | e }}</span>
-		{% if boot_config.shop.phone %}
-		<span aria-hidden="true">&middot;</span>
-		<a href="tel:{{ (boot_config.shop.phone | replace(' ', '')) | e }}">{{ boot_config.shop.phone | e }}</a>
-		{% endif %}
-		{% if boot_config.shop.email %}
-		<span aria-hidden="true">&middot;</span>
-		<a href="mailto:{{ boot_config.shop.email | e }}">{{ boot_config.shop.email | e }}</a>
-		{% endif %}
-	</footer>
-
-	<script type="application/json" id="ism-booking-boot">{{ boot_config_json | safe }}</script>
-	{% if boot_config.enabled %}
-	<script src="/assets/ism/shared/vehicle_display.js?v={{ asset_version }}"></script>
-	<script type="module" src="/assets/ism/book/app.js?v={{ asset_version }}"></script>
-	{% endif %}
-</body>
-</html>
+{% block script %}
+<script src="/assets/ism/shared/vehicle_display.js?v={{ (asset_version or '1') | e }}"></script>
+<script type="module" src="/assets/ism/portal/app.js?v={{ (asset_version or '1') | e }}"></script>
+{% if cookie_consent is defined and cookie_consent and cookie_consent.enabled %}
+<script type="application/json" id="ism-cookie-consent-boot">{{ (cookie_consent_json if cookie_consent_json is defined else (cookie_consent | tojson)) | safe }}</script>
+<script src="/assets/ism/shared/cookie_consent.js?v={{ (asset_version or '1') | e }}"></script>
+{% endif %}
+{% endblock %}

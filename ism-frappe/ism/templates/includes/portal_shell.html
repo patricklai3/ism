@@ -1,0 +1,23 @@
+<div
+	id="ism-portal-root"
+	class="ism-portal-shell"
+	data-portal-boot="{{ (portal_boot_json if portal_boot_json is defined else ((portal_boot | tojson) if portal_boot is defined else '{}')) | forceescape }}"
+>
+	<div class="portal-ssr-shell">
+		<div class="portal-ssr-card">
+			<h1 class="portal-ssr-brand">{{ (branding.company_name if branding is defined and branding and branding.company_name else _("Customer Portal")) | e }}</h1>
+			{% if portal_boot is defined and portal_boot and portal_boot.token_error %}
+			<div class="portal-alert portal-alert--warning" role="alert">
+				{{ portal_boot.token_error | e }}
+			</div>
+			{% endif %}
+			<p class="portal-ssr-status">{{ _("Loading your customer portal...") }}</p>
+			<noscript>
+				<p class="portal-alert portal-alert--danger">
+					{{ _("JavaScript is required to use the Customer Portal.") }}
+				</p>
+			</noscript>
+		</div>
+	</div>
+</div>
+{% include "ism/templates/includes/portal_footer.html" %}

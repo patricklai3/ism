@@ -7,18 +7,22 @@ import frappe
 from frappe import _
 
 from ism.api.approval import get_public_quote_approval
+from ism.booking.service import get_booking_boot_config
+from ism.comms.contracts import get_client_ip
 from ism.portal.auth import (
 	assert_portal_enabled,
 	exchange_ro_approval_token,
 	generate_portal_csrf_token,
 	get_public_portal_branding,
 )
+from ism.portal.consent import get_cookie_consent_boot_config
 from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import (
 	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
 	compute_asset_version,
 )
+from ism.www.portal import _fallback_disabled_boot_config
 
 no_cache = 1
 
@@ -34,6 +38,15 @@ def get_context(context):
 	token = raw_token.strip() if isinstance(raw_token, str) else ""
 
 	branding = get_public_portal_branding()
+
+	try:
+		booking_boot = get_booking_boot_config(client_ip=get_client_ip())
+	except Exception:
+		frappe.log_error(
+			title="Quote Approval Booking Boot Error",
+			message=frappe.get_traceback(),
+		)
+		booking_boot = _fallback_disabled_boot_config()
 
 	authenticated = False
 	active_session = None
@@ -89,20 +102,37 @@ def get_context(context):
 		else frappe.sessions.get_csrf_token()
 	)
 
+	try:
+		cookie_consent = get_cookie_consent_boot_config(surface="quote_approval")
+	except Exception:
+		frappe.log_error(
+			title="Cookie Consent Boot Config Error",
+			message=frappe.get_traceback(),
+		)
+		cookie_consent = {"enabled": False, "privacy_policy_url": ""}
+
 	context.token = token
 	context.approval_data = res
 	context.csrf_token = csrf_token
 	context.branding = branding
+	context.cookie_consent = cookie_consent
+	context.cookie_consent_json = safe_json_for_script(cookie_consent)
 	context.portal_boot = {
 		"authenticated": authenticated,
 		"shop": branding,
 		"token_error": token_error,
 		"should_strip_query_token": bool(token),
+		"initial_view": "visits",
 		"initial_section": "quote",
 		"active_ro": active_ro if authenticated else None,
 		"active_schedule_entry": None,
 		"csrf_token": csrf_token,
 		"entry_route": "quote_approval",
+		"booking": booking_boot,
+		"cookie_consent": {
+			"enabled": bool(cookie_consent.get("enabled")),
+			"privacy_policy_url": cookie_consent.get("privacy_policy_url") or "",
+		},
 	}
 	context.portal_boot_json = safe_json_for_script(context.portal_boot)
 	context.title = _("Repair Estimate Authorization")
