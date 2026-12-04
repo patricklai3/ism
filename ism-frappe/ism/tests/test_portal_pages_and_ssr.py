@@ -394,27 +394,64 @@ class TestPortalPagesAndSSR(ISMTestCase):
 			frappe.flags.in_test = prev_in_test
 
 	def test_portal_public_asset_manifest_complete_and_non_empty(self):
-		portal_public_dir = frappe.get_app_path("ism", "public", "portal")
-		expected_files = (
-			"portal.css",
-			"api.js",
-			"auth.js",
-			"quote_pin.js",
-			"reschedule.js",
-			"payments.js",
-			"invoices.js",
-			"app.js",
-		)
-		for filename in expected_files:
-			full_path = os.path.join(portal_public_dir, filename)
-			self.assertTrue(os.path.isfile(full_path), msg=f"Missing portal asset: {filename}")
-			self.assertGreater(os.path.getsize(full_path), 0, msg=f"Empty portal asset: {filename}")
+		from ism.utils.web_security import PORTAL_ASSET_PATHS
 
-		with open(os.path.join(portal_public_dir, "payments.js"), encoding="utf-8") as payments_file:
+		for required_rel in (
+			"portal/phone_key.js",
+			"portal/booking_api.js",
+			"portal/booking_state.js",
+			"portal/booking.js",
+			"shared/cookie_consent.css",
+			"shared/cookie_consent.js",
+		):
+			self.assertIn(required_rel, PORTAL_ASSET_PATHS, msg=f"Missing from PORTAL_ASSET_PATHS: {required_rel}")
+
+		for rel in PORTAL_ASSET_PATHS:
+			full_path = frappe.get_app_path("ism", "public", *rel.split("/"))
+			self.assertTrue(os.path.isfile(full_path), msg=f"Missing portal asset: {rel}")
+			self.assertGreater(os.path.getsize(full_path), 0, msg=f"Empty portal asset: {rel}")
+
+		payments_path = frappe.get_app_path("ism", "public", "portal", "payments.js")
+		with open(payments_path, encoding="utf-8") as payments_file:
 			payments_src = payments_file.read()
 		self.assertIn("isManualDepositIntent", payments_src)
 		self.assertIn("Pay Requested Deposit", payments_src)
 		self.assertIn("Pay Invoice Balance", payments_src)
+
+	def test_portal_default_and_book_view_ssr_initial_view_and_zero_pii(self):
+		customer, vehicle, ro, se = self._create_seeded_visit()
+		self._attach_request(cookie_value=None)
+		self._attach_cookie_manager()
+
+		with patch.object(frappe, "form_dict", frappe._dict()):
+			ctx_default = frappe._dict()
+			get_portal_page_context(ctx_default)
+			self.assertEqual(ctx_default.portal_boot.get("initial_view"), "visits")
+			self.assertIsInstance(ctx_default.portal_boot.get("booking"), dict)
+			self.assertIn("enabled", ctx_default.portal_boot["booking"])
+
+		self._attach_request(cookie_value=None, path="/portal?view=book")
+		self._attach_cookie_manager()
+		with patch.object(frappe, "form_dict", frappe._dict({"view": "book"})):
+			ctx_book = frappe._dict()
+			get_portal_page_context(ctx_book)
+			self.assertFalse(ctx_book.portal_boot["authenticated"])
+			self.assertEqual(ctx_book.portal_boot.get("initial_view"), "book")
+			self.assertIsInstance(ctx_book.portal_boot.get("booking"), dict)
+			self.assertIn("enabled", ctx_book.portal_boot["booking"])
+			html_book = get_response_content("portal")
+
+		self.assertIn('id="ism-portal-root"', html_book)
+		for secret in (
+			customer.customer_name,
+			"+14165550191",
+			"4165550191",
+			vehicle.vin,
+			vehicle.license_plate,
+			ro.name,
+			se.name,
+		):
+			self.assertNotIn(secret, html_book)
 
 	def test_quote_approval_ssr_exchanges_before_loading_and_blocks_pii_on_rate_limit_or_failure(self):
 		"""CH-1002: /quote_approval gates token exchange first, handles 429 without log_error, and leaks zero PII."""

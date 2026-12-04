@@ -29,6 +29,7 @@ __all__ = [
 ]
 
 _TEARDOWN_ORDER = {
+	"Customer Cookie Consent": 0,
 	"Customer Portal Session": 0,
 	"ISM Payment Transaction": 1,
 	"SMS Audit Log": 2,
