@@ -3,7 +3,7 @@
  * Strictly zero email OTP option and zero pre-OTP PII.
  */
 
-import { escapeHtml, requestLoginOtp, signOut, verifyLoginOtp } from "./api.js";
+import { escapeHtml, requestLoginOtp, setCsrfToken, signOut, verifyLoginOtp } from "./api.js";
 
 function buildSmsOtpFlow(container, { shop, title, subtitle, tokenError, upgradeExistingSession, onSuccess, onCancel }) {
 	const codeLength = Number(shop?.otp_code_length || 6);
@@ -219,6 +219,9 @@ function buildSmsOtpFlow(container, { shop, title, subtitle, tokenError, upgrade
 					renderCodeStep(challenge, res?.error || "Invalid or expired verification code.");
 					return;
 				}
+				if (res.csrf_token) {
+					setCsrfToken(res.csrf_token);
+				}
 				clearTimer();
 				onSuccess(res.hub);
 			} catch (err) {
@@ -230,29 +233,29 @@ function buildSmsOtpFlow(container, { shop, title, subtitle, tokenError, upgrade
 	renderPhoneStep();
 }
 
-export function renderAuthGate(container, { shop, tokenError, onAuthenticated }) {
-	const shopName = shop?.company_name || "Customer Portal";
-	const supportPhone = shop?.support_phone || "";
-	const pickupHours = shop?.pickup_hours_text || "";
-
+export function renderAuthGate(
+	container,
+	{ shop, tokenError, onAuthenticated, onSwitchToBook, bookingEnabled = true }
+) {
 	container.innerHTML = `
-		<div class="portal-container">
-			<header class="portal-header">
-				<div class="portal-header__brand">
-					<h1>${escapeHtml(shopName)}</h1>
-					<div class="portal-header__meta">
-						${supportPhone ? `<span>Support: ${escapeHtml(supportPhone)}</span>` : ""}
-						${pickupHours ? `<span>Hours: ${escapeHtml(pickupHours)}</span>` : ""}
-					</div>
-				</div>
-			</header>
-			${
-				shop?.demo_mode
-					? `<div class="portal-alert portal-alert--info" role="status"><strong>Demo Mode Active</strong> — Enter any valid phone number; SMS OTP is bypassed (code: <code>000000</code>).</div>`
-					: ""
-			}
-			<div id="portal-auth-gate-slot"></div>
-		</div>
+		${
+			shop?.demo_mode
+				? `<div class="portal-alert portal-alert--info" role="status"><strong>Demo Mode Active</strong> — Enter any valid phone number; SMS OTP is bypassed (code: <code>000000</code>).</div>`
+				: ""
+		}
+		<div id="portal-auth-gate-slot"></div>
+		${
+			bookingEnabled !== false && typeof onSwitchToBook === "function"
+				? `
+			<div class="portal-auth-switch">
+				<span>First time visiting?</span>
+				<button type="button" class="portal-btn portal-btn--outline portal-btn--sm" id="portal-auth-book-btn">
+					Book an appointment online
+				</button>
+			</div>
+		`
+				: ""
+		}
 	`;
 
 	const slot = container.querySelector("#portal-auth-gate-slot");
@@ -264,6 +267,11 @@ export function renderAuthGate(container, { shop, tokenError, onAuthenticated })
 		upgradeExistingSession: false,
 		onSuccess: onAuthenticated,
 	});
+
+	const bookBtn = container.querySelector("#portal-auth-book-btn");
+	if (bookBtn && typeof onSwitchToBook === "function") {
+		bookBtn.addEventListener("click", () => onSwitchToBook());
+	}
 }
 
 export function renderHeaderAuthControls(container, { session, onSignOut, onOpenUpgrade, notify }) {
@@ -289,11 +297,14 @@ export function renderHeaderAuthControls(container, { session, onSignOut, onOpen
 		signOutBtn.disabled = true;
 		signOutBtn.textContent = "Signing out...";
 		try {
-			await signOut();
+			const res = await signOut();
+			if (res && res.csrf_token) {
+				setCsrfToken(res.csrf_token);
+			}
 			if (notify) {
 				notify("Signed out on this device.", "success");
 			}
-			onSignOut();
+			onSignOut(res);
 		} catch (err) {
 			signOutBtn.disabled = false;
 			signOutBtn.textContent = "Sign out on this device";

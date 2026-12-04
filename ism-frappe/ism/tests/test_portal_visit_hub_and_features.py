@@ -1670,3 +1670,80 @@ class TestPortalVisitHubAndFeatures(ISMTestCase):
 			frappe.db.get_value("Repair Order", ro.name, "phone_key_status"),
 			PHONE_KEY_STATUS_PROVIDED,
 		)
+
+	def test_portal_hub_payload_includes_booking_prefill_with_zero_forbidden_keys(self):
+		"""Unified Portal: build_portal_hub_payload exposes customer-safe booking_prefill with deduplicated vehicles."""
+		from ism.utils.provisional_vehicle import build_provisional_vehicle_json
+
+		frappe.set_user("Administrator")
+		phone = "+14165550296"
+		cust = self.create_test_customer(
+			customer_name="Prefill Hub Driver",
+			mobile_no=phone,
+			email_id="prefill.driver@example.test",
+		)
+		veh = self.create_test_vehicle(
+			customer=cust.name,
+			manufacturer="Tesla",
+			model="Model Y",
+			model_year=2023,
+			color="Midnight Silver",
+			license_plate="PREF24",
+			vin="7SAYGDEF2PF002961",
+		)
+		# One SE linked to the saved vehicle (must deduplicate against saved Repair Vehicle)
+		self._create_schedule_entry(
+			customer=cust.name,
+			vehicle=veh.name,
+			provisional_phone=phone,
+			provisional_customer_name=cust.customer_name,
+			provisional_vehicle_model="Model Y",
+		)
+		# One provisional-only SE for a second distinct vehicle
+		se_prov = self._create_schedule_entry(
+			provisional_phone=phone,
+			provisional_customer_name=cust.customer_name,
+			provisional_vehicle_model="Model 3",
+		)
+		frappe.db.set_value(
+			"Schedule Entry",
+			se_prov.name,
+			{
+				"provisional_email": cust.email_id,
+				"provisional_vehicle_json": build_provisional_vehicle_json(
+					model="Model 3",
+					year=2022,
+					color="Pearl White",
+					license_plate="PROV22",
+				),
+			},
+			update_modified=False,
+		)
+
+		session = issue_portal_session(
+			auth_method="sms_otp",
+			scope_type="customer",
+			phone_e164=phone,
+			customer=cust.name,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", session.session_id)
+
+		hub = build_portal_hub_payload(session)
+		self.assertEqual(find_forbidden_portal_keys(hub), [])
+		self.assertIn("booking_prefill", hub)
+
+		prefill = hub["booking_prefill"]
+		self.assertEqual(prefill["phone"], phone)
+		self.assertTrue(prefill["phone_verified"])
+		self.assertEqual(prefill["customer_name"], cust.customer_name)
+		self.assertEqual(prefill["email"], cust.email_id)
+
+		vehicles = prefill.get("vehicles") or []
+		saved_matches = [v for v in vehicles if v.get("vehicle_id") == veh.name]
+		prov_matches = [v for v in vehicles if v.get("vehicle_id") is None and v.get("license_plate") == "PROV22"]
+		self.assertEqual(len(saved_matches), 1)
+		self.assertEqual(saved_matches[0]["model"], "Model Y")
+		self.assertEqual(saved_matches[0]["model_year"], 2023)
+		self.assertEqual(len(prov_matches), 1)
+		self.assertEqual(prov_matches[0]["model"], "Model 3")

@@ -63,7 +63,9 @@ from ism.portal.contracts import (
 	hash_portal_token,
 )
 from ism.utils.demo_mode import is_demo_mode
+from ism.utils.provisional_vehicle import parse_provisional_vehicle
 from ism.utils.site_config import get_conf_int
+from ism.utils.vehicle_display import VEHICLE_DISPLAY_FIELDS, build_vehicle_display_dict
 
 __all__ = [
 	"assert_portal_enabled",
@@ -78,12 +80,15 @@ __all__ = [
 	"generate_portal_csrf_token",
 	"get_active_portal_session",
 	"get_public_portal_branding",
+	"is_phone_verified_session",
 	"is_portal_enabled",
 	"is_ro_mutating_locked",
 	"list_accessible_visit_keys",
 	"request_portal_login_otp",
 	"require_portal_session",
 	"resolve_customer_phone_e164",
+	"resolve_session_booking_prefill",
+	"resolve_session_owned_vehicle",
 	"resolve_subjects_for_phone",
 	"sign_out_portal_session",
 	"verify_portal_csrf_token",
@@ -1385,3 +1390,421 @@ def assert_ro_mutating_unlocked(ro_status: str | None) -> None:
 			_("This repair order is closed and can no longer be modified from the portal."),
 			frappe.ValidationError,
 		)
+
+
+def is_phone_verified_session(session: PortalSessionInfo | None) -> bool:
+	"""Return True iff `session` is an active phone-verified portal session (`sms_otp` or `booking_otp`)."""
+	return bool(
+		isinstance(session, PortalSessionInfo)
+		and session.status == "Active"
+		and session.auth_method in ("sms_otp", "booking_otp")
+		and (session.phone_e164 or "").strip()
+	)
+
+
+def _get_contact_name_and_email(contact_name: str | None) -> tuple[str, str]:
+	if not isinstance(contact_name, str) or not contact_name.strip():
+		return "", ""
+	clean_name = contact_name.strip()
+	row = frappe.db.get_value(
+		"Contact",
+		clean_name,
+		["full_name", "first_name", "last_name", "email_id"],
+		as_dict=True,
+	)
+	if not row:
+		return "", ""
+
+	full_name = (row.get("full_name") or "").strip()
+	if not full_name:
+		full_name = " ".join(
+			part
+			for part in ((row.get("first_name") or "").strip(), (row.get("last_name") or "").strip())
+			if part
+		)
+	email = (row.get("email_id") or "").strip()
+	if not email:
+		child_rows = frappe.db.sql(
+			"""
+			SELECT email_id
+			FROM `tabContact Email`
+			WHERE parent = %s AND email_id IS NOT NULL AND email_id != ''
+			ORDER BY IFNULL(is_primary, 0) DESC, idx ASC
+			LIMIT 1
+			""",
+			(clean_name,),
+			as_dict=True,
+		)
+		if child_rows:
+			email = (child_rows[0].get("email_id") or "").strip()
+
+	return full_name, email
+
+
+def _resolve_session_visit_rows(
+	session: PortalSessionInfo,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+	accessible = list_accessible_visit_keys(session)
+	ro_names = accessible["repair_orders"]
+	se_names = accessible["schedule_entries"]
+
+	ro_rows = (
+		frappe.get_all(
+			"Repair Order",
+			filters={"name": ["in", ro_names]},
+			fields=["name", "customer", "contact_person", "vehicle", "modified"],
+			order_by="modified desc",
+			ignore_permissions=True,
+		)
+		if ro_names
+		else []
+	)
+	se_rows = (
+		frappe.get_all(
+			"Schedule Entry",
+			filters={"name": ["in", se_names]},
+			fields=[
+				"name",
+				"customer",
+				"repair_vehicle",
+				"provisional_customer_name",
+				"provisional_email",
+				"provisional_vehicle_json",
+				"modified",
+				"creation",
+			],
+			order_by="modified desc, creation desc",
+			ignore_permissions=True,
+		)
+		if se_names
+		else []
+	)
+	return ro_rows, se_rows
+
+
+def _resolve_session_vehicle_scope(
+	session: PortalSessionInfo,
+	*,
+	ro_rows: list[dict[str, Any]] | None = None,
+	se_rows: list[dict[str, Any]] | None = None,
+) -> tuple[set[str], set[str]]:
+	"""Return (accessible_customers_for_vehicles, accessible_vehicle_ids) strictly scoped to `session`."""
+	if ro_rows is None or se_rows is None:
+		ro_rows, se_rows = _resolve_session_visit_rows(session)
+
+	accessible_vehicle_ids: set[str] = set()
+	for row in ro_rows:
+		vid = (row.get("vehicle") or "").strip()
+		if vid:
+			accessible_vehicle_ids.add(vid)
+	for row in se_rows:
+		vid = (row.get("repair_vehicle") or "").strip()
+		if vid:
+			accessible_vehicle_ids.add(vid)
+
+	vehicle_customers: set[str] = set()
+	if session.scope_type == "customer":
+		session_customer = (session.customer or "").strip()
+		if session_customer and frappe.db.exists("Customer", session_customer):
+			vehicle_customers.add(session_customer)
+		if session.phone_e164:
+			subjects = resolve_subjects_for_phone(session.phone_e164)
+			vehicle_customers.update(subjects["customers"])
+		for row in ro_rows:
+			cust = (row.get("customer") or "").strip()
+			if cust:
+				vehicle_customers.add(cust)
+		for row in se_rows:
+			cust = (row.get("customer") or "").strip()
+			if cust:
+				vehicle_customers.add(cust)
+
+	return vehicle_customers, accessible_vehicle_ids
+
+
+def resolve_session_booking_prefill(session: PortalSessionInfo) -> dict[str, Any]:
+	"""Resolve customer-safe contact defaults and saved/provisional vehicles for signed-in booking."""
+	if not isinstance(session, PortalSessionInfo) or session.status != "Active":
+		return {
+			"customer_name": "",
+			"phone": "",
+			"phone_verified": False,
+			"email": "",
+			"vehicles": [],
+		}
+
+	ro_rows, se_rows = _resolve_session_visit_rows(session)
+	vehicle_customers, accessible_vehicle_ids = _resolve_session_vehicle_scope(
+		session,
+		ro_rows=ro_rows,
+		se_rows=se_rows,
+	)
+
+	# 1. Contact defaults strictly scoped to `session` (zero queries against dropped RO columns).
+	candidate_customers: list[str] = []
+	seen_customers: set[str] = set()
+	for raw_cust in (
+		session.customer,
+		*(sorted(vehicle_customers) if session.scope_type == "customer" else ()),
+		*(row.get("customer") for row in ro_rows),
+		*(row.get("customer") for row in se_rows),
+	):
+		clean_cust = (raw_cust or "").strip() if isinstance(raw_cust, str) else ""
+		if clean_cust and clean_cust not in seen_customers:
+			seen_customers.add(clean_cust)
+			candidate_customers.append(clean_cust)
+
+	target_customer: str | None = None
+	session_customer = (session.customer or "").strip()
+	if session_customer and frappe.db.exists("Customer", session_customer):
+		target_customer = session_customer
+	elif len(candidate_customers) == 1 and frappe.db.exists("Customer", candidate_customers[0]):
+		target_customer = candidate_customers[0]
+
+	customer_name = ""
+	email = ""
+	checked_contacts: set[str] = set()
+
+	if target_customer:
+		cust_row = frappe.db.get_value(
+			"Customer",
+			target_customer,
+			["customer_name", "email_id", "customer_primary_contact"],
+			as_dict=True,
+		)
+		if cust_row:
+			customer_name = (cust_row.get("customer_name") or "").strip()
+			email = (cust_row.get("email_id") or "").strip()
+			primary_contact = (cust_row.get("customer_primary_contact") or "").strip()
+			if primary_contact and (not customer_name or not email):
+				checked_contacts.add(primary_contact)
+				c_name, c_email = _get_contact_name_and_email(primary_contact)
+				if not customer_name and c_name:
+					customer_name = c_name
+				if not email and c_email:
+					email = c_email
+
+		if not customer_name or not email:
+			linked_contacts = frappe.db.sql(
+				"""
+				SELECT c.name
+				FROM `tabContact` c
+				INNER JOIN `tabDynamic Link` dl
+					ON dl.parent = c.name
+					AND dl.parenttype = 'Contact'
+					AND dl.parentfield = 'links'
+					AND dl.link_doctype = 'Customer'
+					AND dl.link_name = %s
+				ORDER BY IFNULL(c.is_primary_contact, 0) DESC, c.modified DESC
+				LIMIT 3
+				""",
+				(target_customer,),
+				as_dict=True,
+			)
+			for row in linked_contacts:
+				cname = (row.get("name") or "").strip()
+				if not cname or cname in checked_contacts:
+					continue
+				checked_contacts.add(cname)
+				c_name, c_email = _get_contact_name_and_email(cname)
+				if not customer_name and c_name:
+					customer_name = c_name
+				if not email and c_email:
+					email = c_email
+				if customer_name and email:
+					break
+
+	if not customer_name or not email:
+		for ro_row in ro_rows:
+			contact_person = (ro_row.get("contact_person") or "").strip()
+			if not contact_person or contact_person in checked_contacts:
+				continue
+			checked_contacts.add(contact_person)
+			c_name, c_email = _get_contact_name_and_email(contact_person)
+			if not customer_name and c_name:
+				customer_name = c_name
+			if not email and c_email:
+				email = c_email
+			if customer_name and email:
+				break
+
+	if not customer_name or not email:
+		for se_row in se_rows:
+			if not customer_name:
+				prov_name = (se_row.get("provisional_customer_name") or "").strip()
+				if prov_name:
+					customer_name = prov_name
+			if not email:
+				prov_email = (se_row.get("provisional_email") or "").strip()
+				if prov_email:
+					email = prov_email
+			if customer_name and email:
+				break
+
+	# 2. Saved Repair Vehicles (single-owner Phase 3 schema + accessible visit vehicles).
+	rv_fields = [*VEHICLE_DISPLAY_FIELDS, "vehicle_generation", "customer"]
+	rv_rows: list[dict[str, Any]] = []
+	seen_rv_names: set[str] = set()
+
+	if vehicle_customers:
+		for row in frappe.get_all(
+			"Repair Vehicle",
+			filters={"customer": ["in", sorted(vehicle_customers)]},
+			fields=rv_fields,
+			order_by="modified desc",
+			ignore_permissions=True,
+		):
+			if row.get("name") and row["name"] not in seen_rv_names:
+				seen_rv_names.add(row["name"])
+				rv_rows.append(row)
+
+	if accessible_vehicle_ids:
+		missing_ids = sorted(accessible_vehicle_ids - seen_rv_names)
+		if missing_ids:
+			for row in frappe.get_all(
+				"Repair Vehicle",
+				filters={"name": ["in", missing_ids]},
+				fields=rv_fields,
+				order_by="modified desc",
+				ignore_permissions=True,
+			):
+				if row.get("name") and row["name"] not in seen_rv_names:
+					seen_rv_names.add(row["name"])
+					rv_rows.append(row)
+
+	vehicles: list[dict[str, Any]] = []
+	seen_vins: set[str] = set()
+	seen_plates: set[str] = set()
+	seen_fingerprints: set[tuple[str, int | None, str, str]] = set()
+
+	for row in rv_rows:
+		info = build_vehicle_display_dict(row, fallback=row.get("name"))
+		model_year = cint(row.get("model_year")) or None
+		vin_val = info.get("vin")
+		plate_val = info.get("license_plate")
+		model_val = info.get("model")
+		color_val = info.get("color")
+
+		if vin_val:
+			seen_vins.add(vin_val)
+		if plate_val:
+			seen_plates.add(plate_val)
+		seen_fingerprints.add(
+			((model_val or "").lower(), model_year, (color_val or "").lower(), plate_val or "")
+		)
+
+		vehicles.append({
+			"vehicle_id": row["name"],
+			"model": model_val,
+			"model_year": model_year,
+			"vehicle_generation": (row.get("vehicle_generation") or "").strip() or None,
+			"color": color_val,
+			"license_plate": plate_val,
+			"vin": vin_val,
+			"manufacturer": info.get("manufacturer"),
+			"display": info.get("display"),
+			"compact_display": info.get("compact_display"),
+		})
+
+	# 3. Deduplicated provisional vehicles from accessible Schedule Entries.
+	for se_row in se_rows:
+		linked_rv = (se_row.get("repair_vehicle") or "").strip()
+		if linked_rv and linked_rv in seen_rv_names:
+			continue
+
+		pv = parse_provisional_vehicle(se_row)
+		if not any(
+			(
+				pv.get("model"),
+				pv.get("year"),
+				pv.get("color"),
+				pv.get("license_plate"),
+				pv.get("vin_or_plate"),
+				pv.get("info"),
+			)
+		):
+			continue
+
+		info = build_vehicle_display_dict(se_row, fallback=pv.get("info") or "Vehicle")
+		prov_year = cint(pv.get("year") or info.get("model_year")) or None
+		prov_vin = info.get("vin")
+		prov_plate = info.get("license_plate")
+		prov_model = info.get("model") or pv.get("info")
+		prov_color = info.get("color")
+		fingerprint = ((prov_model or "").lower(), prov_year, (prov_color or "").lower(), prov_plate or "")
+
+		if (
+			(prov_vin and prov_vin in seen_vins)
+			or (prov_plate and prov_plate in seen_plates)
+			or fingerprint in seen_fingerprints
+		):
+			continue
+
+		if prov_vin:
+			seen_vins.add(prov_vin)
+		if prov_plate:
+			seen_plates.add(prov_plate)
+		seen_fingerprints.add(fingerprint)
+
+		vehicles.append({
+			"vehicle_id": None,
+			"model": prov_model,
+			"model_year": prov_year,
+			"vehicle_generation": pv.get("generation"),
+			"color": prov_color,
+			"license_plate": prov_plate,
+			"vin": prov_vin,
+			"manufacturer": info.get("manufacturer"),
+			"display": info.get("display"),
+			"compact_display": info.get("compact_display"),
+		})
+
+	return {
+		"customer_name": customer_name,
+		"phone": (session.phone_e164 or "").strip(),
+		"phone_verified": is_phone_verified_session(session),
+		"email": email,
+		"vehicles": vehicles,
+	}
+
+
+def resolve_session_owned_vehicle(
+	session: PortalSessionInfo | None,
+	vehicle_id: str,
+) -> dict[str, Any] | None:
+	"""Validate `vehicle_id` belongs to `session`'s authorized Repair Vehicles; return dict or None."""
+	if not isinstance(session, PortalSessionInfo) or session.status != "Active":
+		return None
+	if not isinstance(vehicle_id, str) or not vehicle_id.strip():
+		return None
+
+	clean_vid = vehicle_id.strip()
+	rv_fields = [*VEHICLE_DISPLAY_FIELDS, "vehicle_generation", "customer"]
+	row = frappe.db.get_value("Repair Vehicle", clean_vid, rv_fields, as_dict=True)
+	if not row:
+		return None
+
+	vehicle_customers, accessible_vehicle_ids = _resolve_session_vehicle_scope(session)
+	is_owned = row["name"] in accessible_vehicle_ids or bool(
+		session.scope_type == "customer"
+		and row.get("customer")
+		and row["customer"] in vehicle_customers
+	)
+	if not is_owned:
+		return None
+
+	info = build_vehicle_display_dict(row, fallback=row.get("name"))
+	return {
+		"name": row["name"],
+		"customer": (row.get("customer") or "").strip() or None,
+		"vin": info.get("vin"),
+		"model_year": cint(row.get("model_year")) or None,
+		"manufacturer": info.get("manufacturer"),
+		"model": info.get("model"),
+		"vehicle_generation": (row.get("vehicle_generation") or "").strip() or None,
+		"color": info.get("color"),
+		"license_plate": info.get("license_plate"),
+		"display_title": (row.get("display_title") or "").strip() or info.get("display"),
+		"display": info.get("display"),
+		"compact_display": info.get("compact_display"),
+	}

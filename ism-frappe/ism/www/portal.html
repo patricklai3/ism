@@ -2,37 +2,21 @@
 
 {% block head_include %}
 <meta name="referrer" content="no-referrer" />
-<meta name="ism-csrf-token" content="{{ csrf_token | e }}">
-<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ asset_version or '1' }}">
-<link rel="stylesheet" href="/assets/ism/portal/portal.css?v={{ asset_version or '1' }}">
+<meta name="ism-csrf-token" content="{{ (csrf_token if csrf_token is defined else '') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/vehicle_display.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/portal/portal.css?v={{ (asset_version or '1') | e }}">
+<link rel="stylesheet" href="/assets/ism/shared/cookie_consent.css?v={{ (asset_version or '1') | e }}">
 {% endblock %}
 
 {% block page_content %}
-<div
-	id="ism-portal-root"
-	class="ism-portal-shell"
-	data-portal-boot="{{ (portal_boot_json if portal_boot_json is defined else (portal_boot | tojson)) | forceescape }}"
->
-	<div class="portal-ssr-shell">
-		<div class="portal-ssr-card">
-			<h1 class="portal-ssr-brand">{{ (branding.company_name if branding and branding.company_name else _("Customer Portal")) | e }}</h1>
-			{% if portal_boot and portal_boot.token_error %}
-			<div class="portal-alert portal-alert--warning" role="alert">
-				{{ portal_boot.token_error | e }}
-			</div>
-			{% endif %}
-			<p class="portal-ssr-status">{{ _("Loading your visit portal...") }}</p>
-			<noscript>
-				<p class="portal-alert portal-alert--danger">
-					{{ _("JavaScript is required to use the Customer Portal.") }}
-				</p>
-			</noscript>
-		</div>
-	</div>
-</div>
+{% include "ism/templates/includes/portal_shell.html" %}
 {% endblock %}
 
 {% block script %}
-<script src="/assets/ism/shared/vehicle_display.js?v={{ asset_version or '1' }}"></script>
-<script type="module" src="/assets/ism/portal/app.js?v={{ asset_version or '1' }}"></script>
+<script src="/assets/ism/shared/vehicle_display.js?v={{ (asset_version or '1') | e }}"></script>
+<script type="module" src="/assets/ism/portal/app.js?v={{ (asset_version or '1') | e }}"></script>
+{% if cookie_consent is defined and cookie_consent and cookie_consent.enabled %}
+<script type="application/json" id="ism-cookie-consent-boot">{{ (cookie_consent_json if cookie_consent_json is defined else '{}') | safe }}</script>
+<script src="/assets/ism/shared/cookie_consent.js?v={{ (asset_version or '1') | e }}"></script>
+{% endif %}
 {% endblock %}

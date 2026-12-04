@@ -87,6 +87,8 @@
   "portal_invoice_print_format",
   "portal_pin_prompt_disclaimer",
   "portal_phone_key_disclaimer",
+  "cookie_consent_policy_version",
+  "cookie_consent_privacy_policy_url",
   "sb_inventory_dimensions",
   "require_bin_on_receive"
  ],
@@ -574,6 +576,20 @@
    "label": "Tesla Phone Key Privacy Disclaimer"
   },
   {
+   "default": "1.0",
+   "description": "Incrementing this version (e.g. 1.0 to 1.1) prompts customers to review their cookie preferences again.",
+   "fieldname": "cookie_consent_policy_version",
+   "fieldtype": "Data",
+   "label": "Cookie Consent Policy Version"
+  },
+  {
+   "default": "",
+   "description": "Optional https://, http://, or site-relative /path link to your Privacy or Cookie Policy.",
+   "fieldname": "cookie_consent_privacy_policy_url",
+   "fieldtype": "Data",
+   "label": "Cookie Consent Privacy Policy URL"
+  },
+  {
    "fieldname": "sb_inventory_dimensions",
    "fieldtype": "Section Break",
    "label": "Inventory & Bin Locations"
@@ -588,7 +604,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-02 00:00:00.000000",
+ "modified": "2026-12-04 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "ISM",
  "name": "ISM Settings",

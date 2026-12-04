@@ -1,7 +1,9 @@
 /**
- * Guest Self-Serve Booking API client (vanilla ES module).
- * Always sends credentials: "same-origin" so the browser persists Set-Cookie: ism_portal_session.
+ * Unified Customer Portal — Self-Serve Booking API client (vanilla ES module).
+ * Reuses portal CSRF management and always sends credentials: "same-origin".
  */
+
+import { getCsrfToken, setCsrfToken } from "./api.js";
 
 const API_BASE = "/api/method/ism.api.booking";
 const PORTAL_API_BASE = "/api/method/ism.api.portal";
@@ -21,12 +23,6 @@ export class BookingApiError extends Error {
 		this.challengeId = details.challengeId || null;
 		this.payload = details.payload || null;
 	}
-}
-
-function getCsrfToken() {
-	const meta = document.querySelector('meta[name="csrf-token"]');
-	const token = meta ? meta.getAttribute("content") : "";
-	return token ? token.trim() : "";
 }
 
 function stripTags(text) {
@@ -151,6 +147,12 @@ async function callBookingApi(
 	return payload;
 }
 
+export function fetchBookingConfig() {
+	return callBookingApi("get_booking_config", {
+		httpMethod: "GET",
+	});
+}
+
 export function fetchPackages({ vehicle_model, vehicle_year, vehicle_generation, search } = {}) {
 	return callBookingApi("get_booking_packages", {
 		httpMethod: "GET",
@@ -193,11 +195,20 @@ export function requestBookingOtp(payload) {
 	});
 }
 
-export function confirmSelfServeBooking(payload) {
-	return callBookingApi("confirm_self_serve_booking", {
+export async function confirmSelfServeBooking(payload) {
+	const res = await callBookingApi("confirm_self_serve_booking", {
 		httpMethod: "POST",
 		body: payload,
 	});
+	if (
+		res &&
+		res.portal_handoff &&
+		typeof res.portal_handoff.csrf_token === "string" &&
+		res.portal_handoff.csrf_token.trim()
+	) {
+		setCsrfToken(res.portal_handoff.csrf_token);
+	}
+	return res;
 }
 
 export function submitBookingPinToDrive({ schedule_entry, pin }) {

@@ -19,6 +19,7 @@ from ism.payments.contracts import (
 from ism.scheduling.time_utils import to_timedelta
 
 _DEFAULT_COUNTRY_CODE_RE = re.compile(r"^\+\d{1,3}$")
+_COOKIE_CONSENT_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class ISMSettings(Document):
@@ -33,6 +34,7 @@ class ISMSettings(Document):
 		self._validate_comms_settings()
 		self._validate_square_settings()
 		self._validate_self_serve_booking_settings()
+		self._validate_cookie_consent_settings()
 
 	def _normalize_sms_settings(self):
 		# Twilio and Custom HTTP Webhook support were removed; coerce legacy values so existing sites save cleanly.
@@ -211,3 +213,42 @@ class ISMSettings(Document):
 					title=_("Self-Serve Booking Requires SMS"),
 					indicator="orange",
 				)
+
+	def _validate_cookie_consent_settings(self):
+		raw_version = getattr(self, "cookie_consent_policy_version", None)
+		version = str(raw_version).strip() if raw_version is not None else ""
+		if not version:
+			version = "1.0"
+		if len(version) > 32 or not _COOKIE_CONSENT_VERSION_RE.match(version):
+			frappe.throw(
+				_(
+					"Cookie Consent Policy Version must be 1-32 characters using only letters, digits, '.', '_', or '-'."
+				),
+				frappe.ValidationError,
+			)
+		self.cookie_consent_policy_version = version
+
+		raw_url = getattr(self, "cookie_consent_privacy_policy_url", None)
+		url = str(raw_url).strip() if raw_url is not None else ""
+		if url:
+			if len(url) > 500 or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+				frappe.throw(
+					_("Cookie Consent Privacy Policy URL must be 500 characters or fewer with no control characters."),
+					frappe.ValidationError,
+				)
+			lowered = url.lower()
+			if lowered.startswith(("javascript:", "data:", "//")):
+				frappe.throw(
+					_("Cookie Consent Privacy Policy URL must start with https://, http://, or a single leading /."),
+					frappe.ValidationError,
+				)
+			if not (
+				lowered.startswith("https://")
+				or lowered.startswith("http://")
+				or (url.startswith("/") and not url.startswith("//"))
+			):
+				frappe.throw(
+					_("Cookie Consent Privacy Policy URL must start with https://, http://, or a single leading /."),
+					frappe.ValidationError,
+				)
+		self.cookie_consent_privacy_policy_url = url

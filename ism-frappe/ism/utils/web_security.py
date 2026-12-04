@@ -25,9 +25,15 @@ PORTAL_ASSET_PATHS: tuple[str, ...] = (
 	"portal/auth.js",
 	"portal/quote_pin.js",
 	"portal/reschedule.js",
+	"portal/phone_key.js",
 	"portal/payments.js",
 	"portal/invoices.js",
+	"portal/booking_api.js",
+	"portal/booking_state.js",
+	"portal/booking.js",
 	"portal/app.js",
+	"shared/cookie_consent.css",
+	"shared/cookie_consent.js",
 )
 
 _PUBLIC_ROOT = Path(__file__).resolve().parent.parent / "public"

@@ -37,6 +37,33 @@ function todayIsoLocal() {
 	return `${y}-${m}-${d}`;
 }
 
+export function normalizePhoneDigits(raw) {
+	const digits = String(raw || "").replace(/\D/g, "");
+	if (digits.length === 10) {
+		return `1${digits}`;
+	}
+	return digits;
+}
+
+export function phonesMatch(a, b) {
+	const na = normalizePhoneDigits(a);
+	const nb = normalizePhoneDigits(b);
+	return Boolean(na && nb && na === nb);
+}
+
+function emptyVehicleState() {
+	return {
+		vehicle_id: null,
+		model: "",
+		year: null,
+		color: "",
+		license_plate: "",
+		vin: "",
+		generation: "",
+		vin_or_plate: "",
+	};
+}
+
 function emptySlotsWindow(horizonDays) {
 	return {
 		days: [],
@@ -82,6 +109,15 @@ export function createBookingStore(bootConfig) {
 	const maxPackages = Math.max(1, Number(policy.max_packages_per_booking) || 5);
 	const defaultHorizon = Math.max(1, Number(policy.horizon_days) || 30);
 
+	const touched = {
+		customer_name: false,
+		phone: false,
+		email: false,
+		vehicle: false,
+	};
+
+	let lastPrefill = null;
+
 	function resolveMatchingGenerations(model, year) {
 		const map = (bootConfig && bootConfig.vehicle_generations) || {};
 		const list = model && Array.isArray(map[model]) ? map[model] : [];
@@ -96,18 +132,39 @@ export function createBookingStore(bootConfig) {
 		});
 	}
 
+	function mapSavedVehicleToState(v) {
+		const model = String((v && v.model) || "").trim();
+		const parsedYear = v && v.model_year ? Number(v.model_year) : null;
+		const year = Number.isInteger(parsedYear) ? parsedYear : null;
+		let generation = String((v && v.vehicle_generation) || "").trim();
+		if (!generation && model) {
+			const matches = resolveMatchingGenerations(model, year);
+			if (matches.length === 1) {
+				generation = String(matches[0].generation_name || "");
+			}
+		}
+		const plate = String((v && v.license_plate) || "").trim().toUpperCase();
+		const vin = String((v && v.vin) || "").trim().toUpperCase();
+		return {
+			vehicle_id: (v && v.vehicle_id) || null,
+			model,
+			year,
+			color: String((v && v.color) || "").trim(),
+			license_plate: plate,
+			vin,
+			generation,
+			vin_or_plate: vin || plate,
+		};
+	}
+
 	function buildInitialState() {
 		return {
 			step: 1,
-			vehicle: {
-				model: "",
-				year: null,
-				color: "",
-				license_plate: "",
-				vin: "",
-				generation: "",
-				vin_or_plate: "",
-			},
+			vehicleMode: "new",
+			savedVehicles: [],
+			selectedSavedKey: null,
+			verifiedPhone: "",
+			vehicle: emptyVehicleState(),
 			packagesCatalog: [],
 			packagesLoaded: false,
 			packageSearch: "",
@@ -138,6 +195,12 @@ export function createBookingStore(bootConfig) {
 		};
 	}
 
+	function savedVehicleKey(v, idx = 0) {
+		if (!v || typeof v !== "object") return `idx:${idx}`;
+		if (v.vehicle_id) return `id:${v.vehicle_id}`;
+		return `prov:${v.model || ""}|${v.model_year || ""}|${v.color || ""}|${v.license_plate || ""}|${v.vin || ""}|${idx}`;
+	}
+
 	let state = buildInitialState();
 	const listeners = new Set();
 
@@ -152,6 +215,72 @@ export function createBookingStore(bootConfig) {
 		notify();
 	}
 
+	function applyPrefillInternal(prefill) {
+		lastPrefill = prefill && typeof prefill === "object" ? prefill : null;
+
+		if (!lastPrefill) {
+			setState((prev) => ({
+				...prev,
+				verifiedPhone: "",
+				savedVehicles: [],
+				selectedSavedKey: null,
+				vehicleMode: "new",
+				vehicle: touched.vehicle
+					? { ...prev.vehicle, vehicle_id: null }
+					: emptyVehicleState(),
+				customer: {
+					...prev.customer,
+					customer_name: touched.customer_name ? prev.customer.customer_name : "",
+					phone: touched.phone ? prev.customer.phone : "",
+					email: touched.email ? prev.customer.email : "",
+				},
+			}));
+			return;
+		}
+
+		const vehicles = Array.isArray(lastPrefill.vehicles) ? lastPrefill.vehicles : [];
+		const verifiedPhone =
+			lastPrefill.phone_verified && lastPrefill.phone ? String(lastPrefill.phone).trim() : "";
+
+		setState((prev) => {
+			const nextCustomer = { ...prev.customer };
+			if (!touched.customer_name && !prev.customer.customer_name && lastPrefill.customer_name) {
+				nextCustomer.customer_name = String(lastPrefill.customer_name).trim();
+			}
+			if (!touched.phone && !prev.customer.phone && lastPrefill.phone) {
+				nextCustomer.phone = String(lastPrefill.phone).trim();
+			}
+			if (!touched.email && !prev.customer.email && lastPrefill.email) {
+				nextCustomer.email = String(lastPrefill.email).trim();
+			}
+
+			let nextVehicleMode = prev.vehicleMode;
+			let nextVehicle = prev.vehicle;
+			let nextSelectedSavedKey = prev.selectedSavedKey;
+
+			if (!touched.vehicle && !prev.vehicle.model && vehicles.length > 0) {
+				nextVehicleMode = "saved";
+				if (vehicles.length === 1) {
+					nextVehicle = mapSavedVehicleToState(vehicles[0]);
+					nextSelectedSavedKey = savedVehicleKey(vehicles[0], 0);
+				}
+			} else if (vehicles.length === 0 && prev.vehicleMode === "saved") {
+				nextVehicleMode = "new";
+				nextSelectedSavedKey = null;
+			}
+
+			return {
+				...prev,
+				verifiedPhone,
+				savedVehicles: vehicles,
+				selectedSavedKey: nextSelectedSavedKey,
+				vehicleMode: nextVehicleMode,
+				vehicle: nextVehicle,
+				customer: nextCustomer,
+			};
+		});
+	}
+
 	return {
 		getState() {
 			return state;
@@ -160,6 +289,71 @@ export function createBookingStore(bootConfig) {
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
+		},
+
+		savedVehicleKey,
+
+		isCurrentPhoneVerified() {
+			return Boolean(
+				state.verifiedPhone && phonesMatch(state.customer.phone, state.verifiedPhone)
+			);
+		},
+
+		applyPrefill(prefill) {
+			applyPrefillInternal(prefill);
+		},
+
+		selectSavedVehicle(vehicleObj, idx = 0) {
+			if (!vehicleObj || typeof vehicleObj !== "object") return;
+			touched.vehicle = true;
+			const nextVeh = mapSavedVehicleToState(vehicleObj);
+			const nextKey = savedVehicleKey(vehicleObj, idx);
+			const specChanged =
+				nextVeh.model !== state.vehicle.model ||
+				nextVeh.year !== state.vehicle.year ||
+				nextVeh.generation !== state.vehicle.generation;
+
+			setState((prev) => ({
+				...prev,
+				vehicleMode: "saved",
+				selectedSavedKey: nextKey,
+				vehicle: nextVeh,
+				packagesCatalog: specChanged ? [] : prev.packagesCatalog,
+				packagesLoaded: specChanged ? false : prev.packagesLoaded,
+				selectedPackageIds: specChanged ? [] : prev.selectedPackageIds,
+				slotsWindow: specChanged ? emptySlotsWindow(defaultHorizon) : prev.slotsWindow,
+				selectedDate: specChanged ? null : prev.selectedDate,
+				selectedSlot: specChanged ? null : prev.selectedSlot,
+				idempotency_key: specChanged ? generateIdempotencyKey() : prev.idempotency_key,
+				errorBanner: null,
+			}));
+		},
+
+		setVehicleMode(mode) {
+			const cleanMode = mode === "saved" && state.savedVehicles.length > 0 ? "saved" : "new";
+			touched.vehicle = true;
+			if (cleanMode === "new") {
+				setState((prev) => ({
+					...prev,
+					vehicleMode: "new",
+					selectedSavedKey: null,
+					vehicle: emptyVehicleState(),
+					packagesCatalog: [],
+					packagesLoaded: false,
+					selectedPackageIds: [],
+					slotsWindow: emptySlotsWindow(defaultHorizon),
+					selectedDate: null,
+					selectedSlot: null,
+					idempotency_key: generateIdempotencyKey(),
+					errorBanner: null,
+				}));
+				return;
+			}
+			setState((prev) => ({
+				...prev,
+				vehicleMode: "saved",
+				errorBanner: null,
+			}));
 		},
 
 		setStep(step, { preserveError = false } = {}) {
@@ -201,12 +395,15 @@ export function createBookingStore(bootConfig) {
 
 		setVehicleModel(model) {
 			const clean = String(model || "").trim();
-			if (clean === state.vehicle.model) return;
+			touched.vehicle = true;
+			if (clean === state.vehicle.model && state.vehicleMode === "new") return;
 			const matches = resolveMatchingGenerations(clean, state.vehicle.year);
 			const autoGen = matches.length === 1 ? String(matches[0].generation_name || "") : "";
 			setState((prev) => ({
 				...prev,
-				vehicle: { ...prev.vehicle, model: clean, generation: autoGen },
+				vehicleMode: "new",
+				selectedSavedKey: null,
+				vehicle: { ...prev.vehicle, vehicle_id: null, model: clean, generation: autoGen },
 				packagesCatalog: [],
 				packagesLoaded: false,
 				selectedPackageIds: [],
@@ -221,6 +418,7 @@ export function createBookingStore(bootConfig) {
 		setVehicleYear(year) {
 			const parsed = year ? Number(year) : null;
 			const clean = Number.isInteger(parsed) ? parsed : null;
+			touched.vehicle = true;
 			if (clean === state.vehicle.year) return;
 			const matches = resolveMatchingGenerations(state.vehicle.model, clean);
 			const autoGen = matches.length === 1 ? String(matches[0].generation_name || "") : "";
@@ -240,6 +438,7 @@ export function createBookingStore(bootConfig) {
 
 		setVehicleGeneration(generation) {
 			const clean = String(generation || "").trim();
+			touched.vehicle = true;
 			if (clean === state.vehicle.generation) return;
 			setState((prev) => ({
 				...prev,
@@ -256,6 +455,7 @@ export function createBookingStore(bootConfig) {
 		},
 
 		setVehicleColor(val) {
+			touched.vehicle = true;
 			setState((prev) => ({
 				...prev,
 				vehicle: { ...prev.vehicle, color: String(val || "") },
@@ -264,6 +464,7 @@ export function createBookingStore(bootConfig) {
 		},
 
 		setLicensePlate(val) {
+			touched.vehicle = true;
 			const plate = String(val || "").toUpperCase();
 			setState((prev) => ({
 				...prev,
@@ -277,6 +478,7 @@ export function createBookingStore(bootConfig) {
 		},
 
 		setVin(val) {
+			touched.vehicle = true;
 			const vin = String(val || "").toUpperCase();
 			setState((prev) => ({
 				...prev,
@@ -289,6 +491,7 @@ export function createBookingStore(bootConfig) {
 		},
 
 		setVinOrPlate(val) {
+			touched.vehicle = true;
 			setState((prev) => ({
 				...prev,
 				vehicle: { ...prev.vehicle, vin_or_plate: String(val || "") },
@@ -407,6 +610,9 @@ export function createBookingStore(bootConfig) {
 
 		setCustomerField(field, value) {
 			const strVal = String(value ?? "");
+			if (field in touched) {
+				touched[field] = true;
+			}
 			setState((prev) => {
 				const nextCustomer = { ...prev.customer, [field]: strVal };
 				const phoneChanged = field === "phone" && strVal !== prev.customer.phone;
@@ -560,9 +766,18 @@ export function createBookingStore(bootConfig) {
 			}));
 		},
 
-		resetForNewBooking() {
+		resetForNewBooking(nextPrefill = undefined) {
+			touched.customer_name = false;
+			touched.phone = false;
+			touched.email = false;
+			touched.vehicle = false;
 			state = buildInitialState();
-			notify();
+			const prefillToApply = nextPrefill !== undefined ? nextPrefill : lastPrefill;
+			if (prefillToApply) {
+				applyPrefillInternal(prefillToApply);
+			} else {
+				notify();
+			}
 		},
 	};
 }

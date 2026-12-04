@@ -1,50 +1,31 @@
 # Copyright (c) 2026, patricklai3 and contributors
 # For license information, please see license.txt
 
-"""Frappe web page controller for the hosted self-serve booking funnel (/book)."""
+"""Frappe web page controller for the hosted self-serve booking alias (/book)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-import frappe
 from frappe import _
-from frappe.utils import now_datetime
 
-from ism.booking.contracts import (
-	ALLOWED_VEHICLE_MODELS,
-	DEFAULT_BOOKING_TITLE,
-	DEFAULT_MAX_PACKAGES_PER_BOOKING,
-	ERR_BOOKING_DISABLED,
-	HONEYPOT_FIELD_NAME,
-	PORTAL_ROUTE,
-	VEHICLE_MIN_YEAR,
-)
-from ism.booking.service import get_booking_boot_config
-from ism.comms.contracts import get_client_ip
-from ism.portal.auth import generate_portal_csrf_token, get_active_portal_session
-from ism.portal.security import safe_json_for_script as _safe_json_for_script
+from ism.portal.security import safe_json_for_script
 from ism.utils.web_security import (
 	DEFAULT_SECURITY_HEADERS,
+	PORTAL_ASSET_PATHS,
 	apply_page_security_headers,
 	compute_asset_version,
 )
+from ism.www.portal import _fallback_disabled_boot_config, build_unified_portal_context
 
 no_cache = 1
 
 SECURITY_HEADERS: dict[str, str] = dict(DEFAULT_SECURITY_HEADERS)
 
-_BOOK_ASSET_PATHS: tuple[str, ...] = (
-	"book/book.css",
-	"book/api.js",
-	"book/state.js",
-	"book/app.js",
-)
-
 
 def _compute_asset_version() -> str:
-	"""Compute a short deterministic cache-busting token from ism/public/book/* mtimes."""
-	return compute_asset_version(_BOOK_ASSET_PATHS)
+	"""Compute a short deterministic cache-busting token from unified portal assets."""
+	return compute_asset_version(PORTAL_ASSET_PATHS)
 
 
 def _apply_security_headers(context: Any) -> dict[str, str]:
@@ -52,64 +33,33 @@ def _apply_security_headers(context: Any) -> dict[str, str]:
 	return apply_page_security_headers(context)
 
 
-def _fallback_disabled_boot_config() -> dict[str, Any]:
-	"""Return a safe, zero-PII disabled boot payload when config loading fails."""
-	return {
-		"enabled": False,
-		"demo_mode": False,
-		"disabled_reason": ERR_BOOKING_DISABLED,
-		"title": DEFAULT_BOOKING_TITLE,
-		"intro": "",
-		"shop": {"name": "Our Service Center", "phone": "", "email": ""},
-		"policy": {
-			"max_packages_per_booking": DEFAULT_MAX_PACKAGES_PER_BOOKING,
-			"require_email": False,
-			"enable_waiter_preference": True,
-			"horizon_days": 30,
-			"min_lead_time_minutes": 120,
-			"currency": "CAD",
-		},
-		"vehicle_models": list(ALLOWED_VEHICLE_MODELS),
-		"vehicle_year_min": VEHICLE_MIN_YEAR,
-		"vehicle_year_max": now_datetime().year + 1,
-		"honeypot_enabled": True,
-		"honeypot_field": HONEYPOT_FIELD_NAME,
-		"form_nonce": None,
-		"portal_url": PORTAL_ROUTE,
-	}
-
-
 def get_context(context):
-	"""Populate context for /book with sanitized boot config, CSRF token, and security headers."""
+	"""Populate unified portal context for /book with preserved booking boot attributes."""
+	build_unified_portal_context(
+		context,
+		default_view="book",
+		entry_route="book",
+		require_portal_enabled=False,
+	)
 	context.no_cache = 1
 	context.show_sidebar = False
 	context.no_breadcrumbs = True
 	context.full_width = True
+	apply_page_security_headers(context)
+	context.asset_version = compute_asset_version(PORTAL_ASSET_PATHS)
 
-	_apply_security_headers(context)
-
-	try:
-		boot_config = get_booking_boot_config(client_ip=get_client_ip())
-	except Exception:
-		frappe.log_error(
-			title="Self-Serve Booking Page Boot Error",
-			message=frappe.get_traceback(),
-		)
-		boot_config = _fallback_disabled_boot_config()
-
-	csrf_token = ""
-	try:
-		csrf_token = (
-			generate_portal_csrf_token(get_active_portal_session(touch=False))
-			if frappe.session.user == "Guest"
-			else (frappe.sessions.get_csrf_token() or "")
-		)
-	except Exception:
-		csrf_token = ""
-
-	context.boot_config = boot_config
-	context.boot_config_json = _safe_json_for_script(boot_config)
-	context.csrf_token = csrf_token
-	context.title = boot_config.get("title") or _("Book Your Service Appointment")
-	context.asset_version = _compute_asset_version()
+	booking_boot = context.portal_boot["booking"]
+	context.boot_config = booking_boot
+	context.boot_config_json = safe_json_for_script(booking_boot)
+	context.title = booking_boot.get("title") or _("Book Your Service Appointment")
 	return context
+
+
+__all__ = [
+	"SECURITY_HEADERS",
+	"_apply_security_headers",
+	"_compute_asset_version",
+	"_fallback_disabled_boot_config",
+	"get_context",
+	"no_cache",
+]

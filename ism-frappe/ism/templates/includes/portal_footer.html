@@ -1,0 +1,21 @@
+<footer class="ism-portal-footer" role="contentinfo">
+	<div class="ism-portal-footer__inner">
+		<span class="ism-portal-footer__brand">
+			{{ (branding.company_name if branding is defined and branding and branding.company_name else _("Customer Portal")) | e }}
+		</span>
+		{% if cookie_consent is defined and cookie_consent and cookie_consent.enabled %}
+		<nav class="ism-portal-footer__links" aria-label="{{ _('Privacy and cookie links') | e }}">
+			{% if cookie_consent.privacy_policy_url %}
+			<a
+				class="ism-cc-footer-link"
+				href="{{ cookie_consent.privacy_policy_url | e }}"
+				target="_blank"
+				rel="noopener noreferrer"
+			>{{ _("Privacy Policy") }}</a>
+			<span class="ism-portal-footer__sep" aria-hidden="true">&middot;</span>
+			{% endif %}
+			<button type="button" class="ism-cc-footer-link" data-ism-cookie-settings>{{ _("Cookie Settings") }}</button>
+		</nav>
+		{% endif %}
+	</div>
+</footer>

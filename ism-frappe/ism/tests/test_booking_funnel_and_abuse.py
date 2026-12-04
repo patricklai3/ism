@@ -1843,6 +1843,433 @@ class TestBookingFunnelAndAbuse(ISMTestCase):
 		self.assertEqual(commit_res.get("challenge_id"), challenge_id)
 		self._assert_zero_disclosure(commit_res, extra_forbidden_strings=[race_se.name, self.bay1])
 
+	def _attach_portal_post_request(
+		self,
+		*,
+		path: str = "/api/method/ism.api.booking.confirm_self_serve_booking",
+		cookie_value: str | None = None,
+		csrf_token: str | None = None,
+		origin: str = "https://portal.example.com",
+	) -> _RecordingCookieManager:
+		from werkzeug.test import EnvironBuilder
+		from werkzeug.wrappers import Request
+
+		had_request = hasattr(frappe.local, "request")
+		prev_request = getattr(frappe.local, "request", None)
+		had_cm = hasattr(frappe.local, "cookie_manager")
+		prev_cm = getattr(frappe.local, "cookie_manager", None)
+
+		def _restore() -> None:
+			if had_request:
+				frappe.local.request = prev_request
+			elif hasattr(frappe.local, "request"):
+				delattr(frappe.local, "request")
+			if had_cm:
+				frappe.local.cookie_manager = prev_cm
+			elif hasattr(frappe.local, "cookie_manager"):
+				delattr(frappe.local, "cookie_manager")
+
+		self.addCleanup(_restore)
+
+		headers: dict[str, str] = {
+			"User-Agent": "ISM-Unified-Portal-Test/1.0",
+			"Host": "portal.example.com",
+		}
+		if origin:
+			headers["Origin"] = origin
+		if cookie_value:
+			headers["Cookie"] = f"ism_portal_session={cookie_value}"
+		if csrf_token is not None:
+			headers["X-Frappe-CSRF-Token"] = csrf_token
+
+		builder = EnvironBuilder(
+			path=path,
+			method="POST",
+			base_url="https://portal.example.com",
+			headers=headers,
+			environ_base={"REMOTE_ADDR": "203.0.113.44"},
+		)
+		frappe.local.request = Request(builder.get_environ())
+		cookie_mgr = _RecordingCookieManager()
+		frappe.local.cookie_manager = cookie_mgr
+		return cookie_mgr
+
+	def test_unified_portal_customer_session_skips_otp_links_vehicle_and_enforces_daily_limit(self) -> None:
+		from ism.comms.sessions import issue_portal_session
+		from ism.portal.auth import generate_portal_csrf_token
+		from ism.portal.visit_view import build_portal_hub_payload
+
+		phone = "+14165550301"
+		customer = self.create_test_customer(
+			f"{TEST_PREFIX}UnifiedCust301",
+			mobile_no=phone,
+			email_id="unified301@example.test",
+		)
+		vehicle = self.create_test_vehicle(
+			customer=customer.name,
+			manufacturer="Tesla",
+			model="Model 3",
+			model_year=2023,
+			color="Pearl White",
+			license_plate="UNI301",
+			vin="5YJ3E1EA1PF000301",
+		)
+		session = issue_portal_session(
+			auth_method="sms_otp",
+			scope_type="customer",
+			phone_e164=phone,
+			customer=customer.name,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", session.session_id)
+
+		csrf = generate_portal_csrf_token(session)
+		self._attach_portal_post_request(cookie_value=session.cookie_value, csrf_token=csrf)
+		frappe.set_user("Guest")
+
+		with patch.dict(frappe.conf, {"self_serve_booking_phone_rate_limit_per_day": 1}, clear=False):
+			res = confirm_self_serve_booking(
+				package_ids=[self.bookable_pkg.name],
+				target_date=str(self.base_date),
+				customer_arrival_time="07:45",
+				customer_name=customer.customer_name,
+				phone=phone,
+				email=customer.email_id,
+				vehicle_id=vehicle.name,
+				vehicle_model="Model 3",
+				vehicle_year=2023,
+				vehicle_color="Pearl White",
+				license_plate="UNI301",
+				waiter_preference="Drop-Off",
+				website_url="",
+				form_nonce=self._fresh_valid_nonce(),
+			)
+			self._track_artifacts_for_phone(phone)
+			self.assertTrue(res["success"], msg=res)
+			self.assertEqual(res["portal_handoff"]["scope_type"], "customer")
+			self.assertTrue(res["portal_handoff"].get("csrf_token"))
+			self.assertIsNone(get_last_mock_otp(phone))
+
+			se_name = res["booking_reference"]
+			self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "customer"), customer.name)
+			self.assertEqual(frappe.db.get_value("Schedule Entry", se_name, "repair_vehicle"), vehicle.name)
+
+			hub = build_portal_hub_payload(session)
+			self.assertTrue(any(v.get("schedule_entry") == se_name for v in hub["visits"]))
+
+			# Daily phone limit still enforced & recorded when OTP is skipped
+			res2 = confirm_self_serve_booking(
+				package_ids=[self.bookable_pkg.name],
+				target_date=str(add_days(self.base_date, 1)),
+				customer_arrival_time="07:45",
+				customer_name=customer.customer_name,
+				phone=phone,
+				email=customer.email_id,
+				vehicle_id=vehicle.name,
+				vehicle_model="Model 3",
+				vehicle_year=2023,
+				vehicle_color="Pearl White",
+				website_url="",
+				form_nonce=self._fresh_valid_nonce(),
+			)
+			self.assertFalse(res2["success"])
+			self.assertEqual(res2["error_code"], ERR_PHONE_DAILY_LIMIT)
+			self.assertEqual(frappe.local.response.get("http_status_code"), 429)
+
+	def test_unified_portal_customer_session_rejects_unowned_vehicle_id_with_403(self) -> None:
+		from ism.comms.sessions import issue_portal_session
+		from ism.portal.auth import generate_portal_csrf_token
+
+		phone_a = "+14165550302"
+		cust_a = self.create_test_customer(f"{TEST_PREFIX}CustA302", mobile_no=phone_a)
+		cust_b = self.create_test_customer(f"{TEST_PREFIX}CustB302", mobile_no="+14165550392")
+		veh_b = self.create_test_vehicle(
+			customer=cust_b.name,
+			model="Model Y",
+			model_year=2024,
+			license_plate="OTHERB",
+			vin="7SAYGDEF2PF000392",
+		)
+		session_a = issue_portal_session(
+			auth_method="sms_otp",
+			scope_type="customer",
+			phone_e164=phone_a,
+			customer=cust_a.name,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", session_a.session_id)
+
+		self._attach_portal_post_request(
+			cookie_value=session_a.cookie_value,
+			csrf_token=generate_portal_csrf_token(session_a),
+		)
+		frappe.set_user("Guest")
+
+		res = confirm_self_serve_booking(
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name=cust_a.customer_name,
+			phone=phone_a,
+			vehicle_id=veh_b.name,
+			vehicle_model="Model Y",
+			vehicle_year=2024,
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self.assertFalse(res["success"])
+		self.assertEqual(res["error_code"], "PERMISSION_DENIED")
+		self.assertEqual(frappe.local.response.get("http_status_code"), 403)
+
+	def test_unified_portal_customer_session_different_phone_requires_sms_otp(self) -> None:
+		from ism.comms.sessions import issue_portal_session
+		from ism.portal.auth import generate_portal_csrf_token
+
+		session_phone = "+14165550303"
+		other_phone = "+14165550304"
+		cust = self.create_test_customer(f"{TEST_PREFIX}Cust303", mobile_no=session_phone)
+		session = issue_portal_session(
+			auth_method="sms_otp",
+			scope_type="customer",
+			phone_e164=session_phone,
+			customer=cust.name,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", session.session_id)
+
+		self._attach_portal_post_request(
+			cookie_value=session.cookie_value,
+			csrf_token=generate_portal_csrf_token(session),
+		)
+		frappe.set_user("Guest")
+
+		res = confirm_self_serve_booking(
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name="Other Phone Driver",
+			phone=other_phone,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self.assertFalse(res["success"])
+		self.assertEqual(res["error_code"], "INVALID_INPUT")
+		self.assertEqual(frappe.local.response.get("http_status_code"), 422)
+		self.assertIn("challenge", res["error"].lower())
+
+	def test_unified_portal_booking_otp_session_skips_otp_and_upgrades_to_customer_scope(self) -> None:
+		from ism.booking.service import verify_and_commit_booking
+		from ism.comms.sessions import issue_portal_session
+		from ism.portal.auth import generate_portal_csrf_token
+
+		# 1. HTTP-cookie rotation path
+		phone_http = "+14165550305"
+		booking_sess_http = issue_portal_session(
+			auth_method=BOOKING_SESSION_AUTH_METHOD,
+			scope_type=BOOKING_SESSION_SCOPE_TYPE,
+			phone_e164=phone_http,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", booking_sess_http.session_id)
+
+		cookie_mgr = self._attach_portal_post_request(
+			cookie_value=booking_sess_http.cookie_value,
+			csrf_token=generate_portal_csrf_token(booking_sess_http),
+		)
+		frappe.set_user("Guest")
+
+		res_http = confirm_self_serve_booking(
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name="Booking Upgrade HTTP",
+			phone=phone_http,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self._track_artifacts_for_phone(phone_http)
+		self.assertTrue(res_http["success"], msg=res_http)
+		self.assertEqual(res_http["portal_handoff"]["scope_type"], "customer")
+		self.assertIsNone(get_last_mock_otp(phone_http))
+		self.assertEqual(
+			frappe.db.get_value("Customer Portal Session", {"session_id": booking_sess_http.session_id}, "status"),
+			"Rotated",
+		)
+		self.assertIn("ism_portal_session", cookie_mgr.cookies)
+
+		# 2. Non-HTTP fallback path (no cookie_value / no request cookie)
+		phone_non_http = "+14165550306"
+		booking_sess_mem = issue_portal_session(
+			auth_method=BOOKING_SESSION_AUTH_METHOD,
+			scope_type=BOOKING_SESSION_SCOPE_TYPE,
+			phone_e164=phone_non_http,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", booking_sess_mem.session_id)
+		# Strip cookie_value on the in-memory PortalSessionInfo to exercise non-HTTP fallback
+		stripped_sess = booking_sess_mem.__class__(
+			**{**booking_sess_mem.__dict__, "cookie_value": None}
+		)
+		frappe.local.request = None
+
+		res_mem = verify_and_commit_booking(
+			challenge_id=None,
+			otp_code=None,
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(add_days(self.base_date, 1)),
+			customer_arrival_time="07:45",
+			customer_name="Booking Upgrade Mem",
+			phone=phone_non_http,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			form_nonce=self._fresh_valid_nonce(),
+			active_session=stripped_sess,
+			set_response_cookie=False,
+		)
+		self._track_artifacts_for_phone(phone_non_http)
+		self.assertTrue(res_mem["success"], msg=res_mem)
+		self.assertEqual(res_mem["portal_handoff"]["scope_type"], "customer")
+		self.assertEqual(
+			frappe.db.get_value("Customer Portal Session", {"session_id": booking_sess_mem.session_id}, "status"),
+			"Revoked",
+		)
+
+	def test_unified_portal_magic_link_session_requires_otp_then_upgrades_to_customer_scope(self) -> None:
+		from ism.comms.sessions import issue_portal_session
+		from ism.portal.auth import generate_portal_csrf_token
+
+		phone = "+14165550307"
+		cust = self.create_test_customer(f"{TEST_PREFIX}MagicCust307", mobile_no=phone)
+		veh = self.create_test_vehicle(
+			customer=cust.name,
+			model="Model 3",
+			model_year=2023,
+			license_plate="MAG307",
+			vin="5YJ3E1EA1PF000307",
+		)
+		ro = self.create_test_repair_order(customer=cust.name, vehicle=veh.name, status="Pending Authorization")
+		magic_sess = issue_portal_session(
+			auth_method="magic_link",
+			scope_type="repair_order",
+			repair_order=ro.name,
+			customer=cust.name,
+			phone_e164=phone,
+			set_response_cookie=False,
+		)
+		self.track("Customer Portal Session", magic_sess.session_id)
+
+		csrf = generate_portal_csrf_token(magic_sess)
+		self._attach_portal_post_request(cookie_value=magic_sess.cookie_value, csrf_token=csrf)
+		frappe.set_user("Guest")
+
+		# Magic link session cannot skip SMS OTP
+		res_no_otp = confirm_self_serve_booking(
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name=cust.customer_name,
+			phone=phone,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self.assertFalse(res_no_otp["success"])
+		self.assertEqual(res_no_otp["error_code"], "INVALID_INPUT")
+		self.assertEqual(frappe.local.response.get("http_status_code"), 422)
+		self.assertIn("challenge", res_no_otp["error"].lower())
+
+		# Complete SMS OTP -> upgrades to customer scope
+		otp_res = request_booking_otp(
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name=cust.customer_name,
+			phone=phone,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self.assertTrue(otp_res["success"], msg=otp_res)
+		otp_code = get_last_mock_otp(phone)
+		self.assertIsNotNone(otp_code)
+
+		commit_res = confirm_self_serve_booking(
+			challenge_id=otp_res["challenge_id"],
+			otp_code=otp_code,
+			package_ids=[self.bookable_pkg.name],
+			target_date=str(self.base_date),
+			customer_arrival_time="07:45",
+			customer_name=cust.customer_name,
+			phone=phone,
+			vehicle_model="Model 3",
+			vehicle_year=2023,
+			vehicle_color="Pearl White",
+			website_url="",
+			form_nonce=self._fresh_valid_nonce(),
+		)
+		self._track_artifacts_for_phone(phone)
+		self.assertTrue(commit_res["success"], msg=commit_res)
+		self.assertEqual(commit_res["portal_handoff"]["scope_type"], "customer")
+
+	def test_unified_portal_booking_endpoints_reject_missing_csrf_or_cross_origin_with_403(self) -> None:
+		from ism.portal.auth import generate_portal_csrf_token
+
+		valid_csrf = generate_portal_csrf_token()
+		cases = (
+			("missing_csrf", {"csrf_token": None, "origin": "https://portal.example.com"}),
+			("invalid_csrf", {"csrf_token": "bad-csrf-token", "origin": "https://portal.example.com"}),
+			("cross_origin", {"csrf_token": valid_csrf, "origin": "https://evil.example.com"}),
+		)
+		for label, req_kwargs in cases:
+			with self.subTest(case=label):
+				self._attach_portal_post_request(**req_kwargs)
+				frappe.set_user("Guest")
+
+				otp_res = request_booking_otp(
+					package_ids=[self.bookable_pkg.name],
+					target_date=str(self.base_date),
+					customer_arrival_time="07:45",
+					customer_name="CSRF Tester",
+					phone="+14165550308",
+					vehicle_model="Model 3",
+					vehicle_year=2023,
+					vehicle_color="Pearl White",
+					website_url="",
+					form_nonce=self._fresh_valid_nonce(),
+				)
+				self.assertFalse(otp_res["success"])
+				self.assertEqual(otp_res["error_code"], "CSRF_ERROR")
+				self.assertEqual(frappe.local.response.get("http_status_code"), 403)
+
+				commit_res = confirm_self_serve_booking(
+					challenge_id="ch_dummy",
+					otp_code="123456",
+					package_ids=[self.bookable_pkg.name],
+					target_date=str(self.base_date),
+					customer_arrival_time="07:45",
+					customer_name="CSRF Tester",
+					phone="+14165550308",
+					vehicle_model="Model 3",
+					vehicle_year=2023,
+					vehicle_color="Pearl White",
+					website_url="",
+					form_nonce=self._fresh_valid_nonce(),
+				)
+				self.assertFalse(commit_res["success"])
+				self.assertEqual(commit_res["error_code"], "CSRF_ERROR")
+				self.assertEqual(frappe.local.response.get("http_status_code"), 403)
+
 
 class TestBookingHostedRoute(ISMTestCase):
 	"""Wave 3 hosted /book page controller, security headers, boot JSON, and asset hygiene tests."""
@@ -1978,12 +2405,58 @@ class TestBookingHostedRoute(ISMTestCase):
 		self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
 		self.assertEqual(response.headers.get("Content-Security-Policy"), "frame-ancestors 'none'")
 
+		from html import unescape
+
 		html = response.get_data(as_text=True)
 		self.assertIn('<meta name="referrer" content="no-referrer" />', html.split("</head>", 1)[0])
-		self.assertIn('id="ism-booking-app"', html)
-		self.assertIn('id="ism-booking-boot"', html)
-		self.assertIn("/assets/ism/book/app.js", html)
+		self.assertIn('id="ism-portal-root"', html)
+		self.assertIn("/assets/ism/portal/app.js", html)
+		boot_match = re.search(r'data-portal-boot="([^"]+)"', html)
+		self.assertIsNotNone(boot_match)
+		portal_boot = json.loads(unescape(boot_match.group(1)))
+		self.assertEqual(portal_boot.get("initial_view"), "book")
 		self.assertIsNone(_FORBIDDEN_CUSTOMER_REGEX.search(html))
+
+	def test_book_route_renders_cleanly_when_portal_disabled_with_zero_error_logs(self) -> None:
+		from html import unescape
+
+		from frappe.auth import CookieManager
+		from frappe.website.serve import get_response
+		from werkzeug.wrappers import Request
+
+		prev_portal_enabled = frappe.db.get_single_value("ISM Settings", "enable_customer_portal")
+		self._set_settings(enable_customer_portal=0)
+		self.addCleanup(lambda: self._set_settings(enable_customer_portal=prev_portal_enabled))
+
+		had_request = hasattr(frappe.local, "request")
+		prev_request = getattr(frappe.local, "request", None)
+		had_cm = hasattr(frappe.local, "cookie_manager")
+		prev_cm = getattr(frappe.local, "cookie_manager", None)
+		frappe.local.request = Request.from_values("/book", method="GET")
+		frappe.local.cookie_manager = CookieManager()
+		frappe.local.response_headers = {}
+		before_error_count = frappe.db.count("Error Log")
+		try:
+			response = get_response("book")
+		finally:
+			if had_request:
+				frappe.local.request = prev_request
+			elif hasattr(frappe.local, "request"):
+				delattr(frappe.local, "request")
+			if had_cm:
+				frappe.local.cookie_manager = prev_cm
+			elif hasattr(frappe.local, "cookie_manager"):
+				delattr(frappe.local, "cookie_manager")
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(frappe.db.count("Error Log"), before_error_count)
+		html = response.get_data(as_text=True)
+		self.assertIn('id="ism-portal-root"', html)
+		boot_match = re.search(r'data-portal-boot="([^"]+)"', html)
+		self.assertIsNotNone(boot_match)
+		portal_boot = json.loads(unescape(boot_match.group(1)))
+		self.assertEqual(portal_boot.get("initial_view"), "book")
+		self.assertFalse(portal_boot.get("shop", {}).get("portal_enabled"))
 
 	def test_hosted_assets_exist_and_enforce_security_hygiene(self) -> None:
 		from pathlib import Path
@@ -1994,13 +2467,16 @@ class TestBookingHostedRoute(ISMTestCase):
 		required_files = [
 			ism_root / "www" / "book.py",
 			ism_root / "www" / "book.html",
-			ism_root / "public" / "book" / "book.css",
-			ism_root / "public" / "book" / "api.js",
-			ism_root / "public" / "book" / "state.js",
-			ism_root / "public" / "book" / "app.js",
+			ism_root / "templates" / "includes" / "portal_shell.html",
+			ism_root / "templates" / "includes" / "portal_footer.html",
+			ism_root / "public" / "portal" / "booking_api.js",
+			ism_root / "public" / "portal" / "booking_state.js",
+			ism_root / "public" / "portal" / "booking.js",
+			ism_root / "public" / "shared" / "cookie_consent.js",
+			ism_root / "public" / "shared" / "cookie_consent.css",
 		]
 		for file_path in required_files:
-			self.assertTrue(file_path.is_file(), f"Missing hosted booking asset: {file_path}")
+			self.assertTrue(file_path.is_file(), f"Missing hosted booking/consent asset: {file_path}")
 
 		for asset_path in required_files[1:]:
 			content = asset_path.read_text(encoding="utf-8")
@@ -2012,10 +2488,10 @@ class TestBookingHostedRoute(ISMTestCase):
 			self.assertNotIn("localStorage", content, f"localStorage is forbidden in {asset_path.name}")
 			self.assertNotIn("sessionStorage", content, f"sessionStorage is forbidden in {asset_path.name}")
 
-		app_js = (ism_root / "public" / "book" / "app.js").read_text(encoding="utf-8")
-		self.assertIn("License Plate (Optional)", app_js)
-		self.assertNotIn("License plate is required.", app_js)
-		self.assertIn("VEHICLE_CONFLICT", app_js)
+		booking_js = (ism_root / "public" / "portal" / "booking.js").read_text(encoding="utf-8")
+		self.assertIn("License Plate (Optional)", booking_js)
+		self.assertNotIn("License plate is required.", booking_js)
+		self.assertIn("VEHICLE_CONFLICT", booking_js)
 
 	def test_store_idempotent_booking_result_logs_warning_on_cache_failure(self) -> None:
 		"""CH-254: Cache write failure logs structured warning without raising or breaking booking commit."""

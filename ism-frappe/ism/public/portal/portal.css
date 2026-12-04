@@ -799,10 +799,13 @@
 
 @media print {
 	.portal-header__actions,
+	.portal-nav,
+	.portal-footer,
 	.portal-visit-switcher,
 	.portal-btn,
 	.portal-modal-backdrop,
-	.portal-toast-stack {
+	.portal-toast-stack,
+	.ism-sticky-bar {
 		display: none !important;
 	}
 
@@ -1081,5 +1084,1203 @@
 	}
 	.portal-pk-banner__action .portal-btn {
 		width: 100%;
+	}
+}
+
+/* Unified Portal Navigation Tabs */
+.portal-nav {
+	display: flex;
+	gap: 8px;
+	padding: 6px;
+	background: var(--portal-surface);
+	border: 1px solid var(--portal-border);
+	border-radius: var(--portal-radius);
+	box-shadow: var(--portal-shadow);
+}
+
+.portal-nav__tab {
+	flex: 1 1 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: var(--portal-touch);
+	padding: 10px 14px;
+	border: 1px solid transparent;
+	border-radius: var(--portal-radius-sm);
+	background: transparent;
+	color: var(--portal-text-muted);
+	font-family: inherit;
+	font-size: 0.95rem;
+	font-weight: 700;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.portal-nav__tab:hover {
+	background: var(--portal-surface-alt);
+	color: var(--portal-text);
+}
+
+.portal-nav__tab:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.portal-nav__tab.is-active {
+	background: var(--portal-primary);
+	color: #ffffff;
+	border-color: var(--portal-primary);
+}
+
+.portal-nav__badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 22px;
+	height: 22px;
+	padding: 0 7px;
+	border-radius: 999px;
+	font-size: 0.76rem;
+	font-weight: 700;
+	background: var(--portal-slate-soft);
+	color: var(--portal-slate);
+}
+
+.portal-nav__tab.is-active .portal-nav__badge {
+	background: rgba(255, 255, 255, 0.22);
+	color: #ffffff;
+}
+
+.portal-visits-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.portal-auth-switch {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	margin-top: 14px;
+	padding: 14px 16px;
+	background: var(--portal-surface);
+	border: 1px solid var(--portal-border);
+	border-radius: var(--portal-radius);
+	font-size: 0.92rem;
+	color: var(--portal-text-muted);
+}
+
+/* Shared Portal Footer (rendered outside #ism-portal-root) */
+.portal-footer {
+	max-width: 840px;
+	margin: 24px auto 0;
+	padding: 16px 12px 24px;
+	border-top: 1px solid var(--portal-border);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	font-size: 0.84rem;
+	color: var(--portal-text-muted);
+	text-align: center;
+}
+
+.portal-footer a,
+.portal-footer button {
+	color: var(--portal-text-muted);
+	background: transparent;
+	border: none;
+	padding: 4px 6px;
+	font-family: inherit;
+	font-size: inherit;
+	font-weight: 600;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.portal-footer a:hover,
+.portal-footer button:hover {
+	color: var(--portal-primary);
+}
+
+/* Unified Self-Serve Booking Wizard (on --portal-* tokens) */
+.ism-booking-root {
+	position: relative;
+	padding-bottom: 72px;
+}
+
+.ism-demo-banner {
+	margin: 0 0 14px;
+	padding: 12px 14px;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-primary-soft);
+	border: 1px solid #bfdbfe;
+	color: #1e3a8a;
+	font-size: 0.9rem;
+}
+
+/* 5-Step Progress Indicator */
+.ism-stepper {
+	margin-bottom: 16px;
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
+
+.ism-stepper__list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(5, minmax(56px, 1fr));
+	gap: 6px;
+}
+
+.ism-stepper__item {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	gap: 4px;
+	color: var(--portal-text-muted);
+	font-size: 0.74rem;
+	font-weight: 600;
+}
+
+.ism-stepper__num {
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--portal-surface);
+	border: 2px solid var(--portal-border);
+	color: var(--portal-text-muted);
+	font-size: 0.8rem;
+	font-weight: 700;
+}
+
+.ism-stepper__item.is-active {
+	color: var(--portal-primary);
+}
+
+.ism-stepper__item.is-active .ism-stepper__num {
+	background: var(--portal-primary);
+	border-color: var(--portal-primary);
+	color: #ffffff;
+}
+
+.ism-stepper__item.is-completed {
+	color: var(--portal-success);
+}
+
+.ism-stepper__item.is-completed .ism-stepper__num {
+	background: var(--portal-success);
+	border-color: var(--portal-success);
+	color: #ffffff;
+}
+
+.ism-stepper__label {
+	line-height: 1.2;
+}
+
+/* Live Status & Banners */
+.ism-live-region {
+	margin-bottom: 12px;
+}
+
+.ism-banner {
+	padding: 12px 14px;
+	border-radius: var(--portal-radius-sm);
+	font-size: 0.92rem;
+	margin-bottom: 12px;
+	border: 1px solid transparent;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ism-banner--error {
+	background: var(--portal-danger-soft);
+	border-color: #fecaca;
+	color: var(--portal-danger);
+}
+
+.ism-banner--info {
+	background: var(--portal-primary-soft);
+	border-color: #bfdbfe;
+	color: #1e3a8a;
+}
+
+.ism-banner--success {
+	background: var(--portal-success-soft);
+	border-color: #bbf7d0;
+	color: var(--portal-success);
+}
+
+.ism-banner__link {
+	background: transparent;
+	border: none;
+	padding: 0;
+	font-family: inherit;
+	font-size: inherit;
+	color: inherit;
+	font-weight: 700;
+	text-decoration: underline;
+	align-self: flex-start;
+	cursor: pointer;
+}
+
+/* Booking Cards */
+.ism-card {
+	background: var(--portal-surface);
+	border: 1px solid var(--portal-border);
+	border-radius: var(--portal-radius);
+	box-shadow: var(--portal-shadow);
+	padding: 20px;
+	margin-bottom: 16px;
+}
+
+.ism-card__header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+
+.ism-card__title {
+	margin: 0 0 6px;
+	font-size: 1.2rem;
+	font-weight: 700;
+	color: var(--portal-text);
+}
+
+.ism-card__text {
+	margin: 0 0 16px;
+	color: var(--portal-text-muted);
+	font-size: 0.94rem;
+}
+
+.ism-summary-strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+	margin-bottom: 16px;
+	font-size: 0.875rem;
+	color: var(--portal-text);
+}
+
+.ism-summary-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--portal-surface);
+	border: 1px solid var(--portal-border);
+	font-weight: 600;
+}
+
+.ism-summary-pill--vehicle {
+	max-width: 100%;
+	min-width: 0;
+}
+
+/* Booking Buttons */
+.ism-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: var(--portal-touch);
+	padding: 10px 18px;
+	border-radius: var(--portal-radius-sm);
+	border: 1px solid transparent;
+	font-family: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
+	cursor: pointer;
+	text-decoration: none;
+	transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.ism-btn:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.ism-btn:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.ism-btn-primary {
+	background: var(--portal-primary);
+	color: #ffffff;
+	border-color: var(--portal-primary);
+}
+
+.ism-btn-primary:hover:not(:disabled) {
+	background: var(--portal-primary-hover);
+	border-color: var(--portal-primary-hover);
+	color: #ffffff;
+}
+
+.ism-btn-secondary {
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	border-color: var(--portal-border);
+}
+
+.ism-btn-secondary:hover:not(:disabled) {
+	background: var(--portal-surface-alt);
+	border-color: #94a3b8;
+}
+
+.ism-btn-link {
+	background: transparent;
+	color: var(--portal-primary);
+	border: none;
+	padding: 8px 4px;
+	min-height: var(--portal-touch);
+	font-family: inherit;
+	font-size: 0.92rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.ism-btn-link:hover:not(:disabled) {
+	color: var(--portal-primary-hover);
+	text-decoration: underline;
+}
+
+.ism-btn-link:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.ism-actions-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-top: 20px;
+	flex-wrap: wrap;
+}
+
+.ism-contact-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	margin-top: 16px;
+}
+
+/* Step 1 — Saved Vehicles & Model Selector */
+.ism-saved-vehicle-grid {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin-bottom: 18px;
+}
+
+.ism-saved-vehicle-card {
+	width: 100%;
+	min-height: 58px;
+	padding: 14px 16px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	text-align: left;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ism-saved-vehicle-card:hover {
+	border-color: var(--portal-primary);
+}
+
+.ism-saved-vehicle-card:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.ism-saved-vehicle-card.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+	color: var(--portal-primary);
+}
+
+.ism-saved-vehicle-card--new {
+	border-style: dashed;
+	color: var(--portal-primary);
+	justify-content: center;
+}
+
+.ism-saved-vehicle-card__body {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.ism-saved-vehicle-card__meta {
+	font-size: 0.8rem;
+	font-weight: 500;
+	color: var(--portal-text-muted);
+}
+
+.ism-model-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+	margin-bottom: 18px;
+}
+
+.ism-model-card {
+	min-height: 54px;
+	padding: 12px 14px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	text-align: left;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ism-model-card:hover {
+	border-color: #94a3b8;
+}
+
+.ism-model-card:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.ism-model-card.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+	color: var(--portal-primary);
+}
+
+.ism-model-card__check {
+	font-size: 1rem;
+	font-weight: 700;
+}
+
+/* Booking Form Controls */
+.ism-field-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 14px;
+	margin-bottom: 14px;
+}
+
+.ism-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.ism-field__label {
+	font-size: 0.88rem;
+	font-weight: 600;
+	color: var(--portal-text);
+}
+
+.ism-field__required {
+	color: var(--portal-danger);
+	margin-left: 2px;
+}
+
+.ism-field__hint {
+	font-size: 0.8rem;
+	color: var(--portal-text-muted);
+}
+
+.ism-field__error {
+	display: block;
+	margin-top: 4px;
+	font-size: 0.8rem;
+	font-weight: 600;
+	color: var(--portal-danger);
+}
+
+.ism-verified-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-start;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--portal-success-soft);
+	border: 1px solid #bbf7d0;
+	color: var(--portal-success);
+	font-size: 0.8rem;
+	font-weight: 700;
+}
+
+.ism-input,
+.ism-select,
+.ism-textarea {
+	width: 100%;
+	min-height: var(--portal-touch);
+	padding: 10px 12px;
+	border: 1px solid var(--portal-border);
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 1rem;
+}
+
+.ism-textarea {
+	min-height: 84px;
+	resize: vertical;
+}
+
+.ism-input:focus,
+.ism-select:focus,
+.ism-textarea:focus {
+	outline: none;
+	border-color: var(--portal-primary);
+	box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
+}
+
+.ism-input--upper {
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+}
+
+.ism-input.is-invalid {
+	border-color: var(--portal-danger);
+	background: var(--portal-danger-soft);
+}
+
+.ism-color-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 6px;
+}
+
+.ism-color-chip {
+	appearance: none;
+	min-height: 36px;
+	border: 1.5px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	border-radius: 999px;
+	padding: 6px 12px;
+	font-size: 0.84rem;
+	font-weight: 600;
+	font-family: inherit;
+	cursor: pointer;
+	transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.ism-color-chip:hover {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+}
+
+.ism-color-chip.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+	color: var(--portal-primary);
+}
+
+/* Step 2 — Packages */
+.ism-search-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 14px;
+	flex-wrap: wrap;
+}
+
+.ism-search-input {
+	flex: 1 1 220px;
+}
+
+.ism-limit-note {
+	font-size: 0.82rem;
+	color: var(--portal-text-muted);
+	font-weight: 600;
+}
+
+.ism-package-list {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.ism-package-card {
+	width: 100%;
+	min-height: 64px;
+	padding: 14px 16px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	text-align: left;
+	cursor: pointer;
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ism-package-card:hover:not(:disabled) {
+	border-color: #94a3b8;
+}
+
+.ism-package-card:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.ism-package-card.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+}
+
+.ism-package-card:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.ism-package-card__body {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.ism-package-card__title {
+	font-size: 1rem;
+	font-weight: 700;
+	color: var(--portal-text);
+	margin-bottom: 4px;
+}
+
+.ism-package-card__summary {
+	font-size: 0.88rem;
+	color: var(--portal-text-muted);
+}
+
+.ism-package-card__meta {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.ism-price-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+	font-size: 0.82rem;
+	font-weight: 700;
+	color: var(--portal-text);
+	white-space: nowrap;
+}
+
+.ism-package-card.is-selected .ism-price-pill {
+	background: var(--portal-surface);
+	border-color: var(--portal-primary);
+	color: var(--portal-primary);
+}
+
+.ism-check-indicator {
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	border: 2px solid var(--portal-border);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 0.85rem;
+	font-weight: 700;
+	color: transparent;
+}
+
+.ism-package-card.is-selected .ism-check-indicator {
+	background: var(--portal-primary);
+	border-color: var(--portal-primary);
+	color: #ffffff;
+}
+
+/* Sticky Mobile Footer Bar (Step 2) */
+.ism-sticky-bar {
+	position: fixed;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 20;
+	background: var(--portal-surface);
+	border-top: 1px solid var(--portal-border);
+	box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.08);
+	padding: 12px 16px;
+}
+
+.ism-sticky-bar__inner {
+	max-width: 840px;
+	margin: 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.ism-sticky-bar__count {
+	font-size: 0.92rem;
+	font-weight: 700;
+	color: var(--portal-text);
+}
+
+/* Step 3 — Date Pills & Time Chips */
+.ism-date-strip {
+	display: flex;
+	gap: 8px;
+	overflow-x: auto;
+	padding-bottom: 8px;
+	margin-bottom: 16px;
+	-webkit-overflow-scrolling: touch;
+}
+
+.ism-date-pill {
+	flex: 0 0 auto;
+	min-height: 48px;
+	min-width: 96px;
+	padding: 8px 14px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 0.88rem;
+	font-weight: 600;
+	cursor: pointer;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+}
+
+.ism-date-pill:hover {
+	border-color: #94a3b8;
+}
+
+.ism-date-pill.is-active {
+	border-color: #0f172a;
+	background: #0f172a;
+	color: #ffffff;
+}
+
+.ism-date-pill__sub {
+	font-size: 0.75rem;
+	opacity: 0.85;
+	font-weight: 500;
+}
+
+.ism-slot-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+	gap: 10px;
+	margin-bottom: 16px;
+}
+
+.ism-slot-chip {
+	min-height: 46px;
+	padding: 10px 12px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
+	cursor: pointer;
+	text-align: center;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ism-slot-chip:hover {
+	border-color: var(--portal-primary);
+}
+
+.ism-slot-chip:focus-visible {
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 2px;
+}
+
+.ism-slot-chip.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary);
+	color: #ffffff;
+}
+
+.ism-load-more-wrap {
+	display: flex;
+	justify-content: center;
+	margin: 8px 0 14px;
+}
+
+/* Step 4 — Segmented Control & OTP Panel */
+.ism-segmented {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
+.ism-segmented__btn {
+	min-height: 46px;
+	padding: 10px 12px;
+	border-radius: var(--portal-radius-sm);
+	border: 2px solid var(--portal-border);
+	background: var(--portal-surface);
+	color: var(--portal-text);
+	font-family: inherit;
+	font-size: 0.92rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.ism-segmented__btn.is-selected {
+	border-color: var(--portal-primary);
+	background: var(--portal-primary-soft);
+	color: var(--portal-primary);
+}
+
+.ism-otp-panel {
+	margin-top: 20px;
+	padding: 18px;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+}
+
+.ism-otp-panel__title {
+	margin: 0 0 6px;
+	font-size: 1.05rem;
+	font-weight: 700;
+}
+
+.ism-otp-panel__sub {
+	margin: 0 0 14px;
+	font-size: 0.9rem;
+	color: var(--portal-text-muted);
+}
+
+.ism-otp-input {
+	font-size: 1.5rem;
+	font-weight: 700;
+	letter-spacing: 0.35em;
+	text-align: center;
+	max-width: 260px;
+	margin-bottom: 12px;
+}
+
+.ism-otp-actions {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+	margin-top: 10px;
+}
+
+/* Step 5 — Confirmation Receipt */
+.ism-confirm-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px;
+	border-radius: 999px;
+	background: var(--portal-success-soft);
+	border: 1px solid #bbf7d0;
+	color: var(--portal-success);
+	font-size: 0.88rem;
+	font-weight: 700;
+	margin-bottom: 12px;
+}
+
+.ism-confirm-datetime {
+	padding: 16px;
+	border-radius: var(--portal-radius-sm);
+	background: #0f172a;
+	color: #ffffff;
+	margin: 14px 0 18px;
+}
+
+.ism-confirm-datetime__label {
+	font-size: 0.8rem;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: #cbd5e1;
+	margin-bottom: 4px;
+}
+
+.ism-confirm-datetime__value {
+	font-size: 1.35rem;
+	font-weight: 700;
+}
+
+.ism-receipt-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 12px;
+	margin-bottom: 18px;
+}
+
+.ism-receipt-row {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--portal-border);
+	font-size: 0.94rem;
+}
+
+.ism-receipt-row__label {
+	color: var(--portal-text-muted);
+	font-weight: 600;
+}
+
+.ism-receipt-row__value {
+	color: var(--portal-text);
+	font-weight: 600;
+	text-align: right;
+}
+
+.ism-receipt-row__value .ism-veh {
+	justify-content: flex-end;
+}
+
+.ism-receipt-services {
+	list-style: none;
+	margin: 0 0 16px;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ism-receipt-services__item {
+	display: flex;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 10px 12px;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+	font-size: 0.92rem;
+	font-weight: 600;
+}
+
+.ism-status-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 20px;
+}
+
+.ism-status-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 5px 10px;
+	border-radius: 999px;
+	font-size: 0.8rem;
+	font-weight: 600;
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+	color: var(--portal-text-muted);
+}
+
+.ism-status-badge--ok {
+	background: var(--portal-success-soft);
+	border-color: #bbf7d0;
+	color: var(--portal-success);
+}
+
+/* Step 5 PIN-to-Drive Card & Modal */
+.ism-pin-card {
+	margin: 18px 0;
+	padding: 16px;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface-alt);
+	border: 1px solid var(--portal-border);
+}
+
+.ism-pin-card__head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 8px;
+}
+
+.ism-pin-card__title {
+	margin: 0;
+	font-size: 1.05rem;
+	font-weight: 700;
+	color: var(--portal-text);
+}
+
+.ism-pin-card__disclaimer {
+	margin: 0 0 14px;
+	font-size: 0.88rem;
+	color: var(--portal-text-muted);
+}
+
+.ism-pin-form {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.ism-pin-input {
+	max-width: 180px;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 1.25rem;
+	letter-spacing: 0.35em;
+	text-align: center;
+}
+
+.ism-pin-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+}
+
+.ism-pin-resolved {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.ism-pin-masked {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 1.35rem;
+	font-weight: 700;
+	letter-spacing: 0.3em;
+	color: var(--portal-text);
+}
+
+.ism-pin-note {
+	margin: 4px 0 0;
+	font-size: 0.88rem;
+	color: var(--portal-text-muted);
+}
+
+.ism-modal-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 1050;
+	background: rgba(15, 23, 42, 0.58);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+}
+
+.ism-modal {
+	width: 100%;
+	max-width: 480px;
+	max-height: 90vh;
+	overflow-y: auto;
+	background: var(--portal-surface);
+	border-radius: var(--portal-radius);
+	padding: 22px;
+	box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+}
+
+.ism-modal__close {
+	border: none;
+	background: transparent;
+	color: var(--portal-text-muted);
+	font-size: 1.5rem;
+	line-height: 1;
+	cursor: pointer;
+	padding: 4px 8px;
+	border-radius: var(--portal-radius-sm);
+}
+
+.ism-modal__close:hover,
+.ism-modal__close:focus-visible {
+	background: var(--portal-surface-alt);
+	color: var(--portal-text);
+	outline: 2px solid var(--portal-primary);
+	outline-offset: 1px;
+}
+
+/* Empty & Loading States */
+.ism-empty-state {
+	padding: 24px 16px;
+	text-align: center;
+	border-radius: var(--portal-radius-sm);
+	background: var(--portal-surface-alt);
+	border: 1px dashed var(--portal-border);
+	color: var(--portal-text-muted);
+}
+
+.ism-loading-state {
+	padding: 28px 16px;
+	text-align: center;
+	color: var(--portal-text-muted);
+	font-weight: 600;
+}
+
+/* Off-screen Accessible-Hidden Honeypot */
+.ism-hp-field {
+	position: absolute;
+	left: -9999px;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+}
+
+@media (min-width: 600px) {
+	.ism-card {
+		padding: 24px;
+	}
+
+	.ism-field-grid--two {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.ism-stepper__item {
+		font-size: 0.8rem;
 	}
 }

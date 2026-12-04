@@ -1102,7 +1102,7 @@ class TestPortalAuthAndSessions(ISMTestCase):
 		import json
 		from pathlib import Path
 
-		from jinja2 import Environment
+		from jinja2 import Environment, FileSystemLoader, PrefixLoader
 
 		from ism.portal.security import safe_json_for_script
 
@@ -1112,15 +1112,33 @@ class TestPortalAuthAndSessions(ISMTestCase):
 			self.assertNotIn(forbidden, encoded)
 		self.assertEqual(json.loads(encoded)["payload"], xss)
 
-		env, app_dir = Environment(autoescape=False), Path(frappe.get_app_path("ism"))
+		app_dir = Path(frappe.get_app_path("ism"))
+		env = Environment(autoescape=False, loader=PrefixLoader({"ism": FileSystemLoader(str(app_dir))}))
 		env.globals["_"] = lambda text: text
 		sh = {"title": xss, "asset_version": "abc12345", "user_full_name": xss, "actor_role": xss}
-		portal_ctx = {"csrf_token": xss, "asset_version": "abc12345", "branding": frappe._dict(company_name=xss), "portal_boot": frappe._dict(token_error=xss), "portal_boot_json": encoded, "approval_data": frappe._dict(valid=True, already_submitted=False, company=frappe._dict(company_name=xss), repair_order=frappe._dict(name=xss), vehicle=frappe._dict(model_year=xss, color=xss, model=xss, license_plate=xss, vin=xss, display=xss))}
+		portal_ctx = {
+			**sh,
+			"csrf_token": xss,
+			"branding": frappe._dict(company_name=xss),
+			"portal_boot": frappe._dict(token_error=xss),
+			"portal_boot_json": encoded,
+			"cookie_consent": frappe._dict(enabled=True, privacy_policy_url=xss),
+			"cookie_consent_json": encoded,
+			"approval_data": frappe._dict(
+				valid=True,
+				already_submitted=False,
+				company=frappe._dict(company_name=xss),
+				repair_order=frappe._dict(name=xss),
+				vehicle=frappe._dict(model_year=xss, color=xss, model=xss, license_plate=xss, vin=xss, display=xss),
+			),
+		}
 		for tpl_path, ctx in (
 			(app_dir / "www" / "tech.html", {**sh, "authorized": False, "error_message": xss, "can_manage": False, "can_access_cockpit": False, "boot_json": encoded}),
 			(app_dir / "www" / "cockpit.html", {**sh, "user_role_label": xss, "cockpit_boot_json": encoded}),
-			(app_dir / "www" / "book.html", {**sh, "csrf_token": xss, "boot_config_json": encoded, "boot_config": frappe._dict(enabled=True, demo_mode=False, intro=xss, honeypot_field=xss, shop=frappe._dict(name=xss, phone=xss, email=xss))}),
+			(app_dir / "www" / "book.html", portal_ctx),
 			(app_dir / "www" / "portal.html", portal_ctx),
+			(app_dir / "templates" / "includes" / "portal_shell.html", portal_ctx),
+			(app_dir / "templates" / "includes" / "portal_footer.html", portal_ctx),
 			(app_dir / "templates" / "pages" / "quote_approval.html", portal_ctx),
 		):
 			body = tpl_path.read_text(encoding="utf-8").replace('{% extends "templates/web.html" %}', "")

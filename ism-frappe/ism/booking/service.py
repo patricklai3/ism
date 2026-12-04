@@ -46,7 +46,7 @@ from ism.booking.contracts import (
 	resolve_booking_pin_state,
 	resolve_booking_portal_link,
 )
-from ism.comms.contracts import SMSDispatchRequest, get_client_ip, mask_phone_e164
+from ism.comms.contracts import PortalSessionInfo, SMSDispatchRequest, get_client_ip, mask_phone_e164
 from ism.comms.email_dispatch import dispatch_transactional_email
 from ism.comms.otp import (
 	consume_verified_otp_challenge,
@@ -55,7 +55,18 @@ from ism.comms.otp import (
 	verify_sms_otp,
 )
 from ism.comms.providers import get_sms_unconfigured_reason, send_sms
-from ism.comms.sessions import issue_portal_session
+from ism.comms.sessions import (
+	_read_request_cookie,
+	issue_portal_session,
+	revoke_portal_session,
+	rotate_portal_session,
+)
+from ism.portal.auth import (
+	enforce_portal_csrf_and_origin,
+	get_active_portal_session,
+	is_phone_verified_session,
+	resolve_session_owned_vehicle,
+)
 from ism.scheduling.arrival_policy import (
 	to_customer_arrival_time,
 	to_internal_slot_start,
@@ -1030,7 +1041,7 @@ def initiate_booking_otp(
 
 def verify_and_commit_booking(
 	*,
-	challenge_id: str,
+	challenge_id: str | None = None,
 	otp_code: str | None = None,
 	package_ids: Sequence[str] | str,
 	target_date: str,
@@ -1038,6 +1049,7 @@ def verify_and_commit_booking(
 	customer_name: str,
 	phone: str,
 	email: str | None = None,
+	vehicle_id: str | None = None,
 	vehicle_model: str | None = None,
 	vehicle_year: int | None = None,
 	vehicle_color: str | None = None,
@@ -1053,10 +1065,11 @@ def verify_and_commit_booking(
 	client_ip: str | None = None,
 	user_agent: str | None = None,
 	set_response_cookie: bool = True,
+	active_session: PortalSessionInfo | None = None,
 	now_dt: datetime | None = None,
 	now_ts: int | None = None,
 ) -> dict[str, Any]:
-	"""Verify SMS OTP, atomically commit provisional Schedule Entry, promote cookie, and send receipts."""
+	"""Verify SMS OTP (or phone-verified portal session), atomically commit booking, manage session, and send receipts."""
 	booking_settings = get_booking_settings()
 	enabled, _disabled_code = is_booking_enabled(booking_settings)
 	if not enabled:
@@ -1106,13 +1119,26 @@ def verify_and_commit_booking(
 				retry_after_seconds=ip_rl.retry_after_seconds or None,
 			)
 
-	clean_challenge_id = challenge_id.strip() if isinstance(challenge_id, str) else ""
-	if not clean_challenge_id:
-		return _error_result(
-			error_code="INVALID_INPUT",
-			error="Verification challenge is required.",
-			http_status=422,
+	resolved_session = active_session
+	if resolved_session is None and getattr(frappe.local, "request", None) is not None:
+		resolved_session = get_active_portal_session(touch=True)
+	if resolved_session is not None and resolved_session.status != "Active":
+		resolved_session = None
+
+	clean_vehicle_id = vehicle_id.strip() if isinstance(vehicle_id, str) and vehicle_id.strip() else None
+	owned_vehicle: dict[str, Any] | None = None
+	if clean_vehicle_id is not None:
+		owned_vehicle = (
+			resolve_session_owned_vehicle(resolved_session, clean_vehicle_id)
+			if resolved_session is not None
+			else None
 		)
+		if owned_vehicle is None:
+			return _error_result(
+				error_code="PERMISSION_DENIED",
+				error="You do not have permission to book for the selected vehicle.",
+				http_status=403,
+			)
 
 	deduped_ids, pkg_err = _parse_and_validate_package_ids(package_ids, settings=booking_settings)
 	if pkg_err is not None or deduped_ids is None:
@@ -1122,18 +1148,31 @@ def verify_and_commit_booking(
 			http_status=422,
 		)
 
+	effective_vehicle_model = vehicle_model or (owned_vehicle.get("model") if owned_vehicle else None)
+	effective_vehicle_year = (
+		vehicle_year
+		if vehicle_year is not None
+		else (owned_vehicle.get("model_year") if owned_vehicle else None)
+	)
+	effective_vehicle_color = vehicle_color or (owned_vehicle.get("color") if owned_vehicle else None)
+	effective_license_plate = license_plate or (owned_vehicle.get("license_plate") if owned_vehicle else None)
+	effective_vin = vin or (owned_vehicle.get("vin") if owned_vehicle else None)
+	effective_vehicle_generation = vehicle_generation or (
+		owned_vehicle.get("vehicle_generation") if owned_vehicle else None
+	)
+
 	prior_len = _message_log_len()
 	try:
 		normalized = normalize_provisional_intake(
 			customer_name=customer_name,
 			phone=phone,
 			email=email,
-			vehicle_model=vehicle_model,
-			vehicle_year=vehicle_year,
-			vehicle_color=vehicle_color,
-			license_plate=license_plate,
-			vin=vin,
-			vehicle_generation=vehicle_generation,
+			vehicle_model=effective_vehicle_model,
+			vehicle_year=effective_vehicle_year,
+			vehicle_color=effective_vehicle_color,
+			license_plate=effective_license_plate,
+			vin=effective_vin,
+			vehicle_generation=effective_vehicle_generation,
 			vin_or_plate=vin_or_plate,
 			notes=notes,
 			waiter_preference=waiter_preference,
@@ -1173,22 +1212,46 @@ def verify_and_commit_booking(
 		)
 
 	phone_e164 = normalized["phone"]
+	clean_challenge_id = challenge_id.strip() if isinstance(challenge_id, str) else ""
+	clean_otp = otp_code.strip() if isinstance(otp_code, str) and otp_code.strip() else None
+
+	can_skip_otp = bool(
+		resolved_session
+		and is_phone_verified_session(resolved_session)
+		and resolved_session.phone_e164 == phone_e164
+	)
+	if not clean_challenge_id and not (can_skip_otp and not clean_otp):
+		return _error_result(
+			error_code="INVALID_INPUT",
+			error="Verification challenge is required.",
+			http_status=422,
+		)
+
+	is_demo_bypass = bool(booking_settings.demo_mode and clean_challenge_id.startswith("demo-"))
+	is_session_otp_skip = bool(can_skip_otp and not clean_challenge_id and not clean_otp)
+	skip_otp = is_demo_bypass or is_session_otp_skip
+
+	if is_session_otp_skip and resolved_session is not None:
+		enforce_portal_csrf_and_origin(resolved_session)
+
+	idem_scope = (
+		f"session:{resolved_session.session_id}"
+		if is_session_otp_skip and resolved_session is not None
+		else clean_challenge_id
+	)
 
 	# Double-click idempotency replay before re-touching OTP or DB.
 	cached_payload = get_idempotent_booking_result(
 		idempotency_key,
 		phone_e164=phone_e164,
-		challenge_id=clean_challenge_id,
+		challenge_id=idem_scope,
 	)
 	if cached_payload is not None:
 		return cached_payload
 
-	is_demo_bypass = booking_settings.demo_mode and clean_challenge_id.startswith("demo-")
-
 	# Step 4: Pre-commit SMS OTP verification BEFORE opening the booking savepoint
 	# so Verified status survives a slot-conflict savepoint rollback.
-	clean_otp = otp_code.strip() if isinstance(otp_code, str) and otp_code.strip() else None
-	if not is_demo_bypass and clean_otp is not None:
+	if not skip_otp and clean_otp is not None:
 		verify_res = verify_sms_otp(
 			clean_challenge_id,
 			clean_otp,
@@ -1200,12 +1263,39 @@ def verify_and_commit_booking(
 		if not verify_res.verified:
 			return _map_otp_verify_error(verify_res)
 
+	matched_customer = _find_unique_customer_by_phone(phone_e164)
+	session_customer = (
+		resolved_session.customer
+		if (
+			resolved_session is not None
+			and resolved_session.customer
+			and resolved_session.phone_e164 == phone_e164
+			and frappe.db.exists("Customer", resolved_session.customer)
+		)
+		else None
+	)
+	linked_customer = session_customer or matched_customer
+	if owned_vehicle is not None:
+		booking_repair_vehicle: str | None = owned_vehicle["name"]
+		booking_customer: str | None = owned_vehicle.get("customer") or linked_customer
+	elif (
+		resolved_session is not None
+		and resolved_session.scope_type == "customer"
+		and resolved_session.phone_e164 == phone_e164
+		and linked_customer
+	):
+		booking_repair_vehicle = None
+		booking_customer = linked_customer
+	else:
+		booking_repair_vehicle = None
+		booking_customer = None
+
 	# Step 5: Atomic single-use Redis OTP consume + provisional Schedule Entry commit inside savepoint.
 	consume_token = secrets.token_hex(12)
 	otp_consumed = False
 	frappe.db.savepoint(_COMMIT_SAVEPOINT_NAME)
 	try:
-		if not is_demo_bypass:
+		if not skip_otp:
 			consume_res = consume_verified_otp_challenge(
 				clean_challenge_id,
 				expected_purpose=BOOKING_OTP_PURPOSE,
@@ -1217,6 +1307,7 @@ def verify_and_commit_booking(
 				return _map_otp_consume_error(consume_res)
 			otp_consumed = True
 
+		if not booking_settings.demo_mode:
 			phone_guard = check_phone_daily_limit_and_duplicate(
 				phone_e164=phone_e164,
 				target_date=iso_date,
@@ -1226,7 +1317,8 @@ def verify_and_commit_booking(
 			)
 			if not phone_guard.allowed:
 				_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
-				release_consumed_otp_challenge(clean_challenge_id, consume_token=consume_token)
+				if otp_consumed:
+					release_consumed_otp_challenge(clean_challenge_id, consume_token=consume_token)
 				return _error_result(
 					error_code=phone_guard.error_code or "RATE_LIMITED",
 					error=phone_guard.error or "Unable to schedule another appointment right now.",
@@ -1253,8 +1345,8 @@ def verify_and_commit_booking(
 					notes=normalized["notes"],
 					waiter_preference=normalized["waiter_preference"],
 					booking_source=BOOKING_SOURCE,
-					customer=None,
-					repair_vehicle=None,
+					customer=booking_customer,
+					repair_vehicle=booking_repair_vehicle,
 					now_dt=now_dt,
 					emit_notification=True,
 				)
@@ -1274,7 +1366,7 @@ def verify_and_commit_booking(
 					),
 					http_status=409,
 					otp_verified=True,
-					challenge_id=clean_challenge_id,
+					challenge_id=clean_challenge_id or None,
 				)
 			if reason_code in _SLOT_CONFLICT_REASON_CODES:
 				return _error_result(
@@ -1282,14 +1374,14 @@ def verify_and_commit_booking(
 					error="That appointment time was just booked. Please select another available time.",
 					http_status=409,
 					otp_verified=True,
-					challenge_id=clean_challenge_id,
+					challenge_id=clean_challenge_id or None,
 				)
 			return _error_result(
 				error_code="INVALID_INPUT",
 				error=str(exc) or "Unable to complete booking with the provided details.",
 				http_status=422,
 				otp_verified=True,
-				challenge_id=clean_challenge_id,
+				challenge_id=clean_challenge_id or None,
 			)
 	except Exception:
 		_rollback_savepoint_safe(_COMMIT_SAVEPOINT_NAME)
@@ -1305,22 +1397,82 @@ def verify_and_commit_booking(
 	vehicle_display: str = str(booking_result.get("vehicle_display") or "")
 	waiter_pref: str = str(booking_result.get("waiter_preference") or normalized["waiter_preference"])
 
-	# Step 6: Post-commit rate-limit bookkeeping & persistent portal cookie promotion.
-	if not is_demo_bypass:
+	# Step 6: Post-commit rate-limit bookkeeping & persistent portal cookie promotion/upgrade.
+	if not booking_settings.demo_mode:
 		record_phone_daily_booking(phone_e164)
 
-	matched_customer = _find_unique_customer_by_phone(phone_e164)
-
-	session_info = issue_portal_session(
-		auth_method=BOOKING_SESSION_AUTH_METHOD,
-		scope_type=BOOKING_SESSION_SCOPE_TYPE,
-		customer=matched_customer,
-		phone_e164=phone_e164,
-		schedule_entry=booking_reference,
-		client_ip=resolved_ip,
-		user_agent=resolved_ua,
-		set_response_cookie=set_response_cookie,
+	session_customer_target = (
+		(owned_vehicle.get("customer") if owned_vehicle else None) or linked_customer
 	)
+	if (
+		resolved_session is not None
+		and resolved_session.scope_type == "customer"
+		and resolved_session.phone_e164 == phone_e164
+	):
+		session_info = resolved_session
+	elif (
+		resolved_session is not None
+		and resolved_session.scope_type == BOOKING_SESSION_SCOPE_TYPE
+		and resolved_session.auth_method == BOOKING_SESSION_AUTH_METHOD
+		and resolved_session.phone_e164 == phone_e164
+	):
+		request_cookie = _read_request_cookie()
+		matching_request_cookie = (
+			request_cookie
+			if isinstance(request_cookie, str) and f".{resolved_session.session_id}." in request_cookie
+			else None
+		)
+		rotation_cookie = resolved_session.cookie_value or matching_request_cookie
+		if rotation_cookie:
+			session_info = rotate_portal_session(
+				cookie_value=rotation_cookie,
+				customer=session_customer_target,
+				schedule_entry=booking_reference,
+				scope_type="customer",
+				set_response_cookie=set_response_cookie,
+			)
+		else:
+			revoke_portal_session(
+				session_id=resolved_session.session_id,
+				reason="Upgraded booking session to customer scope",
+				clear_response_cookie=False,
+			)
+			session_info = issue_portal_session(
+				auth_method=BOOKING_SESSION_AUTH_METHOD,
+				scope_type="customer",
+				customer=session_customer_target,
+				phone_e164=phone_e164,
+				schedule_entry=booking_reference,
+				client_ip=resolved_ip,
+				user_agent=resolved_ua,
+				set_response_cookie=set_response_cookie,
+			)
+	elif (
+		resolved_session is not None
+		and resolved_session.auth_method == "magic_link"
+		and resolved_session.phone_e164 == phone_e164
+	):
+		session_info = issue_portal_session(
+			auth_method=BOOKING_SESSION_AUTH_METHOD,
+			scope_type="customer",
+			customer=session_customer_target,
+			phone_e164=phone_e164,
+			schedule_entry=booking_reference,
+			client_ip=resolved_ip,
+			user_agent=resolved_ua,
+			set_response_cookie=set_response_cookie,
+		)
+	else:
+		session_info = issue_portal_session(
+			auth_method=BOOKING_SESSION_AUTH_METHOD,
+			scope_type=BOOKING_SESSION_SCOPE_TYPE,
+			customer=session_customer_target,
+			phone_e164=phone_e164,
+			schedule_entry=booking_reference,
+			client_ip=resolved_ip,
+			user_agent=resolved_ua,
+			set_response_cookie=set_response_cookie,
+		)
 
 	# Step 7: Non-fatal confirmation SMS & Email using ONLY P3 customer arrival display.
 	branding = get_shop_branding()
@@ -1408,7 +1560,7 @@ def verify_and_commit_booking(
 		portal_handoff={
 			"portal_url": PORTAL_ROUTE,
 			"session_established": bool(session_info and session_info.status == "Active"),
-			"scope_type": BOOKING_SESSION_SCOPE_TYPE,
+			"scope_type": session_info.scope_type if session_info else BOOKING_SESSION_SCOPE_TYPE,
 			"has_tokenized_link": has_tokenized_link,
 		},
 		notifications={
@@ -1424,7 +1576,7 @@ def verify_and_commit_booking(
 	store_idempotent_booking_result(
 		idempotency_key,
 		phone_e164=phone_e164,
-		challenge_id=clean_challenge_id,
+		challenge_id=idem_scope,
 		payload=payload,
 	)
 	return payload
