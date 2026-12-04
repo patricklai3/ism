@@ -250,6 +250,7 @@ scheduler_events = {
 ignore_links_on_delete = [
 	"SMS Audit Log",
 	"Customer Portal Session",
+	"Customer Cookie Consent",
 ]
 
 # Request Events

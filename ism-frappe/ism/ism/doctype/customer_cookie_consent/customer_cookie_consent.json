@@ -1,0 +1,168 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-04 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "consent_id",
+  "policy_version",
+  "action",
+  "essential",
+  "functional",
+  "analytics",
+  "surface",
+  "consented_at",
+  "expires_at",
+  "customer",
+  "phone_e164",
+  "portal_session_id",
+  "ip_hash",
+  "user_agent_hash",
+  "gpc_signal"
+ ],
+ "fields": [
+  {
+   "fieldname": "consent_id",
+   "fieldtype": "Data",
+   "label": "Consent ID",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "policy_version",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Policy Version",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "action",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Action",
+   "options": "accept_all\nreject_non_essential\ncustomize\nwithdraw",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "essential",
+   "fieldtype": "Check",
+   "label": "Essential",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "functional",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Functional",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "analytics",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Analytics",
+   "read_only": 1
+  },
+  {
+   "fieldname": "surface",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Surface",
+   "options": "book\nportal\nquote_approval\nother",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "consented_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Consented At",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires At",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Customer",
+   "options": "Customer",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "phone_e164",
+   "fieldtype": "Data",
+   "label": "Phone (E.164)",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "portal_session_id",
+   "fieldtype": "Data",
+   "label": "Portal Session ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "ip_hash",
+   "fieldtype": "Data",
+   "label": "IP Hash",
+   "read_only": 1
+  },
+  {
+   "fieldname": "user_agent_hash",
+   "fieldtype": "Data",
+   "label": "User-Agent Hash",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "gpc_signal",
+   "fieldtype": "Check",
+   "label": "GPC Signal",
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-04 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ISM",
+ "name": "Customer Cookie Consent",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "ISM Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

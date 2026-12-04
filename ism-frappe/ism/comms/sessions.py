@@ -39,7 +39,9 @@ __all__ = [
 	"cleanup_expired_portal_sessions",
 	"clear_portal_session_cookie",
 	"get_portal_cookie_name",
+	"get_portal_cookie_samesite",
 	"get_portal_session_signing_secret",
+	"get_portal_session_ttl_days",
 	"issue_portal_session",
 	"revoke_all_sessions_for_customer",
 	"revoke_all_sessions_for_phone",
@@ -81,6 +83,11 @@ def _get_session_ttl_days(settings: Any = None) -> int:
 		max_value=90,
 		settings=settings,
 	)
+
+
+def get_portal_session_ttl_days(settings: Any = None) -> int:
+	"""Return the configured portal session TTL in days from ``frappe.conf`` or default."""
+	return _get_session_ttl_days(settings)
 
 
 def _get_last_seen_throttle_seconds(settings: Any = None) -> int:
@@ -176,6 +183,11 @@ def _get_cookie_samesite(settings: Any = None) -> str:
 		allowed=_ALLOWED_SAMESITE,
 		settings=settings,
 	)
+
+
+def get_portal_cookie_samesite(settings: Any = None) -> str:
+	"""Return the configured portal cookie SameSite policy from ``frappe.conf`` or default."""
+	return _get_cookie_samesite(settings)
 
 
 def _hash_secret(raw_secret: str) -> str:
