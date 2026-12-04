@@ -9,7 +9,12 @@ let cachedCsrfToken = "";
 
 export function setCsrfToken(token) {
 	if (typeof token === "string" && token.trim()) {
-		cachedCsrfToken = token.trim();
+		const cleaned = token.trim();
+		cachedCsrfToken = cleaned;
+		const meta = document.querySelector('meta[name="ism-csrf-token"]');
+		if (meta) {
+			meta.setAttribute("content", cleaned);
+		}
 	}
 }
 
@@ -166,29 +171,45 @@ export async function portalPost(method, body = {}) {
 
 /* Frozen REST Contract Wrappers */
 
-export function getPortalBootstrap({ active_ro, active_schedule_entry } = {}) {
-	return portalGet("get_portal_bootstrap", { active_ro, active_schedule_entry });
+export async function getPortalBootstrap({ active_ro, active_schedule_entry } = {}) {
+	const res = await portalGet("get_portal_bootstrap", { active_ro, active_schedule_entry });
+	if (res && res.csrf_token) {
+		setCsrfToken(res.csrf_token);
+	}
+	return res;
 }
 
-export function exchangePortalLink({ token, booking_token } = {}) {
-	return portalPost("exchange_portal_link", { token, booking_token });
+export async function exchangePortalLink({ token, booking_token } = {}) {
+	const res = await portalPost("exchange_portal_link", { token, booking_token });
+	if (res && res.csrf_token) {
+		setCsrfToken(res.csrf_token);
+	}
+	return res;
 }
 
 export function requestLoginOtp({ phone }) {
 	return portalPost("request_login_otp", { phone });
 }
 
-export function verifyLoginOtp({ challenge_id, code, phone, upgrade_existing_session = false }) {
-	return portalPost("verify_login_otp", {
+export async function verifyLoginOtp({ challenge_id, code, phone, upgrade_existing_session = false }) {
+	const res = await portalPost("verify_login_otp", {
 		challenge_id,
 		code,
 		phone,
 		upgrade_existing_session,
 	});
+	if (res && res.csrf_token) {
+		setCsrfToken(res.csrf_token);
+	}
+	return res;
 }
 
-export function signOut() {
-	return portalPost("sign_out", {});
+export async function signOut() {
+	const res = await portalPost("sign_out", {});
+	if (res && res.csrf_token) {
+		setCsrfToken(res.csrf_token);
+	}
+	return res;
 }
 
 export function getPortalHub({ active_ro, active_schedule_entry } = {}) {
